@@ -9,6 +9,10 @@
 if(TARGET MQT::ScpdPipeline)
   file(GLOB_RECURSE PIPELINE_TEST_SOURCES CONFIGURE_DEPENDS *.cpp)
   if(PIPELINE_TEST_SOURCES)
-    package_add_test(mqt-scpd-pipeline-test MQT::ScpdPipeline ${PIPELINE_TEST_SOURCES})
+    # MPS round-trip tests link HiGHS directly.
+    package_add_test(mqt-scpd-pipeline-test "MQT::ScpdPipeline;MQT::ScpdIO;mqt-scpd-highs"
+                     ${PIPELINE_TEST_SOURCES})
+    target_compile_definitions(mqt-scpd-pipeline-test
+                               PRIVATE MQT_SCPD_FIXTURE_DIR="${PROJECT_SOURCE_DIR}/test/fixtures")
   endif()
 endif()

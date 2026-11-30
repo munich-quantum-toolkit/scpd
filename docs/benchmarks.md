@@ -1,11 +1,9 @@
 # Benchmark Chips
 
-The eight benchmark chips of the paper
-_Physical Design Automation for Planar Superconducting Quantum Chips_ range from
-4 to 69 qubits. They are published together with the paper's layouts and
-quality-of-results data in
-[planar-superconducting-pd](https://github.com/cda-tum/planar-superconducting-pd),
-not in this repository:
+Download the eight benchmark chips (4 to 69 qubits) from
+[planar-superconducting-pd](https://github.com/cda-tum/planar-superconducting-pd).
+The data accompanies
+_Physical Design Automation for Planar Superconducting Quantum Chips_.
 
 | Path                         | Content                                                           |
 | ---------------------------- | ----------------------------------------------------------------- |
@@ -27,18 +25,16 @@ git clone --depth 1 https://github.com/cda-tum/planar-superconducting-pd.git
 cd planar-superconducting-pd
 ```
 
-The CI of MQT SCPD checks every chip against a pinned commit of that repository.
-The `Update benchmark data` workflow checks its `main` branch every Sunday and
-opens a pull request when the pinned commit changes. These updates require
-review before merging. The workflow can also be run manually.
+MQT SCPD tests all eight chips against the data revision pinned by its benchmark
+workflow. The `Update benchmark data` workflow opens a PR for changes to that
+pin.
 
 ## Running a Chip
 
-Every chip directory holds two files. `routing_config.json` is the chip itself:
-the obstacle polygons and the named ports a wire can start or end at, in µm.
-`config.toml` says how to route it: one regular expression per port role, the
-ring of outer ports, and the design rules of Table I. Every command takes the
-`config.toml`, which names its chip input:
+Each chip's `config.toml` names its `routing_config.json` input and defines its
+port roles, outer ring, and design rules. The JSON stores obstacle polygons and
+port coordinates in µm. Run `doctor` first to check both files and see the
+classified ports and outer ring.
 
 ```console
 mqt-scpd doctor -c inputs/33q/config.toml               # check the chip and its configuration
@@ -46,24 +42,77 @@ mqt-scpd plot -c inputs/33q/config.toml -o 33q.svg      # draw the unrouted chip
 mqt-scpd render -c inputs/33q/config.toml -o 33q.gds    # write it as GDSII
 ```
 
-Run `doctor` first. It prints how many ports fell into each role and the outer
-port ring the run would use, and when the configuration and the chip do not fit
-together, it names the offending port or key and exits with a nonzero status.
+## Planning a Chip
+
+The benchmark configurations already include the launcher target, component
+pattern, and coupler bridge rules needed to run all four planning stages.
+
+```console
+mqt-scpd plan -c inputs/33q/config.toml -o runs/33q
+```
+
+A run writes one artifact per step into its directory, in this order:
+
+| Step     | Artifact         | What the step does                                                                         |
+| -------- | ---------------- | ------------------------------------------------------------------------------------------ |
+| capacity | `01-capacity.fb` | Partitions the free space at its bottlenecks and budgets the wires of every capacity chain |
+| global   | `02-global.fb`   | Solves the inner circuit and the port ring that the assignment works on                    |
+| assign   | `03-assign.fb`   | Assigns the ring ports to launchers and feedline chains                                    |
+| corridor | `04-corridor.fb` | Routes every connection through the partitions                                             |
+
+Global determines which bridge ports join the outer ring. Assignment uses that
+ring. The run saves its inputs as `config.toml` and `00-chip.json`. Check those
+copies with `mqt-scpd doctor -c runs/33q/config.toml`.
+
+Use `--stop-after <step>` or `[run] stop_after` to stop after a stage. `doctor`
+checks the stages through the configured stop point. To rerun one stage with the
+saved inputs, use `--stage`. A successful rerun removes outputs from later
+stages.
+
+```console
+mqt-scpd plan -o runs/33q --stage corridor
+```
+
+Each stage records its input and artifact digests in a file such as
+`01-capacity.inputs.json`. If `plan`, `plot`, or `render` reports stale inputs,
+rerun the stage named in the message. For example, changing only
+`[stages.assignment]` requires rerunning Assignment. The `SCPD_SOLVER` override
+is outside these records and can change a rerun's result.
+
+## Viewing a Run
+
+Use `plot` for SVG or `render` for GDSII or OASIS.
+
+```console
+mqt-scpd plot --run-dir runs/33q --stage corridor -o 33q-corridor.svg
+mqt-scpd render --run-dir runs/33q --stage capacity -o 33q-capacity.gds
+```
+
+Capacity shows partition borders. Global shows the Hanan lattices and selected
+inner wires. Assignment adds the feed points and feedline chains. Dashed lines
+connect ring ports to their feeds. A square marks a chain termination. All views
+use the blocked cells saved by Capacity. Corridor shows routes from the exact
+feed points to the target cells, with an illustrative approach to each port. It
+also shows the available crossing slots. In a browser, use the SVG's **Layers**
+panel to show or hide individual layers.
+
+SVGs omit gates. The Capacity, Assignment, and Corridor views also omit the
+borders of fully enclosed partitions.
+
+See {doc}`terminal_output` for destinations, failure recovery, and verbosity.
 
 ## Comparing with the Published Layouts
 
-`render` writes the obstacles to layer 1/0, as the published layouts do, so the
-file it writes can be laid over `layouts/unrouted/gds/33q_unrouted.gds` in
-KLayout. The obstacles match exactly; the benchmark job checks that for every
-chip. The port labels go to layer 10, with the port's role as the datatype,
-which keeps them clear of the wire, coupler, bridge, and clearance layers 2 to 5
-of the routed layouts.
+`render` writes obstacles to layer 1/0. Overlay the output on
+`layouts/unrouted/gds/33q_unrouted.gds` in KLayout. The benchmark job checks
+that the obstacles match for every chip. Port labels use layer 10, with the port
+role as the datatype. Planning layers start at 20. Key layers include
+`plan.partition` (21), `plan.assignment` (28), `plan.corridor` (30), `plan.slot`
+(31), `plan.feedline` (32), `plan.blocked` (33), and `plan.budget` (34). Layer
+30 contains the coarse routes and separate paths that illustrate the approaches
+to their target ports.
 
 ## What the Current Release Does
 
-MQT SCPD is being ported, one stage at a time, from the research prototype that
-produced the results of the paper. The current release reads, checks, draws, and
-exports the chip inputs; it does not route them yet. Until the routing stages
-arrive, the routed layouts and the metrics of Table I in
-`planar-superconducting-pd` come from the prototype, and this page grows with
-each stage that MQT SCPD takes over.
+MQT SCPD currently plans through Corridor. The published routed layouts and
+Table I metrics come from the research prototype.

@@ -12,6 +12,37 @@ releases may include breaking changes.
 
 ### Added
 
+- 👷 Enable testing on Python 3.15 ([#187]) ([**@denialhaag**])
+- ✨ Add Corridor as the default final stage. It routes connections through
+  partition borders and writes `04-corridor.fb`, which `plot` and `render` can
+  draw. The plan reports a failure if any connection has no route. Corridor
+  rejects Capacity artifacts whose partition outlines cover blocked cells or
+  reserved port approaches, or whose border samples do not join the stated
+  partitions ([#168]) ([**@FeldmeierMichael**], [**@marcelwa**])
+- 📝 Add a reference of every `config.toml` key ([#166])
+  ([**@FeldmeierMichael**])
+- ✨ Add `mqt-scpd plan`, which runs the planning steps into a run directory and
+  can stop after a step or run one step again ([#166]) ([**@FeldmeierMichael**])
+- ✨ Add `list-algorithms`, and draw the planning stages of a run directory with
+  `plot` and `render` ([#166]) ([**@FeldmeierMichael**])
+- 🎨 Draw `plot` pictures like a mask in a layout tool ([#166])
+  ([**@FeldmeierMichael**])
+- ✨ Add the Capacity stage, which partitions the free space at its bottlenecks
+  and budgets the wires of every capacity chain ([#166])
+  ([**@FeldmeierMichael**])
+- ➕ Add Boost.Polygon, Boost.Config and `rich` as dependencies ([#166])
+  ([**@FeldmeierMichael**])
+- ✨ Add bridge pairs, components, the stage sections and `[run]` to the
+  configuration ([#166]) ([**@FeldmeierMichael**])
+- ✨ Add the `--chip` option of `doctor`, `plot`, `render` and `plan` ([#166])
+  ([**@FeldmeierMichael**])
+- ✨ Add Global routing on Hanan lattices and Assignment of ring ports to
+  launchers and feedline chains ([#167]) ([**@FeldmeierMichael**],
+  [**@marcelwa**])
+- ➕ Add HiGHS 1.16.0, the `gurobi` installation extra, and solver configuration
+  ([#167]) ([**@FeldmeierMichael**], [**@marcelwa**])
+- 🎨 Draw Global and Assignment artifacts with the stored Capacity raster
+  ([#167]) ([**@FeldmeierMichael**], [**@marcelwa**])
 - ✨ Add `MQT::ScpdRouting`: a curvature-constrained A* over eight-way Dubins
   move primitives, with a distance-field heuristic, a bucket queue whose memory
   is that of its largest search, one shared read-only obstacle mask and
@@ -49,6 +80,15 @@ releases may include breaking changes.
 
 ### Changed
 
+- ⬆️ Require KLayout 0.30.13 or later in the 0.30 series for Python 3.15 wheels
+  on Linux and macOS ([#167]) ([**@marcelwa**])
+- ⚡ Use sliding windows to enforce the feedline utilization limit in Assignment
+  ([#167]) ([**@FeldmeierMichael**], [**@marcelwa**])
+- ⬆️ Require Python 3.11.5 or newer ([#178]) ([**@denialhaag**])
+- 🔥 Stop reading `[grid] launcher_offset_x` and `launcher_offset_y` ([#166])
+  ([**@FeldmeierMichael**])
+- 🎨 Change the output and the exit codes of the commands to the format of
+  `docs/terminal_output.md` ([#166]) ([**@FeldmeierMichael**])
 - 🔧 Build the module libraries, the tests and the Python bindings with
   floating-point contraction off (`-ffp-contract=off`, and
   `/clang:-ffp-contract=off` for clang-cl), also inside a parent project that
@@ -66,12 +106,30 @@ releases may include breaking changes.
 - 💥 Require Python 3.11 or newer ([#89]) ([**@denialhaag**])
 - ⬆️ Update `nanobind` to version 3.0.1 ([#83]) ([**@denialhaag**])
 
+### Fixed
+
+- 🐛 Preserve completed runs on planning failures and verify artifact provenance
+  when resuming or drawing a run ([#166]) ([**@FeldmeierMichael**],
+  [**@marcelwa**])
+- 🐛 Store the actual Capacity obstacle raster in `SCP2` artifacts and use the
+  same artifact validation for inspection and drawing ([#166])
+  ([**@FeldmeierMichael**], [**@marcelwa**])
+- 🐛 Preserve port-keepout holes in GDS/OASIS exports ([#166])
+  ([**@FeldmeierMichael**], [**@marcelwa**])
+- 🐛 Check launcher slot order and keep plain ring ports first at capacity gates
+  ([#167]) ([**@FeldmeierMichael**], [**@marcelwa**])
+
 <!-- Version links -->
 
 [unreleased]: https://github.com/munich-quantum-toolkit/scpd
 
 <!-- PR links -->
 
+[#187]: https://github.com/munich-quantum-toolkit/scpd/pull/187
+[#178]: https://github.com/munich-quantum-toolkit/scpd/pull/178
+[#168]: https://github.com/munich-quantum-toolkit/scpd/pull/168
+[#167]: https://github.com/munich-quantum-toolkit/scpd/pull/167
+[#166]: https://github.com/munich-quantum-toolkit/scpd/pull/166
 [#134]: https://github.com/munich-quantum-toolkit/scpd/pull/134
 [#111]: https://github.com/munich-quantum-toolkit/scpd/pull/111
 [#98]: https://github.com/munich-quantum-toolkit/scpd/pull/98
