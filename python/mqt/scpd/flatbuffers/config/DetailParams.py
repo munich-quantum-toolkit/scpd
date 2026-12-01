@@ -62,8 +62,8 @@ class DetailParams(object):
             return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
         return 30
 
-    # How many neighboring wires a failed wire may release in a sweep,
-    # counted along the sweep direction first and then against it. The seed
+    # How many neighboring wires a failed wire may release in a sweep in each
+    # direction, first along the sweep direction and then against it. The seed
     # also tries at most this many moves of other wires to draw one wire
     # from end to end.
     # DetailParams

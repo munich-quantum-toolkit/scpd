@@ -189,8 +189,8 @@ struct Query {
   /// none. The rerouting builds one when the first search of a wire fails.
   const std::vector<std::uint8_t>* steering = nullptr;
   /// The cost of a step through a cell of another wire, or zero to block it.
-  /// Set above the cost of any path, it makes the search take a free path
-  /// where one exists and cross as few wires as it can where none does.
+  /// A high value makes the search prefer a free detour and cross few wires
+  /// where it must.
   std::uint32_t displacement = 0;
 };
 

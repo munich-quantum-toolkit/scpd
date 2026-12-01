@@ -228,9 +228,9 @@ non-bridge ring ports cut off from a launcher. The {doc}`configuration`
 reference explains the gate checks. Assignment either assigns every ring port
 and shows `fails 0`, or stops with an error. Corridor counts connections it
 could not route through the partitions. Detail counts connections with a
-corridor but without a path, and wires that come within the wire clearance of
-another wire. The result of Detail shows the two counts as `unrouted` and
-`too close`.
+corridor and inner connections that have no path, and wires that come within the
+wire clearance of another wire. The result of Detail shows the two counts as
+`unrouted` and `too close`.
 
 ### Stage Marks
 

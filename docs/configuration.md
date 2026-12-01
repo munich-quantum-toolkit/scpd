@@ -224,7 +224,7 @@ unrouted even if a feasible route exists.
 | `corridor_spacings`      | `4`     | How far a wire may move to either side of its path, in wire spacings; at least a cell      |
 | `rounds`                 | `30`    | Maximum number of sweeps under the clearance rule and of seed swaps per wire; at least one |
 | `max_relaxation`         | `30`    | Maximum displaced wires per whole-wire seed attempt and releases per sweep direction       |
-| `obstacle_penalty_reach` | `185.0` | How far the cost of running beside an obstacle reaches; `0` turns it off                   |
+| `obstacle_penalty_reach` | `185.0` | How far the cost of running beside an obstacle reaches, in layout units; `0` turns it off  |
 | `obstacle_penalty`       | `10`    | Peak obstacle cost in axial steps, at most 255                                             |
 | `orderings`              | `16`    | How many orders of the pieces of one partition the seed tries                              |
 

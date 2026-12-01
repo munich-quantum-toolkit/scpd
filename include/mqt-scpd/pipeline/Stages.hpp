@@ -236,14 +236,19 @@ public:
    * @param global The global routing of the run.
    * @param assignment The assignment of the run.
    * @param corridor The corridor routing of the run.
-   * @param config The run configuration.
+   * @param config The run configuration. The stage expects a configuration
+   * that design::validate() accepts.
    * @param report Where the stage reports what it does.
    * @return One path per connection of the assignment, and one per
    * connection of the global routing.
-   * @throws std::invalid_argument When the capacity plan was made on another
-   * detail grid or with other blocked cells than the configuration gives, or
-   * when the corridor routing has another number of corridors than the
-   * assignment has connections.
+   * @throws std::invalid_argument When the capacity plan has no detail grid,
+   * was made on another detail grid or with other blocked cells than the
+   * configuration gives, when the corridor routing has another number of
+   * corridors than the assignment has connections, when a corridor or an
+   * inner connection is missing, or when the crossings of a corridor do not
+   * match its partitions.
+   * @throws std::length_error When `min_wire_spacing` spans more than
+   * 2^32 - 1 cells.
    */
   [[nodiscard]] virtual DetailRoutingT
   run(const ChipT& chip, const CapacityPlanT& capacity,
