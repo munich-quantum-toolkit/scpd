@@ -38,6 +38,7 @@
 #include <cstdint>
 #include <format>
 #include <initializer_list>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <memory>
@@ -64,8 +65,10 @@ struct Planned {
   CorridorRoutingT corridor;
 };
 
-Planned planMini(const ConfigT& config = test::miniConfig()) {
-  Planned planned{.chip = test::miniChip(config),
+/// Runs the stages before the detail router on a chip, by default the
+/// fixture.
+Planned planMini(const ConfigT& config, ChipT chip) {
+  Planned planned{.chip = std::move(chip),
                   .capacity = {},
                   .global = {},
                   .assignment = {},
@@ -78,6 +81,10 @@ Planned planMini(const ConfigT& config = test::miniConfig()) {
   planned.corridor = makePartitionAStarRouter()->run(
       planned.chip, planned.capacity, planned.assignment, config, {});
   return planned;
+}
+
+Planned planMini(const ConfigT& config = test::miniConfig()) {
+  return planMini(config, test::miniChip(config));
 }
 
 DetailRoutingT drawMini(const Planned& planned, const Report& report = {},
@@ -409,7 +416,8 @@ planSquare(const ConfigT& config,
   outline->vertices = {grid::cornerToLayout(grid, 0, 0),
                        grid::cornerToLayout(grid, grid.width, 0),
                        grid::cornerToLayout(grid, grid.width, grid.height),
-                       grid::cornerToLayout(grid, 0, grid.height)};
+                       grid::cornerToLayout(grid, 0, grid.height),
+                       grid::cornerToLayout(grid, 0, 0)};
   partition->outlines.push_back(std::move(outline));
   planned.capacity.partitions.push_back(std::move(partition));
 
@@ -446,6 +454,78 @@ TEST(DetailRouter, DrawsAStraightWireInEachGridDirection) {
                 (std::vector<DCoord>{start, middle, goal}));
     }
   }
+}
+
+/// Two wires in one partition that block each other in one order. The first
+/// wire runs along the bottom edge, around the target of the second. Drawn
+/// first, it closes that target off. Drawn second, it passes around the end
+/// of the second wire in the middle of the grid.
+Planned planBlockingPair(const ConfigT& config) {
+  return planSquare(
+      config, {{DCoord(2, 0), DCoord(10, 0)}, {DCoord(6, 6), DCoord(6, 0)}});
+}
+
+/// Checks that the stage draws every wire of a routing apart from every
+/// other, and reports no fail.
+void expectEveryWireDrawnApart(const Planned& planned, const ConfigT& config) {
+  Spoken spoken;
+  const auto routing = drawMini(planned, spoken.report(), config);
+  const auto scene = buildScene(planned.chip, config);
+
+  EXPECT_EQ(undrawnOf(routing), 0U);
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 0U);
+  expectFreeConnectedPaths(routing, scene);
+  expectNoWireMeetsAnother(routing, scene.detail.width);
+  expectTheClearance(routing, scene.detail, clearanceOf(config, scene.detail));
+}
+
+TEST(DetailRouter, TriesAnotherOrderWhenOnePieceClosesOffAnother) {
+  auto config = test::miniConfig();
+  config.grid->capacity_cells_x = 13;
+  config.grid->detail_factor = 1;
+
+  expectEveryWireDrawnApart(planBlockingPair(config), config);
+}
+
+TEST(DetailRouter, MovesTheWireInTheWayOfAPieceWithoutAPath) {
+  // With one order only, the second wire has no path in the first pass. The
+  // stage takes the first wire off, draws the second, and draws the first
+  // again around it.
+  auto config = test::miniConfig();
+  config.grid->capacity_cells_x = 13;
+  config.grid->detail_factor = 1;
+  config.stages->detail =
+      std::make_unique<flatbuffers::config::DetailParamsT>();
+  config.stages->detail->orderings = 1;
+
+  expectEveryWireDrawnApart(planBlockingPair(config), config);
+}
+
+TEST(DetailRouter, CountsAWireThatNoNeighborCanMakeRoomFor) {
+  // The second wire runs from one cell off the bottom edge to one cell off
+  // the top edge. The first wire has to pass one of its ends, along the edge,
+  // within the clearance of that end. Moving a neighbor cannot help, because
+  // both ends are fixed. Both wires of the pair count as a fail.
+  auto config = test::miniConfig();
+  config.grid->capacity_cells_x = 13;
+  config.grid->detail_factor = 1;
+  config.stages->detail =
+      std::make_unique<flatbuffers::config::DetailParamsT>();
+  config.stages->detail->rounds = 2;
+  const auto planned = planSquare(config, {{DCoord(1, 6), DCoord(11, 6)},
+                                           {DCoord(6, 1), DCoord(6, 11)},
+                                           {DCoord(9, 1), DCoord(11, 1)}});
+  Spoken spoken;
+
+  const auto routing = drawMini(planned, spoken.report(), config);
+
+  EXPECT_EQ(undrawnOf(routing), 0U);
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 2U);
+  const auto scene = buildScene(planned.chip, config);
+  expectFreeConnectedPaths(routing, scene);
+  expectNoWireMeetsAnother(routing, scene.detail.width);
 }
 
 TEST(DetailRouter, ReportsAConnectionThatWouldHaveToCrossAnotherWire) {
@@ -609,6 +689,91 @@ TEST(DetailRouter, CountsACorridorWhoseFeedIsOutsideTheGrid) {
   EXPECT_EQ(undrawnOf(routing), 1U);
   ASSERT_EQ(spoken.fails.size(), 1U);
   EXPECT_EQ(spoken.fails.front(), 1U);
+}
+
+TEST(DetailRouter, DrawsAWireWholeWhenACrossingHasNoFreeCell) {
+  // A corridor is a coarse way and not a constraint. A crossing without a
+  // free cell leaves the wire to the search from its feed to its target.
+  auto planned = planMini();
+  const auto crossed = std::ranges::find_if(
+      planned.corridor.corridors,
+      [](const auto& corridor) { return !corridor->crossings.empty(); });
+  ASSERT_NE(crossed, planned.corridor.corridors.end());
+  const auto index = static_cast<std::size_t>(
+      std::distance(planned.corridor.corridors.begin(), crossed));
+  const auto config = test::miniConfig();
+  const auto scene = buildScene(planned.chip, config);
+  (*crossed)->crossings.front() = grid::cornerToLayout(scene.detail, -1.0, 0.5);
+  Spoken spoken;
+
+  const auto routing = drawMini(planned, spoken.report());
+
+  EXPECT_FALSE(routing.wires[index]->path.empty());
+  EXPECT_EQ(undrawnOf(routing), 0U);
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 0U);
+  expectFreeConnectedPaths(routing, scene);
+  expectTheClearance(routing, scene.detail, clearanceOf(config, scene.detail));
+}
+
+TEST(DetailRouter, MovesACrossingOffACellThatAnotherWireHolds) {
+  // Detail can move a crossing to a nearby free cell. Here the crossing lies
+  // on the target cell of another wire.
+  auto planned = planMini();
+  const auto crossed = std::ranges::find_if(
+      planned.corridor.corridors,
+      [](const auto& corridor) { return !corridor->crossings.empty(); });
+  ASSERT_NE(crossed, planned.corridor.corridors.end());
+  const auto other = std::ranges::find_if(
+      planned.corridor.corridors, [&crossed](const auto& corridor) {
+        return corridor != *crossed && corridor->target != nullptr;
+      });
+  ASSERT_NE(other, planned.corridor.corridors.end());
+  (*crossed)->crossings.front() = *(*other)->target;
+  const auto config = test::miniConfig();
+  const auto scene = buildScene(planned.chip, config);
+  Spoken spoken;
+
+  const auto routing = drawMini(planned, spoken.report());
+
+  EXPECT_EQ(undrawnOf(routing), 0U);
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 0U);
+  expectFreeConnectedPaths(routing, scene);
+  expectNoWireMeetsAnother(routing, scene.detail.width);
+}
+
+TEST(DetailRouter, DrawsAnInnerConnectionOverTheSpaceThatTheRingLeaves) {
+  // On the bridged fixture, C12.port1 and Q2.port0 are off the ring.
+  const auto config = test::bridgedConfig();
+  auto planned = planMini(config, test::bridgedChip(config));
+  const auto portOf = [&planned](const std::string_view label) {
+    const auto found =
+        std::ranges::find_if(planned.chip.ports, [label](const auto& port) {
+          return port->label == label;
+        });
+    EXPECT_NE(found, planned.chip.ports.end()) << label;
+    return static_cast<std::uint32_t>(
+        std::distance(planned.chip.ports.begin(), found));
+  };
+  auto inner = std::make_unique<flatbuffers::design::ConnectionT>();
+  inner->source =
+      std::make_unique<flatbuffers::design::PortRef>(portOf("C12.port1"));
+  inner->target = flatbuffers::design::PortRef(portOf("Q2.port0"));
+  planned.global.connections.push_back(std::move(inner));
+  const auto scene = buildScene(planned.chip, config);
+  Spoken spoken;
+
+  const auto routing = drawMini(planned, spoken.report(), config);
+
+  ASSERT_EQ(routing.inner.size(), 1U);
+  EXPECT_FALSE(routing.inner.front()->path.empty());
+  EXPECT_EQ(undrawnOf(routing), 0U);
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 0U);
+  expectFreeConnectedPaths(routing, scene);
+  expectNoWireMeetsAnother(routing, scene.detail.width);
+  expectTheClearance(routing, scene.detail, clearanceOf(config, scene.detail));
 }
 
 TEST(DetailRouter, CountsAnInnerConnectionWhoseEndpointsAreOwned) {

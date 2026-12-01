@@ -251,6 +251,19 @@ release starts another search in the same band. The router releases each
 neighbor at most once per attempt. Sweeps stop when every wire keeps the
 clearance.
 
+Detail does not hold `min_obstacle_spacing` as a rule. The obstacle cost of
+`obstacle_penalty` and `obstacle_penalty_reach` keeps wires away from the
+artwork, but a wire may still run within `min_obstacle_spacing` of it, and
+Detail does not count this as a failure. On the detail grid,
+`min_obstacle_spacing` is usually less than one cell: on the benchmark chips, a
+spacing of 25 meets cells of 19 to 40 layout units, which is 0.6 to 1.3 cells. A
+blocked band that thin depends on where an artwork edge falls between two cell
+centers, and it closes narrow passages that a wire needs. The artwork itself is
+rasterized on the same coarse grid: a cell is blocked when its center lies
+inside a polygon. So an edge of the artwork lies somewhere between the center of
+the last blocked cell and the center of the first free cell, and the grid places
+it no more exactly than one cell.
+
 Detail counts a failure for each routed corridor or inner connection with a
 source that Detail cannot draw. It also counts each wire that comes within the
 clearance of another wire. An unrouted corridor gets an empty path and counts as

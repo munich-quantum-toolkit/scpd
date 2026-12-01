@@ -570,7 +570,7 @@ def test_a_run_directory_named_from_inside_it_still_names_the_chip(
     assert '">run</text>' in output.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("stage", ["global", "assign", "corridor"])
+@pytest.mark.parametrize("stage", ["global", "assign", "corridor", "detail"])
 def test_a_step_refuses_a_run_whose_design_rules_changed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], stage: str
 ) -> None:
@@ -595,7 +595,7 @@ def test_a_step_refuses_a_run_whose_design_rules_changed(
     assert {path.name: path.read_bytes() for path in run.glob("0[1-5]-*")} == before
 
     assert main(["plan", "-o", str(run), "--stage", "capacity", "--no-progress"]) == 0
-    for step in ("global", "assign", "corridor"):
+    for step in ("global", "assign", "corridor", "detail"):
         assert main(["plan", "-o", str(run), "--stage", step, "--no-progress"]) == 0
 
 

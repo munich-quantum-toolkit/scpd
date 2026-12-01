@@ -619,9 +619,11 @@ struct Wire {
   /// The cell the wire is fed at, and the cell of its target port.
   std::uint32_t feed = NOWHERE;
   std::uint32_t target = NOWHERE;
-  /// The cell of each crossing of its corridor.
+  /// The cell of each crossing of its corridor. Empty when a crossing had no
+  /// free cell.
   std::vector<std::uint32_t> crossings;
-  /// The partitions its corridor names, one more than it has crossings.
+  /// The partitions its corridor names, one more than it has crossings. Empty
+  /// when a crossing had no free cell: then the wire has no pieces.
   std::vector<PartitionLabel> partitions;
   /// The cells of the wire, from the feed to the target.
   std::vector<std::uint32_t> path;
@@ -957,17 +959,17 @@ private:
         wire.crossings.push_back(
             claim(canvas, cellsAt(canvas.metrics(), crossing), index));
       }
-      wire.planned =
-          std::ranges::find(wire.crossings, NOWHERE) == wire.crossings.end();
-      if (!wire.planned) {
-        const auto releaseClaim = [&canvas](const std::uint32_t cell) {
-          if (cell != NOWHERE) {
+      // A crossing without a free cell leaves the wire without pieces. The
+      // wire keeps its two ends, and the search from end to end draws it.
+      if (std::ranges::find(wire.crossings, NOWHERE) != wire.crossings.end()) {
+        for (const auto cell : wire.crossings) {
+          if (cell != NOWHERE && cell != wire.feed && cell != wire.target &&
+              canvas.owner(cell) == index) {
             canvas.release(cell);
           }
-        };
-        releaseClaim(wire.feed);
-        releaseClaim(wire.target);
-        std::ranges::for_each(wire.crossings, releaseClaim);
+        }
+        wire.crossings.clear();
+        wire.partitions.clear();
       }
     }
     return wires;
@@ -1036,7 +1038,7 @@ private:
   [[nodiscard]] static std::vector<Piece> piecesOf(const Wire& wire,
                                                    const std::uint32_t index) {
     std::vector<Piece> pieces;
-    if (!wire.planned) {
+    if (!wire.planned || wire.partitions.empty()) {
       return pieces;
     }
     pieces.reserve(wire.partitions.size());

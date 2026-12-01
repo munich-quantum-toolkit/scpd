@@ -14,7 +14,7 @@ releases may include breaking changes.
 
 - ✨ Add Detail as the default final stage. It draws every wire on the detail
   grid, checks the spacing between wire cells, and writes `05-detail.fb`, which
-  `plot` and `render` can draw. The plan reports a failure for every corridor
+  `plot` and `render` can draw. The plan reports a failure for every connection
   that Detail cannot draw and for every wire that comes within the clearance of
   another ([#188]) ([**@FeldmeierMichael**], [**@marcelwa**])
 - 👷 Enable testing on Python 3.15 ([#187]) ([**@denialhaag**])
@@ -85,9 +85,6 @@ releases may include breaking changes.
 
 ### Changed
 
-- ⚡️ Reduce Detail routing work by applying clearance in row spans and reusing
-  the search band when releasing neighbors. Store the search state and parent
-  direction in one word per grid cell ([#188]) ([**@marcelwa**])
 - ⬆️ Require KLayout 0.30.13 or later in the 0.30 series for Python 3.15 wheels
   on Linux and macOS ([#167]) ([**@marcelwa**])
 - ⚡ Use sliding windows to enforce the feedline utilization limit in Assignment

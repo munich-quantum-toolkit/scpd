@@ -211,3 +211,18 @@ def test_clearance_extends_around_wire_ends_and_one_cell_wires(tmp_path: Path, s
     assert bands.count() == 1
     assert bands.bbox().left * layout.dbu == pytest.approx(-20.0, abs=0.1)
     assert bands.bbox().right * layout.dbu == pytest.approx(150.0, abs=0.1)
+
+
+def test_a_wire_without_a_path_and_a_zero_clearance_write_nothing(tmp_path: Path) -> None:
+    """A wire that Detail could not draw has no shape, and without a clearance no band is written."""
+    geometry = PlanningGeometry(wires=[[], [(0.0, 0.0), (100.0, 0.0)]], clearance=0.0)
+
+    summary = write_layout(ChipT(), tmp_path / "unrouted.gds", planning=geometry)
+
+    assert summary.planning == 1
+    layout = kdb.Layout()
+    layout.read(str(summary.path))
+    top = layout.top_cell()
+    for name, count in (("wires", 1), ("clearance", 0)):
+        number, datatype, _ = PLANNING_LAYERS[name]
+        assert len(list(top.shapes(layout.layer(number, datatype)).each())) == count, name
