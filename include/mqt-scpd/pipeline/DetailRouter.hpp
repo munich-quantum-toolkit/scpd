@@ -54,16 +54,18 @@ namespace mqt::scpd::pipeline {
  * inside its partition. It tries the pieces of one partition in up to
  * `[stages.detail] orderings` orders and keeps the order that draws the most
  * pieces. Where a piece finds no way, the router moves the wires in its way
- * and draws them again. It then joins the pieces of each wire. A wire with a
- * missing piece is searched again from end to end, and the wires of the inner
+ * and draws them again, in at most `[stages.detail] rounds` swaps per wire. It
+ * then joins the pieces of each wire. A wire with a missing piece is searched
+ * again from end to end, and the router moves at most
+ * `[stages.detail] max_relaxation` wires in its way. The wires of the inner
  * circuit are searched last, over the space the ring leaves.
  *
  * The seed ignores the clearance. The router then routes every wire again
  * across the borders, inside a band of `[stages.detail] corridor_spacings`
- * wire spacings around its seed, and checks the discrete clearance
- * derived from `[design_rules] min_wire_spacing` against every other wire. It
- * sweeps the wires for at most `[stages.detail] rounds` rounds, alternating
- * forward and backward. A wire that finds no way may release up to
+ * wire spacings around its seed, but at least one cell, and checks the discrete
+ * clearance derived from `[design_rules] min_wire_spacing` against every other
+ * wire. It sweeps the wires for at most `[stages.detail] rounds` rounds,
+ * alternating forward and backward. A wire that finds no way may release up to
  * `[stages.detail] max_relaxation` neighbors per direction in the wire list.
  * It releases each neighbor at most once, first along the sweep and then
  * against it. Each release starts a search in the same band with a cost

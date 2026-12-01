@@ -175,14 +175,18 @@ table DetailParams {
   /// the default.
   router: string;
   /// How far a wire may move to either side of its current path when the
-  /// stage routes it again under the clearance rule, in wire spacings.
+  /// stage routes it again under the clearance rule, in wire spacings. The
+  /// band is at least one cell wide.
   corridor_spacings: uint32 = 4;
   /// Sweeps over the wires under the clearance rule, alternating forward and
   /// backward. After the first sweep, settled wires are skipped until a
-  /// neighbor releases them.
+  /// neighbor releases them. The seed also tries at most this many swaps for
+  /// the pieces of one wire that have no path. At least one.
   rounds: uint32 = 30;
   /// How many neighboring wires a failed wire may release in a sweep,
-  /// counted along the sweep direction first and then against it.
+  /// counted along the sweep direction first and then against it. The seed
+  /// also tries at most this many moves of other wires to draw one wire
+  /// from end to end.
   max_relaxation: uint32 = 30;
   /// How far the cost of running close to an obstacle reaches, in layout
   /// units. Zero switches the cost off.

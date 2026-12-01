@@ -42,7 +42,8 @@ class DetailParams(object):
         return None
 
     # How far a wire may move to either side of its current path when the
-    # stage routes it again under the clearance rule, in wire spacings.
+    # stage routes it again under the clearance rule, in wire spacings. The
+    # band is at least one cell wide.
     # DetailParams
     def CorridorSpacings(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(6))
@@ -52,7 +53,8 @@ class DetailParams(object):
 
     # Sweeps over the wires under the clearance rule, alternating forward and
     # backward. After the first sweep, settled wires are skipped until a
-    # neighbor releases them.
+    # neighbor releases them. The seed also tries at most this many swaps for
+    # the pieces of one wire that have no path. At least one.
     # DetailParams
     def Rounds(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(8))
@@ -61,7 +63,9 @@ class DetailParams(object):
         return 30
 
     # How many neighboring wires a failed wire may release in a sweep,
-    # counted along the sweep direction first and then against it.
+    # counted along the sweep direction first and then against it. The seed
+    # also tries at most this many moves of other wires to draw one wire
+    # from end to end.
     # DetailParams
     def MaxRelaxation(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(10))

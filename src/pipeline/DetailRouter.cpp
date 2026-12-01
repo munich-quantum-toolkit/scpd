@@ -109,6 +109,20 @@ struct Tuning {
   return {};
 }
 
+/// The reach of the obstacle cost in cells.
+///
+/// A reach of 2^32 - 1 cells spans every grid that the stage accepts, so the
+/// stage caps a longer reach there instead of failing to count its cells.
+[[nodiscard]] std::uint32_t reachInCells(const double reach,
+                                         const grid::GridMetrics& metrics) {
+  constexpr auto MOST = std::numeric_limits<std::uint32_t>::max();
+  const auto step = std::min(metrics.cellWidth, metrics.cellHeight);
+  if (reach / step >= static_cast<double>(MOST)) {
+    return MOST;
+  }
+  return grid::cellsFor(reach, metrics);
+}
+
 /// The clearance between two wires, as a disc on the detail grid.
 ///
 /// `min_wire_spacing` is a length in layout units, and the router works in
@@ -194,7 +208,7 @@ public:
       : gridMetrics(metrics), blockedCells(std::move(blocked)),
         cellLabels(std::move(labels)),
         proximity(proximityOf(blockedCells,
-                              grid::cellsFor(tuning.penaltyReach, metrics),
+                              reachInCells(tuning.penaltyReach, metrics),
                               tuning.penalty)),
         cellOwners(blockedCells.size(), NO_OWNER),
         crowding(blockedCells.size(), 0), guardedCells(blockedCells.size(), 0),
@@ -707,8 +721,6 @@ struct Mask {
     cells[cell] = 1;
     marked.push_back(cell);
   }
-
-  void unset(const std::uint32_t cell) { cells[cell] = 0; }
 };
 
 /// A coordinate snapped to the nearest half cell.
@@ -845,6 +857,7 @@ public:
         rule.pixels * std::min(scene.detail.cellWidth, scene.detail.cellHeight),
         rule.spacing));
     // The band is a length in wire spacings, converted to cells on this grid.
+    // It is at least one cell wide, also without a rule or with zero spacings.
     const auto band = static_cast<std::uint64_t>(tuning.corridorSpacings) *
                       grid::cellsFor(rule.spacing, scene.detail);
     const auto reach = static_cast<std::uint32_t>(std::clamp<std::uint64_t>(
@@ -959,9 +972,11 @@ private:
         wire.crossings.push_back(
             claim(canvas, cellsAt(canvas.metrics(), crossing), index));
       }
-      // A crossing without a free cell leaves the wire without pieces. The
+      // A crossing without a free cell leaves the wire without pieces, and so
+      // does a crossing on a cell that the wire left at an earlier place. The
       // wire keeps its two ends, and the search from end to end draws it.
-      if (std::ranges::find(wire.crossings, NOWHERE) != wire.crossings.end()) {
+      if (std::ranges::find(wire.crossings, NOWHERE) != wire.crossings.end() ||
+          returnsToACell(wire)) {
         for (const auto cell : wire.crossings) {
           if (cell != NOWHERE && cell != wire.feed && cell != wire.target &&
               canvas.owner(cell) == index) {
@@ -973,6 +988,28 @@ private:
       }
     }
     return wires;
+  }
+
+  /// Whether the places of a wire return to a cell they left.
+  ///
+  /// The places run from the feed over the crossings to the target cell. Two
+  /// places in a row on one cell join into one place. A cell that comes back
+  /// after another cell would put that cell twice on the joined path.
+  [[nodiscard]] static bool returnsToACell(const Wire& wire) {
+    std::vector<std::uint32_t> places;
+    places.reserve(wire.crossings.size() + 2);
+    const auto add = [&places](const std::uint32_t cell) {
+      if (places.empty() || places.back() != cell) {
+        places.push_back(cell);
+      }
+    };
+    add(wire.feed);
+    for (const auto crossing : wire.crossings) {
+      add(crossing);
+    }
+    add(wire.target);
+    std::ranges::sort(places);
+    return std::ranges::adjacent_find(places) != places.end();
   }
 
   /// Gives one place of a wire to that wire.
@@ -1716,7 +1753,7 @@ private:
                 .wire = index,
                 .avoidObstacles = true};
     // All attempts use the same band. A wire without a path has no band.
-    if (!original.empty() && reach != 0) {
+    if (!original.empty()) {
       buildBand(canvas, original, reach, mask);
       query.mask = &mask.cells;
     }

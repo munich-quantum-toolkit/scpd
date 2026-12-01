@@ -333,6 +333,9 @@ Problems validate(const ConfigT& config) {
       problems.emplace_back("stages.corridor: rounds must be at least one");
     }
     if (stages.detail != nullptr) {
+      if (stages.detail->rounds == 0) {
+        problems.emplace_back("stages.detail: rounds must be at least one");
+      }
       requireNonNegative(stages.detail->obstacle_penalty_reach,
                          "stages.detail: obstacle_penalty_reach", problems);
       if (stages.detail->obstacle_penalty > MAX_OBSTACLE_PENALTY) {

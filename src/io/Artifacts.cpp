@@ -32,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace mqt::scpd::io {
@@ -124,7 +125,8 @@ void validateDetailGrid(const flatbuffers::artifacts::GridExtentT& grid,
 }
 
 /// A wire runs over the cells of its path, so two consecutive cells differ by
-/// at most one along each axis.
+/// at most one along each axis. A wire that runs twice over one cell touches
+/// itself, so every cell of a path is distinct.
 void validateDetailWires(
     const std::vector<std::unique_ptr<flatbuffers::artifacts::DetailWireT>>&
         wires,
@@ -154,6 +156,17 @@ void validateDetailWires(
                                        what, index, before.x(), before.y(),
                                        after.x(), after.y()));
       }
+    }
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> cells;
+    cells.reserve(path.size());
+    for (const auto& cell : path) {
+      cells.emplace_back(cell.x(), cell.y());
+    }
+    std::ranges::sort(cells);
+    const auto twice = std::ranges::adjacent_find(cells);
+    if (twice != cells.end()) {
+      problems.push_back(std::format("{} {} runs twice over ({}, {})", what,
+                                     index, twice->first, twice->second));
     }
   }
 }

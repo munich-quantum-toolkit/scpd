@@ -305,6 +305,24 @@ TEST(ArtifactSchema, RefusesADetailWireThatSkipsACell) {
                                 "inner wire 0 jumps from (2, 2) to (2, 4)"}));
 }
 
+TEST(ArtifactSchema, RefusesADetailWireThatReturnsToACell) {
+  // A wire that comes back to a cell it left touches itself.
+  DetailRoutingT routing;
+  routing.grid = std::make_unique<GridExtentT>();
+  routing.grid->width = routing.grid->height = 10;
+  routing.grid->cell_width = routing.grid->cell_height = 1.0;
+  auto wire = std::make_unique<DetailWireT>();
+  wire->path = {DCoord(1, 1), DCoord(2, 1), DCoord(2, 2), DCoord(1, 2),
+                DCoord(1, 1)};
+  routing.wires.push_back(std::move(wire));
+  auto inner = std::make_unique<DetailWireT>();
+  inner->path = {DCoord(5, 5), DCoord(6, 6), DCoord(7, 7)};
+  routing.inner.push_back(std::move(inner));
+
+  EXPECT_EQ(validate(wrap(std::move(routing))),
+            (std::vector<std::string>{"wire 0 runs twice over (1, 1)"}));
+}
+
 /// A connection of the assignment to a resonator, with both of its roles.
 std::unique_ptr<ConnectionT> resonatorConnection() {
   auto connection = std::make_unique<ConnectionT>();

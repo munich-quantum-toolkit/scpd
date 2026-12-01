@@ -409,6 +409,18 @@ TEST(ConfigValidation, CorridorSweepsAtLeastOneRound) {
             (Problems{"stages.corridor: rounds must be at least one"}));
 }
 
+TEST(ConfigValidation, DetailSweepsAtLeastOneRound) {
+  ConfigT config = manualConfig();
+  config.stages = std::make_unique<StageParamsT>();
+  config.stages->detail = std::make_unique<DetailParamsT>();
+  config.stages->detail->rounds = 1;
+  EXPECT_TRUE(validate(config).empty());
+
+  config.stages->detail->rounds = 0;
+  EXPECT_EQ(validate(config),
+            (Problems{"stages.detail: rounds must be at least one"}));
+}
+
 TEST(ConfigValidation, DetailObstaclePenaltyFitsItsRange) {
   ConfigT config = manualConfig();
   config.stages = std::make_unique<StageParamsT>();

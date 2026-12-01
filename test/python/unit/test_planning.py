@@ -691,12 +691,14 @@ def test_the_detail_picture_draws_every_wire_over_the_partitions(run: RunDirecto
     assert all(len(wire) >= 2 for wire in [*geometry.wires, *geometry.resonators])
     assert geometry.partitions
     assert not geometry.corridors
-    # The clearance is the rule converted to whole cells of the detail grid, less one cell.
+    # The stage keeps the rule converted to whole cells of the detail grid, less one cell, clear. The
+    # band is the next distance between two cells that the stage accepts.
     plan = read_artifact(run.artifact("capacity").read_bytes()).output
     assert isinstance(plan, CapacityPlanT)
     assert plan.detailGrid is not None
     cell = min(plan.detailGrid.cellWidth, plan.detailGrid.cellHeight)
-    assert geometry.clearance == pytest.approx((math.ceil(185.0 / cell) - 1) * cell)
+    pixels = math.ceil(185.0 / cell) - 1
+    assert geometry.clearance == pytest.approx(math.sqrt(pixels**2 + 1) * cell)
 
 
 def test_the_detail_picture_without_an_assignment_draws_plain_wires(run: RunDirectory) -> None:
@@ -706,6 +708,32 @@ def test_the_detail_picture_without_an_assignment_draws_plain_wires(run: RunDire
     assert geometry.wires
     assert not geometry.resonators
     assert not geometry.clearance
+
+
+@pytest.mark.parametrize(("rule", "kept"), [(25.0, 2), (30.0, 2), (31.0, 3)])
+def test_clearance_bands_overlap_exactly_where_detail_counts_a_conflict(rule: float, kept: int) -> None:
+    """Two cells at most ``kept`` cells apart conflict, so their bands overlap; the next distance does not.
+
+    On a lattice of 10-unit cells, the closest pair of cells beyond ``kept`` cells lies
+    ``sqrt(kept**2 + 1)`` cells apart. Two bands of width ``w`` around two wires overlap when the
+    wires lie less than ``w`` apart.
+    """
+    grid = GridExtentT(width=8, height=8, origin=PointT(0.0, 0.0), cellWidth=10.0, cellHeight=10.0)
+    output = DetailRoutingT(grid=grid, wires=[], inner=[])
+    data = write_artifact(ArtifactT(producer="test", outputType=StageOutput.DetailRouting, output=output))
+
+    geometry = planning_geometry(data, ChipT(), "detail", clearance=rule)
+
+    assert kept * 10.0 < geometry.clearance <= math.sqrt(kept**2 + 1) * 10.0
+
+
+def test_a_rule_within_one_cell_has_no_clearance_band() -> None:
+    """A rule that spans one cell keeps no cell clear beyond the cell a wire holds."""
+    grid = GridExtentT(width=8, height=8, origin=PointT(0.0, 0.0), cellWidth=10.0, cellHeight=10.0)
+    output = DetailRoutingT(grid=grid, wires=[], inner=[])
+    data = write_artifact(ArtifactT(producer="test", outputType=StageOutput.DetailRouting, output=output))
+
+    assert not planning_geometry(data, ChipT(), "detail", clearance=10.0).clearance
 
 
 def test_an_empty_detail_grid_has_no_clearance_band() -> None:

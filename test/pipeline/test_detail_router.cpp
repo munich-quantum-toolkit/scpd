@@ -43,6 +43,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -609,6 +610,12 @@ TEST(DetailRouter, AcceptsAnObstacleReachLargerThanTheGrid) {
   const auto routing = drawMini(planned, {}, config);
   expectFreeConnectedPaths(routing, buildScene(planned.chip, config));
   EXPECT_EQ(undrawnOf(routing), 0U);
+
+  // A reach of more cells than a 32-bit count holds spans the grid all the
+  // same, and draws the same wires.
+  config.stages->detail->obstacle_penalty_reach =
+      std::numeric_limits<double>::max();
+  EXPECT_EQ(drawMini(planned, {}, config), routing);
 }
 
 TEST(DetailRouter, KeepsDiagonalEndpointsOutsideTheClearanceDisc) {
@@ -714,6 +721,32 @@ TEST(DetailRouter, DrawsAWireWholeWhenACrossingHasNoFreeCell) {
   EXPECT_EQ(spoken.fails.front(), 0U);
   expectFreeConnectedPaths(routing, scene);
   expectTheClearance(routing, scene.detail, clearanceOf(config, scene.detail));
+}
+
+TEST(DetailRouter, KeepsEachCellOnceWhenItsCrossingsReturnToItsFeed) {
+  // The second crossing lies on the feed, after the first crossing left it.
+  // Joining the pieces would put the feed twice on the path.
+  const auto config = test::miniConfig();
+  auto planned = planMini(config);
+  const auto crossed = std::ranges::find_if(
+      planned.corridor.corridors, [](const auto& corridor) {
+        return corridor->crossings.size() >= 2 && corridor->source != nullptr;
+      });
+  ASSERT_NE(crossed, planned.corridor.corridors.end());
+  const auto index = static_cast<std::size_t>(
+      std::distance(planned.corridor.corridors.begin(), crossed));
+  (*crossed)->crossings[1] = *(*crossed)->source;
+
+  const auto routing = drawMini(planned, {}, config);
+
+  const auto& path = routing.wires[index]->path;
+  ASSERT_FALSE(path.empty());
+  std::set<std::pair<std::uint32_t, std::uint32_t>> seen;
+  for (const auto& cell : path) {
+    EXPECT_TRUE(seen.emplace(cell.x(), cell.y()).second)
+        << "the wire runs twice over (" << cell.x() << ", " << cell.y() << ")";
+  }
+  expectFreeConnectedPaths(routing, buildScene(planned.chip, config));
 }
 
 TEST(DetailRouter, MovesACrossingOffACellThatAnotherWireHolds) {
