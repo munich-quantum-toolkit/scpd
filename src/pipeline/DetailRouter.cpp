@@ -115,10 +115,10 @@ struct Tuning {
 /// stage caps a longer reach there instead of failing to count its cells.
 [[nodiscard]] std::uint32_t reachInCells(const double reach,
                                          const grid::GridMetrics& metrics) {
-  constexpr auto MOST = std::numeric_limits<std::uint32_t>::max();
+  constexpr auto most = std::numeric_limits<std::uint32_t>::max();
   const auto step = std::min(metrics.cellWidth, metrics.cellHeight);
-  if (reach / step >= static_cast<double>(MOST)) {
-    return MOST;
+  if (reach / step >= static_cast<double>(most)) {
+    return most;
   }
   return grid::cellsFor(reach, metrics);
 }
