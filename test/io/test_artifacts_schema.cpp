@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <iterator>
 #include <limits>
@@ -768,7 +769,8 @@ TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
   auto& wire = *flagged.output.AsFinalRouting()->wires.front();
   wire.verdict = FinalVerdict::Unrouted;
   EXPECT_TRUE(validate(flagged).empty());
-  wire.verdict = static_cast<FinalVerdict>(0x11);
+  // A byte read from a file can hold any bits, also those of no verdict.
+  wire.verdict = std::bit_cast<FinalVerdict>(std::uint8_t{0x11});
   EXPECT_EQ(validate(flagged),
             (std::vector<std::string>{"wire 0: the verdict 17 sets a bit that "
                                       "names no verdict"}));

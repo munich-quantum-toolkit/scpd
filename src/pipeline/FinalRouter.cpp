@@ -2543,7 +2543,7 @@ private:
                 const std::uint32_t slot, const std::int64_t k) {
     const auto total = static_cast<std::int64_t>(members.size());
     const auto at =
-        ((static_cast<std::int64_t>(slot) + k) % total + total) % total;
+        (((static_cast<std::int64_t>(slot) + k) % total) + total) % total;
     return members[static_cast<std::size_t>(at)];
   }
 
