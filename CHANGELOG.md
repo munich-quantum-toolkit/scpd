@@ -13,10 +13,11 @@ releases may include breaking changes.
 ### Added
 
 - ✨ Add Detail as the default final stage. It draws every wire on the detail
-  grid, checks the spacing between wire cells, and writes `05-detail.fb`, which
-  `plot` and `render` can draw. The plan reports a failure for every connection
-  that Detail cannot draw and for every wire that comes within the clearance of
-  another ([#188]) ([**@FeldmeierMichael**], [**@marcelwa**])
+  grid, prevents crossings between diagonal steps, and checks spacing between
+  wire cells. The `plot` and `render` commands draw the resulting
+  `05-detail.fb`. The plan reports a failure for every connection that Detail
+  cannot draw and for every wire that comes within the clearance of another
+  ([#188]) ([**@FeldmeierMichael**], [**@marcelwa**])
 - 👷 Enable testing on Python 3.15 ([#187]) ([**@denialhaag**])
 - ✨ Add the Corridor stage. It routes connections through partition borders and
   writes `04-corridor.fb`, which `plot` and `render` can draw. The plan reports

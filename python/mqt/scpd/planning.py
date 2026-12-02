@@ -137,10 +137,7 @@ class PlanningGeometry:
     resonators: list[list[Point]] = field(default_factory=list)
     #: Each wire of the inner circuit, in the same form.
     inner_wires: list[list[Point]] = field(default_factory=list)
-    #: The clearance that the Detail stage keeps between two wires, in layout units, or zero when
-    #: the caller names no design rule or the rule spans at most one cell. It is the shortest
-    #: distance between two cells of different wires that the stage accepts, derived from
-    #: ``min_wire_spacing`` on whole cells, not the rule itself.
+    #: Width of the visual spacing guide in layout units. Zero hides the band.
     clearance: float = 0.0
 
     def is_empty(self) -> bool:
@@ -707,18 +704,14 @@ def _bends(path: list[Any], to_layout: Callable[[int, int], Point]) -> list[Poin
 
 
 def _detail_clearance(wire_spacing: float, cell: float) -> float:
-    """The clearance that the Detail stage keeps for a rule of ``wire_spacing`` on cells of ``cell``.
+    """Compute the width of the visual spacing guide from the discrete clearance radius.
 
-    The rule spans ``ceil(wire_spacing / cell)`` cells, and the stage keeps one cell less than that
-    clear: two cells of different wires conflict when they lie at most that many cells apart. Cells
-    lie on a lattice, so the next distance the stage accepts is ``sqrt(pixels**2 + 1)`` cells. A band
-    that wide around each wire overlaps another band exactly where two cells conflict. As in the
-    core, a ratio that exceeds a whole number by less than a relative 1e-12 counts as that whole
-    number.
+    At radius ``r``, the nearest allowed cell centers on a square grid are ``sqrt(r**2 + 1)``
+    cells apart. The band follows the continuous path between centers. On rectangular cells
+    it uses the smaller grid step.
 
     Returns:
-        The clearance in layout units, or zero when the rule or the cell is not positive or the rule
-        spans at most one cell.
+        The band width in layout units, or zero when no cells beyond the wire are excluded.
     """
     if wire_spacing <= 0 or cell <= 0:
         return 0.0
@@ -823,10 +816,8 @@ def planning_geometry(
         assignment: The assignment artifact of the same run. Corridor uses it to draw feedlines and
             the approach of each wire to its target port, and Detail to tell a resonator wire from
             a plain one.
-        clearance: The design rule ``min_wire_spacing``, in layout units. The detail stage converts
-            it to the whole cells it keeps clear. A picture draws a band around every wire as wide as
-            the shortest distance the stage accepts between two wires, so that two wires that come
-            too close show as two bands that overlap.
+        clearance: The design rule ``min_wire_spacing`` in layout units. The plot uses it to set
+            the width of the visual spacing guide.
 
     Returns:
         The geometry, in layout units.

@@ -711,20 +711,15 @@ def test_the_detail_picture_without_an_assignment_draws_plain_wires(run: RunDire
 
 
 @pytest.mark.parametrize(("rule", "kept"), [(25.0, 2), (30.0, 2), (31.0, 3)])
-def test_clearance_bands_overlap_exactly_where_detail_counts_a_conflict(rule: float, kept: int) -> None:
-    """Two cells at most ``kept`` cells apart conflict, so their bands overlap; the next distance does not.
-
-    On a lattice of 10-unit cells, the closest pair of cells beyond ``kept`` cells lies
-    ``sqrt(kept**2 + 1)`` cells apart. Two bands of width ``w`` around two wires overlap when the
-    wires lie less than ``w`` apart.
-    """
+def test_spacing_guide_width_on_square_cells(rule: float, kept: int) -> None:
+    """The band width uses the nearest lattice distance beyond the clearance radius."""
     grid = GridExtentT(width=8, height=8, origin=PointT(0.0, 0.0), cellWidth=10.0, cellHeight=10.0)
     output = DetailRoutingT(grid=grid, wires=[], inner=[])
     data = write_artifact(ArtifactT(producer="test", outputType=StageOutput.DetailRouting, output=output))
 
     geometry = planning_geometry(data, ChipT(), "detail", clearance=rule)
 
-    assert kept * 10.0 < geometry.clearance <= math.sqrt(kept**2 + 1) * 10.0
+    assert geometry.clearance == pytest.approx(math.sqrt(kept**2 + 1) * 10.0)
 
 
 def test_a_rule_within_one_cell_has_no_clearance_band() -> None:
