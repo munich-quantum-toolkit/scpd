@@ -187,8 +187,29 @@ class FinalParams(object):
             return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
         return 0.98
 
+    # The cell size of the router grid of the stage, in layout units.
+    # The default makes the wire spacing of the benchmark chips 19 cells.
+    # FinalParams
+    def RouterCellSize(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(38))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
+        return 10.0
+
+    # The pitch of the lattice that the router grid lies on, in layout units: a
+    # whole multiple of `router_cell_size`. The grid then starts on a multiple
+    # of the pitch and steps by exactly `router_cell_size`, so that every point
+    # of the lattice is the center of a cell. Zero fits the cells over the box
+    # of the capacity grid instead, which makes them up to a hundredth larger.
+    # FinalParams
+    def RouterGridSnap(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(40))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
+        return 50.0
+
 def FinalParamsStart(builder: flatbuffers.Builder):
-    builder.StartObject(17)
+    builder.StartObject(19)
 
 def Start(builder: flatbuffers.Builder):
     FinalParamsStart(builder)
@@ -295,6 +316,18 @@ def FinalParamsAddCouplerBias(builder: flatbuffers.Builder, couplerBias: float):
 def AddCouplerBias(builder: flatbuffers.Builder, couplerBias: float):
     FinalParamsAddCouplerBias(builder, couplerBias)
 
+def FinalParamsAddRouterCellSize(builder: flatbuffers.Builder, routerCellSize: float):
+    builder.PrependFloat64Slot(17, routerCellSize, 10.0)
+
+def AddRouterCellSize(builder: flatbuffers.Builder, routerCellSize: float):
+    FinalParamsAddRouterCellSize(builder, routerCellSize)
+
+def FinalParamsAddRouterGridSnap(builder: flatbuffers.Builder, routerGridSnap: float):
+    builder.PrependFloat64Slot(18, routerGridSnap, 50.0)
+
+def AddRouterGridSnap(builder: flatbuffers.Builder, routerGridSnap: float):
+    FinalParamsAddRouterGridSnap(builder, routerGridSnap)
+
 def FinalParamsEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()
 
@@ -324,6 +357,8 @@ class FinalParamsT(object):
         couplerLength = 200.0,
         couplerHeight = 26.0,
         couplerBias = 0.98,
+        routerCellSize = 10.0,
+        routerGridSnap = 50.0,
     ):
         self.router = router  # type: Optional[str]
         self.corridorSpacings = corridorSpacings  # type: int
@@ -342,6 +377,8 @@ class FinalParamsT(object):
         self.couplerLength = couplerLength  # type: float
         self.couplerHeight = couplerHeight  # type: float
         self.couplerBias = couplerBias  # type: float
+        self.routerCellSize = routerCellSize  # type: float
+        self.routerGridSnap = routerGridSnap  # type: float
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -383,6 +420,8 @@ class FinalParamsT(object):
         self.couplerLength = finalParams.CouplerLength()
         self.couplerHeight = finalParams.CouplerHeight()
         self.couplerBias = finalParams.CouplerBias()
+        self.routerCellSize = finalParams.RouterCellSize()
+        self.routerGridSnap = finalParams.RouterGridSnap()
 
     # FinalParamsT
     def Pack(self, builder):
@@ -407,5 +446,7 @@ class FinalParamsT(object):
         FinalParamsAddCouplerLength(builder, self.couplerLength)
         FinalParamsAddCouplerHeight(builder, self.couplerHeight)
         FinalParamsAddCouplerBias(builder, self.couplerBias)
+        FinalParamsAddRouterCellSize(builder, self.routerCellSize)
+        FinalParamsAddRouterGridSnap(builder, self.routerGridSnap)
         finalParams = FinalParamsEnd(builder)
         return finalParams

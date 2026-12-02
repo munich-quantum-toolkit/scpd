@@ -361,29 +361,46 @@ TEST(PlanProblems, RefuseWhatTheFinalStepCannotDraw) {
             std::vector<std::string>{
                 "[design_rules] min_bend_radius 60 is larger than the bend "
                 "radius of the final step, 5 router cells of 10 layout units "
-                "= 50; set [grid] router_cell_size to at least 12"});
+                "= 50; set [stages.final] router_cell_size to at least 12"});
   // Only the final step draws bends.
   EXPECT_TRUE(planProblems(test::miniChip(), config, {"detail"}).empty());
 
   // A router cell of a tenth of a layout unit lays far more cells than the
   // limit, and the prices grow with the extent of the grid.
   config = test::miniConfig();
-  config.grid->router_cell_size = 0.1;
-  config.grid->router_grid_snap = 0.0;
-  config.rules->min_bend_radius = 0.5;
   config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  config.stages->final->router_cell_size = 0.1;
+  config.stages->final->router_grid_snap = 0.0;
+  config.rules->min_bend_radius = 0.5;
   config.stages->final->wire_proximity_penalty_norm = 0.01;
   config.stages->final->static_proximity_penalty_norm = 0.01;
   const auto problems = planProblems(test::miniChip(), config, {"final"});
-  EXPECT_EQ(problems.size(), 4U);
-  EXPECT_TRUE(mentions(problems, "[grid] router_cell_size 0.1 lays a router "
-                                 "grid of "));
+  EXPECT_EQ(problems.size(), 5U);
+  EXPECT_TRUE(mentions(problems, "[stages.final] router_cell_size 0.1 lays a "
+                                 "router grid of "));
+  EXPECT_TRUE(mentions(problems, "[stages.final] max_relaxation 6 and "
+                                 "length_point_clearance 400 price discs of "));
   EXPECT_TRUE(
       mentions(problems, "[stages.final] bend_penalty_norm 2.5 comes to "));
   EXPECT_TRUE(mentions(
       problems, "[stages.final] wire_proximity_penalty_norm 0.01 comes to "));
   EXPECT_TRUE(mentions(
       problems, "[stages.final] static_proximity_penalty_norm 0.01 comes to "));
+
+  // The wire spacing of the fixture spans 19 router cells. The relaxation
+  // prices one more spacing around a released wire at each level: 31 discs
+  // of up to 589 cells hold 12 million cells, 41 discs of up to 779 cells
+  // hold 27 million.
+  config = test::miniConfig();
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  config.stages->final->max_relaxation = 30;
+  EXPECT_TRUE(planProblems(test::miniChip(), config, {"final"}).empty());
+  config.stages->final->max_relaxation = 40;
+  EXPECT_EQ(planProblems(test::miniChip(), config, {"final"}),
+            std::vector<std::string>{
+                "[stages.final] max_relaxation 40 and length_point_clearance "
+                "400 price discs of 27 million cells on the router grid; the "
+                "limit is 16 million"});
 }
 
 TEST(PlanProblems, RecommendsFinerCapacityCellsWhenHeightIsDerived) {

@@ -70,15 +70,6 @@ table GridParams {
   launcher_offset_y: uint32 = 15 (deprecated);
   /// Cells of the detail grid per cell of the capacity grid, along each axis.
   detail_factor: uint32 = 30;
-  /// The cell size of the router grid of the Final stage, in layout units.
-  /// The default makes the wire spacing of the benchmark chips 19 cells.
-  router_cell_size: double = 10.0;
-  /// The pitch of the lattice that the router grid lies on, in layout units: a
-  /// whole multiple of `router_cell_size`. The grid then starts on a multiple
-  /// of the pitch and steps by exactly `router_cell_size`, so that every point
-  /// of the lattice is the center of a cell. Zero fits the cells over the box
-  /// of the capacity grid instead, which makes them up to a hundredth larger.
-  router_grid_snap: double = 50.0;
 }
 
 /// What the Capacity stage may do.
@@ -269,6 +260,15 @@ table FinalParams {
   /// The share of `[design_rules] target_resonator_length` that the coupler
   /// leaves between itself and the qubit. From 0.5 to 1.
   coupler_bias: double = 0.98;
+  /// The cell size of the router grid of the stage, in layout units.
+  /// The default makes the wire spacing of the benchmark chips 19 cells.
+  router_cell_size: double = 10.0;
+  /// The pitch of the lattice that the router grid lies on, in layout units: a
+  /// whole multiple of `router_cell_size`. The grid then starts on a multiple
+  /// of the pitch and steps by exactly `router_cell_size`, so that every point
+  /// of the lattice is the center of a cell. Zero fits the cells over the box
+  /// of the capacity grid instead, which makes them up to a hundredth larger.
+  router_grid_snap: double = 50.0;
 }
 
 /// The parameters of the stages that are implemented.

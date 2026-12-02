@@ -586,8 +586,6 @@ struct GridParamsT : public ::flatbuffers::NativeTable {
   uint32_t capacity_cells_x = 50;
   uint32_t capacity_cells_y = 0;
   uint32_t detail_factor = 30;
-  double router_cell_size = 10.0;
-  double router_grid_snap = 50.0;
 };
 
 struct GridParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
@@ -600,9 +598,7 @@ struct GridParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
     VT_CAPACITY_CELLS_X = 4,
     VT_CAPACITY_CELLS_Y = 6,
-    VT_DETAIL_FACTOR = 12,
-    VT_ROUTER_CELL_SIZE = 14,
-    VT_ROUTER_GRID_SNAP = 16
+    VT_DETAIL_FACTOR = 12
   };
   uint32_t capacity_cells_x() const {
     return GetField<uint32_t>(VT_CAPACITY_CELLS_X, 50);
@@ -615,27 +611,12 @@ struct GridParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint32_t detail_factor() const {
     return GetField<uint32_t>(VT_DETAIL_FACTOR, 30);
   }
-  /// The cell size of the router grid of the Final stage, in layout units.
-  /// The default makes the wire spacing of the benchmark chips 19 cells.
-  double router_cell_size() const {
-    return GetField<double>(VT_ROUTER_CELL_SIZE, 10.0);
-  }
-  /// The pitch of the lattice that the router grid lies on, in layout units: a
-  /// whole multiple of `router_cell_size`. The grid then starts on a multiple
-  /// of the pitch and steps by exactly `router_cell_size`, so that every point
-  /// of the lattice is the center of a cell. Zero fits the cells over the box
-  /// of the capacity grid instead, which makes them up to a hundredth larger.
-  double router_grid_snap() const {
-    return GetField<double>(VT_ROUTER_GRID_SNAP, 50.0);
-  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
            VerifyField<uint32_t>(verifier, VT_CAPACITY_CELLS_X, 4) &&
            VerifyField<uint32_t>(verifier, VT_CAPACITY_CELLS_Y, 4) &&
            VerifyField<uint32_t>(verifier, VT_DETAIL_FACTOR, 4) &&
-           VerifyField<double>(verifier, VT_ROUTER_CELL_SIZE, 8) &&
-           VerifyField<double>(verifier, VT_ROUTER_GRID_SNAP, 8) &&
            verifier.EndTable();
   }
   GridParamsT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -656,12 +637,6 @@ struct GridParamsBuilder {
   void add_detail_factor(uint32_t detail_factor) {
     fbb_.AddElement<uint32_t>(GridParams::VT_DETAIL_FACTOR, detail_factor, 30);
   }
-  void add_router_cell_size(double router_cell_size) {
-    fbb_.AddElement<double>(GridParams::VT_ROUTER_CELL_SIZE, router_cell_size, 10.0);
-  }
-  void add_router_grid_snap(double router_grid_snap) {
-    fbb_.AddElement<double>(GridParams::VT_ROUTER_GRID_SNAP, router_grid_snap, 50.0);
-  }
   explicit GridParamsBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -677,12 +652,8 @@ inline ::flatbuffers::Offset<GridParams> CreateGridParams(
     ::flatbuffers::FlatBufferBuilder &_fbb,
     uint32_t capacity_cells_x = 50,
     uint32_t capacity_cells_y = 0,
-    uint32_t detail_factor = 30,
-    double router_cell_size = 10.0,
-    double router_grid_snap = 50.0) {
+    uint32_t detail_factor = 30) {
   GridParamsBuilder builder_(_fbb);
-  builder_.add_router_grid_snap(router_grid_snap);
-  builder_.add_router_cell_size(router_cell_size);
   builder_.add_detail_factor(detail_factor);
   builder_.add_capacity_cells_y(capacity_cells_y);
   builder_.add_capacity_cells_x(capacity_cells_x);
@@ -1431,6 +1402,8 @@ struct FinalParamsT : public ::flatbuffers::NativeTable {
   double coupler_length = 200.0;
   double coupler_height = 26.0;
   double coupler_bias = 0.98;
+  double router_cell_size = 10.0;
+  double router_grid_snap = 50.0;
 };
 
 /// What the Final stage may do.
@@ -1463,7 +1436,9 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_LENGTH_POINT_PAIRS = 30,
     VT_COUPLER_LENGTH = 32,
     VT_COUPLER_HEIGHT = 34,
-    VT_COUPLER_BIAS = 36
+    VT_COUPLER_BIAS = 36,
+    VT_ROUTER_CELL_SIZE = 38,
+    VT_ROUTER_GRID_SNAP = 40
   };
   /// The implementation, by the name it is registered under. Empty selects
   /// the default.
@@ -1552,6 +1527,19 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   double coupler_bias() const {
     return GetField<double>(VT_COUPLER_BIAS, 0.98);
   }
+  /// The cell size of the router grid of the stage, in layout units.
+  /// The default makes the wire spacing of the benchmark chips 19 cells.
+  double router_cell_size() const {
+    return GetField<double>(VT_ROUTER_CELL_SIZE, 10.0);
+  }
+  /// The pitch of the lattice that the router grid lies on, in layout units: a
+  /// whole multiple of `router_cell_size`. The grid then starts on a multiple
+  /// of the pitch and steps by exactly `router_cell_size`, so that every point
+  /// of the lattice is the center of a cell. Zero fits the cells over the box
+  /// of the capacity grid instead, which makes them up to a hundredth larger.
+  double router_grid_snap() const {
+    return GetField<double>(VT_ROUTER_GRID_SNAP, 50.0);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -1573,6 +1561,8 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            VerifyField<double>(verifier, VT_COUPLER_LENGTH, 8) &&
            VerifyField<double>(verifier, VT_COUPLER_HEIGHT, 8) &&
            VerifyField<double>(verifier, VT_COUPLER_BIAS, 8) &&
+           VerifyField<double>(verifier, VT_ROUTER_CELL_SIZE, 8) &&
+           VerifyField<double>(verifier, VT_ROUTER_GRID_SNAP, 8) &&
            verifier.EndTable();
   }
   FinalParamsT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -1635,6 +1625,12 @@ struct FinalParamsBuilder {
   void add_coupler_bias(double coupler_bias) {
     fbb_.AddElement<double>(FinalParams::VT_COUPLER_BIAS, coupler_bias, 0.98);
   }
+  void add_router_cell_size(double router_cell_size) {
+    fbb_.AddElement<double>(FinalParams::VT_ROUTER_CELL_SIZE, router_cell_size, 10.0);
+  }
+  void add_router_grid_snap(double router_grid_snap) {
+    fbb_.AddElement<double>(FinalParams::VT_ROUTER_GRID_SNAP, router_grid_snap, 50.0);
+  }
   explicit FinalParamsBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -1664,8 +1660,12 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(
     uint32_t length_point_pairs = 2,
     double coupler_length = 200.0,
     double coupler_height = 26.0,
-    double coupler_bias = 0.98) {
+    double coupler_bias = 0.98,
+    double router_cell_size = 10.0,
+    double router_grid_snap = 50.0) {
   FinalParamsBuilder builder_(_fbb);
+  builder_.add_router_grid_snap(router_grid_snap);
+  builder_.add_router_cell_size(router_cell_size);
   builder_.add_coupler_bias(coupler_bias);
   builder_.add_coupler_height(coupler_height);
   builder_.add_coupler_length(coupler_length);
@@ -1709,7 +1709,9 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParamsDirect(
     uint32_t length_point_pairs = 2,
     double coupler_length = 200.0,
     double coupler_height = 26.0,
-    double coupler_bias = 0.98) {
+    double coupler_bias = 0.98,
+    double router_cell_size = 10.0,
+    double router_grid_snap = 50.0) {
   auto router__ = router ? _fbb.CreateString(router) : 0;
   return mqt::scpd::flatbuffers::config::CreateFinalParams(
       _fbb,
@@ -1729,7 +1731,9 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParamsDirect(
       length_point_pairs,
       coupler_length,
       coupler_height,
-      coupler_bias);
+      coupler_bias,
+      router_cell_size,
+      router_grid_snap);
 }
 
 ::flatbuffers::Offset<FinalParams> CreateFinalParams(::flatbuffers::FlatBufferBuilder &_fbb, const FinalParamsT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -2299,9 +2303,7 @@ inline bool operator==(const GridParamsT &lhs, const GridParamsT &rhs) {
   return
       (lhs.capacity_cells_x == rhs.capacity_cells_x) &&
       (lhs.capacity_cells_y == rhs.capacity_cells_y) &&
-      (lhs.detail_factor == rhs.detail_factor) &&
-      (lhs.router_cell_size == rhs.router_cell_size) &&
-      (lhs.router_grid_snap == rhs.router_grid_snap);
+      (lhs.detail_factor == rhs.detail_factor);
 }
 
 inline bool operator!=(const GridParamsT &lhs, const GridParamsT &rhs) {
@@ -2321,8 +2323,6 @@ inline void GridParams::UnPackTo(GridParamsT *_o, const ::flatbuffers::resolver_
   { auto _e = capacity_cells_x(); _o->capacity_cells_x = _e; }
   { auto _e = capacity_cells_y(); _o->capacity_cells_y = _e; }
   { auto _e = detail_factor(); _o->detail_factor = _e; }
-  { auto _e = router_cell_size(); _o->router_cell_size = _e; }
-  { auto _e = router_grid_snap(); _o->router_grid_snap = _e; }
 }
 
 inline ::flatbuffers::Offset<GridParams> CreateGridParams(::flatbuffers::FlatBufferBuilder &_fbb, const GridParamsT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -2336,15 +2336,11 @@ inline ::flatbuffers::Offset<GridParams> GridParams::Pack(::flatbuffers::FlatBuf
   auto _capacity_cells_x = _o->capacity_cells_x;
   auto _capacity_cells_y = _o->capacity_cells_y;
   auto _detail_factor = _o->detail_factor;
-  auto _router_cell_size = _o->router_cell_size;
-  auto _router_grid_snap = _o->router_grid_snap;
   return mqt::scpd::flatbuffers::config::CreateGridParams(
       _fbb,
       _capacity_cells_x,
       _capacity_cells_y,
-      _detail_factor,
-      _router_cell_size,
-      _router_grid_snap);
+      _detail_factor);
 }
 
 
@@ -2648,7 +2644,9 @@ inline bool operator==(const FinalParamsT &lhs, const FinalParamsT &rhs) {
       (lhs.length_point_pairs == rhs.length_point_pairs) &&
       (lhs.coupler_length == rhs.coupler_length) &&
       (lhs.coupler_height == rhs.coupler_height) &&
-      (lhs.coupler_bias == rhs.coupler_bias);
+      (lhs.coupler_bias == rhs.coupler_bias) &&
+      (lhs.router_cell_size == rhs.router_cell_size) &&
+      (lhs.router_grid_snap == rhs.router_grid_snap);
 }
 
 inline bool operator!=(const FinalParamsT &lhs, const FinalParamsT &rhs) {
@@ -2682,6 +2680,8 @@ inline void FinalParams::UnPackTo(FinalParamsT *_o, const ::flatbuffers::resolve
   { auto _e = coupler_length(); _o->coupler_length = _e; }
   { auto _e = coupler_height(); _o->coupler_height = _e; }
   { auto _e = coupler_bias(); _o->coupler_bias = _e; }
+  { auto _e = router_cell_size(); _o->router_cell_size = _e; }
+  { auto _e = router_grid_snap(); _o->router_grid_snap = _e; }
 }
 
 inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(::flatbuffers::FlatBufferBuilder &_fbb, const FinalParamsT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -2709,6 +2709,8 @@ inline ::flatbuffers::Offset<FinalParams> FinalParams::Pack(::flatbuffers::FlatB
   auto _coupler_length = _o->coupler_length;
   auto _coupler_height = _o->coupler_height;
   auto _coupler_bias = _o->coupler_bias;
+  auto _router_cell_size = _o->router_cell_size;
+  auto _router_grid_snap = _o->router_grid_snap;
   return mqt::scpd::flatbuffers::config::CreateFinalParams(
       _fbb,
       _router,
@@ -2727,7 +2729,9 @@ inline ::flatbuffers::Offset<FinalParams> FinalParams::Pack(::flatbuffers::FlatB
       _length_point_pairs,
       _coupler_length,
       _coupler_height,
-      _coupler_bias);
+      _coupler_bias,
+      _router_cell_size,
+      _router_grid_snap);
 }
 
 
@@ -3004,21 +3008,17 @@ inline const ::flatbuffers::TypeTable *GridParamsTypeTable() {
     { ::flatbuffers::ET_UINT, 0, -1 },
     { ::flatbuffers::ET_UINT, 0, -1 },
     { ::flatbuffers::ET_UINT, 0, -1 },
-    { ::flatbuffers::ET_UINT, 0, -1 },
-    { ::flatbuffers::ET_DOUBLE, 0, -1 },
-    { ::flatbuffers::ET_DOUBLE, 0, -1 }
+    { ::flatbuffers::ET_UINT, 0, -1 }
   };
   static const char * const names[] = {
     "capacity_cells_x",
     "capacity_cells_y",
     "launcher_offset_x",
     "launcher_offset_y",
-    "detail_factor",
-    "router_cell_size",
-    "router_grid_snap"
+    "detail_factor"
   };
   static const ::flatbuffers::TypeTable tt = {
-    ::flatbuffers::ST_TABLE, 7, type_codes, nullptr, nullptr, nullptr, names
+    ::flatbuffers::ST_TABLE, 5, type_codes, nullptr, nullptr, nullptr, names
   };
   return &tt;
 }
@@ -3149,6 +3149,8 @@ inline const ::flatbuffers::TypeTable *FinalParamsTypeTable() {
     { ::flatbuffers::ET_UINT, 0, -1 },
     { ::flatbuffers::ET_DOUBLE, 0, -1 },
     { ::flatbuffers::ET_DOUBLE, 0, -1 },
+    { ::flatbuffers::ET_DOUBLE, 0, -1 },
+    { ::flatbuffers::ET_DOUBLE, 0, -1 },
     { ::flatbuffers::ET_DOUBLE, 0, -1 }
   };
   static const char * const names[] = {
@@ -3168,10 +3170,12 @@ inline const ::flatbuffers::TypeTable *FinalParamsTypeTable() {
     "length_point_pairs",
     "coupler_length",
     "coupler_height",
-    "coupler_bias"
+    "coupler_bias",
+    "router_cell_size",
+    "router_grid_snap"
   };
   static const ::flatbuffers::TypeTable tt = {
-    ::flatbuffers::ST_TABLE, 17, type_codes, nullptr, nullptr, nullptr, names
+    ::flatbuffers::ST_TABLE, 19, type_codes, nullptr, nullptr, nullptr, names
   };
   return &tt;
 }

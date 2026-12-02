@@ -77,15 +77,13 @@ with a radius of five router cells, and `plan` and `doctor` reject a
 
 The capacity step cuts the chip into a coarse capacity grid, and each capacity
 cell into a finer detail grid. The Final step routes on a router grid of its own
-over the same box.
+over the same box, set in `[stages.final]`.
 
 | Key                | Default | Meaning                                                                                                                   |
 | ------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `capacity_cells_x` | `50`    | The cells of the capacity grid across the width of the chip; at least two                                                 |
 | `capacity_cells_y` | `0`     | The cells of the capacity grid across the height of the chip; `0` takes the aspect ratio, any other value is at least two |
 | `detail_factor`    | `30`    | The detail cells per capacity cell along each axis; at least one                                                          |
-| `router_cell_size` | `10.0`  | The cell size of the router grid of the Final step, in layout units; positive                                             |
-| `router_grid_snap` | `50.0`  | The pitch of the lattice that the router grid lies on, in layout units; `0` or a whole multiple of `router_cell_size`     |
 
 Remove the deprecated `launcher_offset_x` and `launcher_offset_y` keys. `doctor`
 and `plan` warn when these keys are present.
@@ -302,21 +300,25 @@ a Corridor failure.
 | `coupler_length`                | `200.0`   | The length of the coupler body along the feedline, in layout units; positive                                                        |
 | `coupler_height`                | `26.0`    | The height of the coupler body across the feedline, in layout units; positive                                                       |
 | `coupler_bias`                  | `0.98`    | The share of `target_resonator_length` that the coupler leaves between itself and the qubit; from 0.5 to 1                          |
+| `router_cell_size`              | `10.0`    | The cell size of the router grid, in layout units; positive                                                                         |
+| `router_grid_snap`              | `50.0`    | The pitch of the lattice that the router grid lies on, in layout units; `0` or a whole multiple of `router_cell_size`               |
 
 Final draws every wire as a sequence of moves with a bend radius of five router
 cells, on the router grid of `router_cell_size` layout units. With
 `router_cell_size = 10.0`, a bend radius is 50 layout units and
 `min_wire_spacing = 185.0` spans 19 cells. The bend radius is a property of the
 move set, so a chip whose `min_bend_radius` is larger than five router cells
-needs a larger `router_cell_size`. `plan` and `doctor` reject such a chip, and
-they reject a penalty that comes to more than its limit on the router grid of
-the chip. The router grid holds the obstacle spacing as a closed band around the
-artwork, and an approach band one wire spacing wide in front of every routable
-port, as long as `min_straight_length`. A wire leaves its source on a straight
-run of that length, except a resonator, which is fed on the segment between two
-launchers. Behind a conventional port that stands on an island of artwork in
-front of its component, the router grid closes the gap between island and
-component, so that no wire runs around the island.
+needs a larger `router_cell_size`. `plan` and `doctor` reject such a chip. They
+also reject a penalty that comes to more than its limit on the router grid of
+the chip, and a `max_relaxation` and `length_point_clearance` whose priced discs
+hold more than 16 million cells together. The router grid holds the obstacle
+spacing as a closed band around the artwork, and an approach band one wire
+spacing wide in front of every routable port, as long as `min_straight_length`.
+A wire leaves its source on a straight run of that length, except a resonator,
+which is fed on the segment between two launchers. Behind a conventional port
+that stands on an island of artwork in front of its component, the router grid
+closes the gap between island and component, so that no wire runs around the
+island.
 
 Every wire starts on the path that Detail drew. Final runs in phases and keeps a
 snapshot of each phase in its artifact. The first phase, `pre-feedline-routing`,
@@ -332,9 +334,9 @@ the sweep, and searches again. At a level, leaving the lane between its two ring
 neighbors costs `wire_proximity_penalty_norm`, and the released wires cost one
 clearance more per level around them. A wire that found no way in the round
 before also releases both ring neighbors at once and then tries up to
-`max_relaxation` levels round the ring against the sweep. `max_relaxation = 0`
-turns the relaxation off. When no level finds a way, every released wire goes
-back to what it was.
+`max_relaxation` levels round the ring against the sweep. The levels stop at the
+last other wire of the ring. `max_relaxation = 0` turns the relaxation off. When
+no level finds a way, every released wire goes back to what it was.
 
 A resonator gets a meander where its way is shorter than
 `target_resonator_length`; a way without room for the meander counts as no way.
@@ -352,8 +354,9 @@ router grid. It counts a failure for each wire without a way of its own, each
 wire that comes within `min_wire_spacing` of another wire, and each wire that
 meets itself. Two wires whose ends lie within the clearance of each other meet
 there, and the rule does not bind within one and a half clearances of those
-ends. A resonator whose way stays shorter than `target_resonator_length` is
-short. It is a verdict of its own, not a failure.
+ends. A resonator is short when it stays shorter than `target_resonator_length`,
+or when the way behind the place where it enters the coupler box is shorter than
+what the coupler leaves to the qubit. It is a verdict of its own, not a failure.
 
 ## `[run]`
 

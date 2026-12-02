@@ -315,6 +315,61 @@ TEST(PathGeometry, ATurnFromTheLastStubCellHasItsOwnTag) {
   EXPECT_EQ(segmented.segments.front().steps(), 10U);
 }
 
+TEST(PathGeometry, FindsEveryCellOfARoutedPathAgainByItsPlace) {
+  auto shared = std::make_shared<const MovePrimitives>(5);
+  constexpr uint32_t width = 300;
+  constexpr uint32_t height = 200;
+  SearchScratch scratch(width, height);
+  const grid::BitGrid corridor(width, height);
+  DubinsRouter router(shared, scratch,
+                      {.startStraightLength = 10,
+                       .endStraightLength = 10,
+                       .minRadius = 5,
+                       .bendPenalty = 500});
+  router.attachCorridor(&corridor);
+  const Path routed = router.route(
+      {.source = {.x = 30, .y = 100, .heading = 0, .primitive = 0},
+       .target = {.x = 260, .y = 100, .heading = 6, .primitive = 0}});
+  Path copy = routed;
+  std::vector<PathSegment> segments;
+  static_cast<void>(samplePath(*shared, copy, copy.front(), segments));
+
+  const auto indices = segmentCellIndices(routed, segments);
+  ASSERT_EQ(indices.size(), segments.size());
+  std::size_t last = 0;
+  std::size_t turnEnds = 0;
+  for (std::size_t k = 0; k < segments.size(); ++k) {
+    const auto& segment = segments[k];
+    ASSERT_EQ(indices[k].size(), segment.cells.size());
+    for (std::size_t i = 0; i < segment.cells.size(); ++i) {
+      const auto at = indices[k][i];
+      ASSERT_LT(at, routed.size()) << "segment " << k << " cell " << i;
+      EXPECT_TRUE(routed[at].samePlace(segment.cells[i]));
+      EXPECT_GE(at, last);
+      last = at;
+      // The path tags the end of a turn with the run that starts there.
+      if (!shared->isStraight(segment.heading, segment.primitive)) {
+        EXPECT_FALSE(routed[at] == segment.cells[i]);
+        ++turnEnds;
+      }
+    }
+  }
+  EXPECT_GT(turnEnds, 0U);
+}
+
+TEST(PathGeometry, GivesTheCellsBeyondThePathThePathSize) {
+  // The segments run two cells beyond the path.
+  const Path path = straightRun(10, 10, 0, 4);
+  Path elsewhere = straightRun(10, 10, 0, 6);
+  std::vector<PathSegment> segments;
+  static_cast<void>(
+      samplePath(primitives(), elsewhere, elsewhere.front(), segments));
+
+  const auto indices = segmentCellIndices(path, segments);
+  ASSERT_EQ(indices.size(), 1U);
+  EXPECT_EQ(indices.front(), (std::vector<std::size_t>{0, 1, 2, 3, 4, 5, 5}));
+}
+
 TEST(PathGeometry, AStraightStepFromTheEndOfAnArcRendersWithoutACorner) {
   // A path can go on with a straight step from the end of an arc, so that
   // the end is no point of the path. The first point after this eighth turn

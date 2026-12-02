@@ -185,12 +185,13 @@ TEST(FinalRouter, DrawsEveryWireOfTheFixture) {
 TEST(FinalRouter, LaysTheRouterGridOnTheLatticeOfItsSnap) {
   const auto planned = planMini();
   const auto routing = routeMini(planned);
-  const auto config = test::miniConfig();
+  // The fixture leaves the router grid at its defaults.
+  const flatbuffers::config::FinalParamsT params;
 
   ASSERT_NE(routing.grid, nullptr);
-  EXPECT_EQ(routing.grid->cell_width, config.grid->router_cell_size);
-  EXPECT_EQ(routing.grid->cell_height, config.grid->router_cell_size);
-  const auto snap = config.grid->router_grid_snap;
+  EXPECT_EQ(routing.grid->cell_width, params.router_cell_size);
+  EXPECT_EQ(routing.grid->cell_height, params.router_cell_size);
+  const auto snap = params.router_grid_snap;
   EXPECT_EQ(std::fmod(routing.grid->origin.x(), snap), 0.0);
   EXPECT_EQ(std::fmod(routing.grid->origin.y(), snap), 0.0);
 }

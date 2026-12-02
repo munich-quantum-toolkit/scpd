@@ -447,24 +447,26 @@ TEST(ConfigValidation, DetailObstaclePenaltyFitsItsRange) {
 
 TEST(ConfigValidation, TheRouterGridSnapIsAWholeMultipleOfItsCell) {
   ConfigT config = manualConfig();
-  config.grid = std::make_unique<GridParamsT>();
+  config.stages = std::make_unique<StageParamsT>();
+  config.stages->final = std::make_unique<FinalParamsT>();
+  auto& routing = *config.stages->final;
   EXPECT_TRUE(validate(config).empty());
-  config.grid->router_grid_snap = 0.0;
+  routing.router_grid_snap = 0.0;
   EXPECT_TRUE(validate(config).empty());
 
-  config.grid->router_grid_snap = 25.0;
+  routing.router_grid_snap = 25.0;
   EXPECT_EQ(validate(config),
-            (Problems{"grid: router_grid_snap 25 must be 0 or a whole "
+            (Problems{"stages.final: router_grid_snap 25 must be 0 or a whole "
                       "multiple of router_cell_size 10"}));
-  config.grid->router_grid_snap = 5.0;
+  routing.router_grid_snap = 5.0;
   EXPECT_EQ(validate(config),
-            (Problems{"grid: router_grid_snap 5 must be 0 or a whole "
+            (Problems{"stages.final: router_grid_snap 5 must be 0 or a whole "
                       "multiple of router_cell_size 10"}));
-  config.grid->router_grid_snap = -50.0;
-  config.grid->router_cell_size = 0.0;
+  routing.router_grid_snap = -50.0;
+  routing.router_cell_size = 0.0;
   EXPECT_EQ(validate(config),
-            (Problems{"grid: router_cell_size must be positive",
-                      "grid: router_grid_snap must not be negative"}));
+            (Problems{"stages.final: router_cell_size must be positive",
+                      "stages.final: router_grid_snap must not be negative"}));
 }
 
 TEST(ConfigValidation, FinalParametersFitTheirRanges) {

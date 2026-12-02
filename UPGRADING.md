@@ -36,17 +36,16 @@ To add Detail to an existing run with current artifacts, run
 to keep Corridor as the last stage of a full run. `plan` exits with code 1 if
 Detail leaves a wire without a path or two wires within the wire clearance.
 
-`[grid]` has two new keys for the router grid of Final, `router_cell_size` and
-`router_grid_snap`. They enter the record of every step that reads `[grid]`, so
-`plan` refuses the later steps of an existing run until Capacity runs again: run
-`mqt-scpd plan -o <run-dir> --stage capacity`, or plan the run again. Set
-`[run] stop_after = "detail"` to keep Detail as the last stage of a full run.
-Final draws every bend with a radius of five router cells, so `plan` and
+To add Final to an existing run with current artifacts, run
+`mqt-scpd plan -o <run-dir> --stage final`. `[stages.final]` sets the Final
+stage, including its router grid in `router_cell_size` and `router_grid_snap`.
+Set `[run] stop_after = "detail"` to keep Detail as the last stage of a full
+run. Final draws every bend with a radius of five router cells, so `plan` and
 `doctor` reject a `min_bend_radius` larger than five times `router_cell_size`;
 raise `router_cell_size` for such a chip. `plan` exits with code 1 if Final
 leaves a wire without a way of its own, a wire within `min_wire_spacing` of
-another, or a wire that meets itself. A resonator that Final leaves shorter than
-`target_resonator_length` is reported as short and does not fail the run.
+another, or a wire that meets itself. A resonator that Final leaves short is
+reported as short and does not fail the run.
 
 Assignment uses a sliding window to enforce the feedline utilization limit. The
 bundled HiGHS 1.16.0 enables parallel mixed-integer search by default. Rerunning

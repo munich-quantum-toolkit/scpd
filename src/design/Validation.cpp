@@ -326,23 +326,6 @@ Problems validate(const ConfigT& config) {
   if (config.grid != nullptr && config.grid->detail_factor == 0) {
     problems.emplace_back("grid: detail_factor must be at least one");
   }
-  if (config.grid != nullptr) {
-    const auto& grid = *config.grid;
-    requirePositive(grid.router_cell_size, "grid: router_cell_size", problems);
-    requireNonNegative(grid.router_grid_snap, "grid: router_grid_snap",
-                       problems);
-    if (std::isfinite(grid.router_cell_size) && grid.router_cell_size > 0.0 &&
-        std::isfinite(grid.router_grid_snap) && grid.router_grid_snap > 0.0) {
-      const auto steps = grid.router_grid_snap / grid.router_cell_size;
-      if (std::abs(steps - std::round(steps)) > MULTIPLE_TOLERANCE * steps ||
-          std::round(steps) < 1.0) {
-        problems.push_back(std::format(
-            "grid: router_grid_snap {:g} must be 0 or a whole multiple of "
-            "router_cell_size {:g}",
-            grid.router_grid_snap, grid.router_cell_size));
-      }
-    }
-  }
   if (config.stages != nullptr) {
     const auto& stages = *config.stages;
     if (stages.capacity != nullptr) {
@@ -423,6 +406,23 @@ Problems validate(const ConfigT& config) {
                       problems);
       requirePositive(routing.coupler_height, "stages.final: coupler_height",
                       problems);
+      requirePositive(routing.router_cell_size,
+                      "stages.final: router_cell_size", problems);
+      requireNonNegative(routing.router_grid_snap,
+                         "stages.final: router_grid_snap", problems);
+      if (std::isfinite(routing.router_cell_size) &&
+          routing.router_cell_size > 0.0 &&
+          std::isfinite(routing.router_grid_snap) &&
+          routing.router_grid_snap > 0.0) {
+        const auto steps = routing.router_grid_snap / routing.router_cell_size;
+        if (std::abs(steps - std::round(steps)) > MULTIPLE_TOLERANCE * steps ||
+            std::round(steps) < 1.0) {
+          problems.push_back(std::format(
+              "stages.final: router_grid_snap {:g} must be 0 or a whole "
+              "multiple of router_cell_size {:g}",
+              routing.router_grid_snap, routing.router_cell_size));
+        }
+      }
       requireShare(routing.coupler_bias, 0.5, 1.0, "stages.final: coupler_bias",
                    problems);
     }

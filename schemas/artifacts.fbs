@@ -273,7 +273,9 @@ enum FinalVerdict : ubyte (bit_flags) {
   Unrouted,
   /// Its way comes within the wire spacing of another wire.
   Open,
-  /// It is a resonator whose way is shorter than the target length.
+  /// It is a resonator shorter than the target length, or one whose way
+  /// behind the place where it enters the coupler box is shorter than what
+  /// the coupler leaves to the qubit.
   Short,
   /// Its way crosses or touches itself.
   Loop,

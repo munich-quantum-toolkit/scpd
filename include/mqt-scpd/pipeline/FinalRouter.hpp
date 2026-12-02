@@ -46,9 +46,11 @@ inline constexpr std::uint64_t MAX_ROUTER_CELLS = 64'000'000;
  *
  * - the router grid has at most MAX_ROUTER_CELLS cells;
  * - `[design_rules] min_bend_radius` is at most FINAL_BEND_RADIUS times
- *   `[grid] router_cell_size`, the bend radius of every wire the stage draws;
+ *   `router_cell_size`, the bend radius of every wire the stage draws;
  * - `wire_proximity_penalty_norm` and `static_proximity_penalty_norm` come to
- *   at most 127 on the router grid, and `bend_penalty_norm` to at most 65535.
+ *   at most 127 on the router grid, and `bend_penalty_norm` to at most 65535;
+ * - the discs that `max_relaxation` and `length_point_clearance` price hold
+ *   at most 16 million cells together.
  *
  * The stage refuses the same configurations. A configuration that
  * detailGridProblem() refuses yields no problem here.
@@ -64,9 +66,9 @@ finalProblems(const ChipT& chip, const ConfigT& config);
  * @brief Creates the Dubins final router.
  *
  * The router runs a curvature-constrained A* search over move primitives of
- * one bend radius, on a router grid of `[grid] router_cell_size` layout units.
- * The grid keeps the obstacle spacing as a closed band around the artwork,
- * and an approach band in front of every routable port, so that a wire
+ * one bend radius, on a router grid of `[stages.final] router_cell_size` layout
+ * units. The grid keeps the obstacle spacing as a closed band around the
+ * artwork, and an approach band in front of every routable port, so that a wire
  * reaches its port straight.
  *
  * Every wire starts on the path that the Detail stage drew. The router sweeps

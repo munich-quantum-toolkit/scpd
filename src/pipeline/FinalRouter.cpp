@@ -93,9 +93,19 @@ constexpr std::uint32_t MAX_BEND_PRICE =
 ///
 /// A move adds 100 times the value of its end cell, times the cells it
 /// sweeps, to a 32-bit cost that also carries the whole way behind it. At
-/// 4000 a way made of such cells alone stays an order of magnitude below the
-/// limit of the cost.
+/// 4000 a way reaches the limit of the cost after about 10,000 such cells.
+/// Only the cells near a length point or a released wire come to such a
+/// price, and the ways of the benchmark chips cross few of them.
 constexpr std::uint32_t CEILING = 4000;
+
+/// The most offsets that the discs of the stage may hold together.
+///
+/// The stage keeps every disc it stamps: one more clearance around a released
+/// wire at each level of the relaxation, and four discs up to the clearance
+/// of a length point. An offset takes eight bytes, so the limit stands for
+/// about 130 MB. The defaults hold about 0.2 million offsets on the router
+/// grid of every benchmark chip.
+constexpr double MAX_DISC_OFFSETS = 16'000'000.0;
 
 /// What one change of direction of a meander costs against the price of its
 /// cells.
@@ -211,13 +221,18 @@ struct Tuning {
   return static_cast<std::uint32_t>(std::lround(norm * extent));
 }
 
+/// The parameters of the Final stage, or their defaults when the
+/// configuration carries none.
+[[nodiscard]] const fbc::FinalParamsT& finalParamsOf(const ConfigT& config) {
+  static const fbc::FinalParamsT defaults;
+  return (config.stages != nullptr && config.stages->final != nullptr)
+             ? *config.stages->final
+             : defaults;
+}
+
 [[nodiscard]] Tuning tuningOf(const ConfigT& config,
                               const grid::GridMetrics& router) {
-  const fbc::FinalParamsT defaults;
-  const auto& params =
-      (config.stages != nullptr && config.stages->final != nullptr)
-          ? *config.stages->final
-          : defaults;
+  const auto& params = finalParamsOf(config);
   const auto& rules = *config.rules;
   const auto unit = std::min(router.cellWidth, router.cellHeight);
 
@@ -301,8 +316,7 @@ struct Scene {
 /// The router grid of a configuration, over the box of the capacity grid.
 [[nodiscard]] grid::GridMetrics routerGridOf(const grid::GridMetrics& capacity,
                                              const ConfigT& config) {
-  const fbc::GridParamsT defaults;
-  const auto& params = config.grid != nullptr ? *config.grid : defaults;
+  const auto& params = finalParamsOf(config);
   return params.router_grid_snap > 0.0
              ? grid::routerGridSnapped(capacity, params.router_cell_size,
                                        params.router_grid_snap)
@@ -947,9 +961,12 @@ public:
       }
     }
     // Every wire goes back down, so that the field holds what the canvas
-    // holds.
+    // holds. A wire without ends on the router grid keeps its Detail path
+    // off the field, as during the rounds.
     for (const auto member : members) {
-      place(wires[member]);
+      if (wires[member].feasible) {
+        place(wires[member]);
+      }
     }
     const auto fails = failsOf(wires, members);
     sayFails(pass.name, fails, total);
@@ -1046,11 +1063,13 @@ public:
 
   /// Reports how long every resonator is, in layout units, one line per
   /// resonator at the level of the items and a summary at the level of the
-  /// steps.
+  /// steps. A resonator is short by the measure of its verdict: shorter than
+  /// what requiredLength() asks of it.
   void sayResonatorLengths(const std::vector<Wire>& wires) const {
     if (tuning.targetLength <= 0.0) {
       return;
     }
+    const auto unitsPerCell = tuning.targetLengthUnits / tuning.targetLength;
     std::uint32_t resonators = 0;
     std::uint32_t shortOf = 0;
     double shortest = std::numeric_limits<double>::max();
@@ -1062,7 +1081,9 @@ public:
       ++resonators;
       const auto way = lengthInUnits(wire.way);
       const auto total = way + wire.anchorGapUnits;
-      const bool enough = total >= tuning.targetLengthUnits;
+      const auto required = requiredLength(wire, wire.way);
+      const bool enough = lengthOf(wire.way) >= required;
+      const auto needed = (required + wire.anchorGap) * unitsPerCell;
       shortOf += enough ? 0 : 1;
       shortest = std::min(shortest, total);
       longest = std::max(longest, total);
@@ -1073,15 +1094,14 @@ public:
           wire.targetPort < scene.labels.size() ? scene.labels[wire.targetPort]
                                                 : std::string("?"),
           FIGURE_SEPARATOR, way, wire.anchorGapUnits, FIGURE_SEPARATOR, total,
-          enough ? "meets" : "short of", tuning.targetLengthUnits));
+          enough ? "needs" : "short of", needed));
     }
     if (resonators == 0) {
       return;
     }
-    say(std::format("{} from {:.0f} to {:.0f} layout units{}{} short of "
-                    "{:.0f}",
+    say(std::format("{} from {:.0f} to {:.0f} layout units{}{} short",
                     counted(resonators, "resonator"), shortest, longest,
-                    FIGURE_SEPARATOR, shortOf, tuning.targetLengthUnits));
+                    FIGURE_SEPARATOR, shortOf));
   }
 
   /// The figures of a phase: how many wires have a way, how many resonators
@@ -1213,18 +1233,17 @@ private:
     std::vector<routing::PathSegment> segments;
     std::ignore =
         routing::samplePath(*primitives, copy, copy.front(), segments);
-    std::size_t cursor = 0;
-    for (const auto& segment : segments) {
+    const auto indices = routing::segmentCellIndices(way, segments);
+    for (std::size_t k = 0; k < segments.size(); ++k) {
+      const auto& segment = segments[k];
       for (std::size_t i = 0; i < segment.cells.size(); ++i) {
-        const auto& cell = segment.cells[i];
-        while (cursor < way.size() && !(way[cursor] == cell)) {
-          ++cursor;
-        }
-        if (cursor >= way.size()) {
+        if (indices[k][i] >= way.size()) {
           return std::nullopt;
         }
+        const auto& cell = segment.cells[i];
         if (couplerBox.holds(cell.x, cell.y, inset)) {
-          return CouplerEntry{.index = cursor, .lengthAt = segment.lengthAt[i]};
+          return CouplerEntry{.index = indices[k][i],
+                              .lengthAt = segment.lengthAt[i]};
         }
       }
     }
@@ -1595,9 +1614,11 @@ private:
     const auto thisRound =
         (static_cast<std::uint64_t>(sweepSerial) << 32U) | (currentRound + 1U);
     std::vector<Level> levels;
+    // A level beyond the last other wire of the ring would release a wire
+    // released before, so the levels stop there.
+    const auto deepest = std::min(pass.maxRelaxation, total - 1);
     if (found.empty()) {
-      for (std::uint32_t level = 1; total > 1 && level <= pass.maxRelaxation;
-           ++level) {
+      for (std::uint32_t level = 1; total > 1 && level <= deepest; ++level) {
         const auto step = forward ? (slot + level) % total
                                   : (slot + total - (level % total)) % total;
         if (step == slot) {
@@ -1608,7 +1629,7 @@ private:
       if (pass.maxRelaxation > 0 && total > 4 && wire.relaxedOut != 0 &&
           wire.relaxedOut + 1 == thisRound) {
         levels.push_back({.level = pass.maxRelaxation + 1, .both = true});
-        for (std::uint32_t level = 1; level <= pass.maxRelaxation; ++level) {
+        for (std::uint32_t level = 1; level <= deepest; ++level) {
           const auto step = !forward ? (slot + level) % total
                                      : (slot + total - (level % total)) % total;
           if (step == slot) {
@@ -3117,33 +3138,29 @@ std::vector<std::string> finalProblems(const ChipT& chip,
     // The configuration check reports a cell size or a snap it refuses.
     return problems;
   } catch (const std::length_error& error) {
-    problems.emplace_back(std::format("[grid] router grid: {}", error.what()));
+    problems.emplace_back(
+        std::format("[stages.final] router grid: {}", error.what()));
     return problems;
   }
-  const fbc::GridParamsT gridDefaults;
-  const auto cellSize = config.grid != nullptr ? config.grid->router_cell_size
-                                               : gridDefaults.router_cell_size;
+  const auto& params = finalParamsOf(config);
+  const auto cellSize = params.router_cell_size;
   const auto cells = static_cast<std::uint64_t>(router.width) * router.height;
   if (cells > MAX_ROUTER_CELLS) {
-    problems.push_back(std::format(
-        "[grid] router_cell_size {:g} lays a router grid of {} {} {} = {} "
-        "cells; the limit is {} cells",
-        cellSize, router.width, TIMES, router.height, cells, MAX_ROUTER_CELLS));
+    problems.push_back(std::format("[stages.final] router_cell_size {:g} lays "
+                                   "a router grid of {} {} {} = {} "
+                                   "cells; the limit is {} cells",
+                                   cellSize, router.width, TIMES, router.height,
+                                   cells, MAX_ROUTER_CELLS));
   }
   const auto radius = FINAL_BEND_RADIUS * cellSize;
   if (config.rules->min_bend_radius > radius) {
     problems.push_back(std::format(
         "[design_rules] min_bend_radius {:g} is larger than the bend radius of "
         "the final step, {} router cells of {:g} layout units = {:g}; set "
-        "[grid] router_cell_size to at least {:g}",
+        "[stages.final] router_cell_size to at least {:g}",
         config.rules->min_bend_radius, FINAL_BEND_RADIUS, cellSize, radius,
         config.rules->min_bend_radius / FINAL_BEND_RADIUS));
   }
-  const fbc::FinalParamsT defaults;
-  const auto& params =
-      (config.stages != nullptr && config.stages->final != nullptr)
-          ? *config.stages->final
-          : defaults;
   for (const auto& [key, norm, limit] :
        {std::tuple{"bend_penalty_norm", params.bend_penalty_norm,
                    MAX_BEND_PRICE},
@@ -3162,6 +3179,34 @@ std::vector<std::string> finalProblems(const ChipT& chip,
           "{} cells; the limit is {}",
           key, norm, price, router.width, TIMES, router.height, limit));
     }
+  }
+  // The discs that the relaxation and the length points stamp, as the stage
+  // sizes them in tuningOf().
+  const auto unit = std::min(router.cellWidth, router.cellHeight);
+  const auto disc = [](const double radius) {
+    return std::numbers::pi * radius * radius;
+  };
+  const auto clearance =
+      std::max(1.0, std::ceil(config.rules->min_wire_spacing / unit));
+  // A disc of one more clearance at each level and one beyond the deepest:
+  // the sum of k squared from 1 to n is n (n + 1) (2n + 1) / 6.
+  const auto discs = static_cast<double>(params.max_relaxation) + 1.0;
+  double offsets =
+      disc(clearance) * discs * (discs + 1.0) * ((2.0 * discs) + 1.0) / 6.0;
+  if (std::isfinite(params.length_point_clearance) &&
+      params.length_point_clearance > 0.0) {
+    const auto reach = std::ceil(params.length_point_clearance / unit);
+    for (std::uint32_t step = 1; step <= LENGTH_POINT_PRICE_STEPS; ++step) {
+      offsets += disc(reach * step / LENGTH_POINT_PRICE_STEPS);
+    }
+  }
+  if (offsets > MAX_DISC_OFFSETS) {
+    problems.push_back(std::format(
+        "[stages.final] max_relaxation {} and length_point_clearance {:g} "
+        "price discs of {:.0f} million cells on the router grid; the limit "
+        "is {:.0f} million",
+        params.max_relaxation, params.length_point_clearance, offsets / 1e6,
+        MAX_DISC_OFFSETS / 1e6));
   }
   return problems;
 }

@@ -71,8 +71,6 @@ GRID_DEFAULTS: dict[str, int | float] = {
     "capacity_cells_x": 50,
     "capacity_cells_y": 0,
     "detail_factor": 30,
-    "router_cell_size": 10.0,
-    "router_grid_snap": 50.0,
 }
 
 #: The keys that no stage reads any more, by section. The loader still accepts them, and
@@ -115,6 +113,8 @@ STAGE_DEFAULTS: dict[str, dict[str, object]] = {
         "coupler_length": 200.0,
         "coupler_height": 26.0,
         "coupler_bias": 0.98,
+        "router_cell_size": 10.0,
+        "router_grid_snap": 50.0,
     },
 }
 
@@ -278,8 +278,6 @@ def _read_grid(table: dict[str, Any], problems: list[str]) -> GridParamsT:
     grid.capacityCellsY = section.take("capacity_cells_y", int, default=int(GRID_DEFAULTS["capacity_cells_y"]))
     section.seen.update(REMOVED_KEYS["grid"])
     grid.detailFactor = section.take("detail_factor", int, default=int(GRID_DEFAULTS["detail_factor"]))
-    grid.routerCellSize = section.take("router_cell_size", float, default=float(GRID_DEFAULTS["router_cell_size"]))
-    grid.routerGridSnap = section.take("router_grid_snap", float, default=float(GRID_DEFAULTS["router_grid_snap"]))
     section.finish()
     return grid
 
@@ -366,6 +364,8 @@ def _read_stages(table: dict[str, Any], problems: list[str]) -> StageParamsT:
     stages.final.couplerLength = take(final, "coupler_length", float)
     stages.final.couplerHeight = take(final, "coupler_height", float)
     stages.final.couplerBias = take(final, "coupler_bias", float)
+    stages.final.routerCellSize = take(final, "router_cell_size", float)
+    stages.final.routerGridSnap = take(final, "router_grid_snap", float)
     final.finish()
 
     section.finish()

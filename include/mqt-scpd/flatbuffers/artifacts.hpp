@@ -245,7 +245,9 @@ enum class FinalVerdict : uint8_t {
   Unrouted = 1,
   /// Its way comes within the wire spacing of another wire.
   Open = 2,
-  /// It is a resonator whose way is shorter than the target length.
+  /// It is a resonator shorter than the target length, or one whose way
+  /// behind the place where it enters the coupler box is shorter than what
+  /// the coupler leaves to the qubit.
   Short = 4,
   /// Its way crosses or touches itself.
   Loop = 8,

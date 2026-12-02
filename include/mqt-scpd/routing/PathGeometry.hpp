@@ -172,6 +172,24 @@ samplePath(const MovePrimitives& primitives, Path& path, PathPoint start,
     std::vector<std::pair<std::size_t, bool>>* segmentBounds = nullptr);
 
 /**
+ * @brief Finds the cells of the segments of a path again in the path.
+ *
+ * reconstructSegments() and samplePath() record the end of a turn under the
+ * tag of the turn. A routed path tags that cell with the run that starts
+ * there, so the function matches each cell by its place alone, in the order
+ * of the path. Where consecutive points share the place of a cell, the cell
+ * gets the last of them.
+ *
+ * @param path The path that @p segments were cut from.
+ * @param segments The segments of @p path.
+ * @return For every segment, the index in @p path of each of its cells. A
+ * cell that the function does not find, and every cell after it, gets the
+ * index @p path.size().
+ */
+[[nodiscard]] MQT_SCPD_ROUTING_EXPORT std::vector<std::vector<std::size_t>>
+segmentCellIndices(const Path& path, std::span<const PathSegment> segments);
+
+/**
  * @brief Computes the length of a polyline.
  * @param points The points of the polyline, in order.
  * @return The sum of the distances between consecutive points, zero for fewer
