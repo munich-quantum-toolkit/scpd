@@ -53,7 +53,6 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -81,7 +80,14 @@ constexpr std::uint32_t NO_OWNER = std::numeric_limits<std::uint32_t>::max();
 /// the swept cells and the search state are built for one radius. On a router
 /// cell of ten layout units it is 50 layout units, the `min_bend_radius` of
 /// the benchmark chips.
-constexpr std::uint8_t BEND_RADIUS = 5;
+constexpr auto BEND_RADIUS = static_cast<std::uint8_t>(FINAL_BEND_RADIUS);
+
+/// The most a price per cell may come to, and the most a bend may cost. The
+/// static proximity holds a price in seven bits, and the bend penalty is 16
+/// bits wide.
+constexpr std::uint32_t MAX_CELL_PRICE = 127;
+constexpr std::uint32_t MAX_BEND_PRICE =
+    std::numeric_limits<std::uint16_t>::max();
 
 /// The most a cell of the wire proximity holds.
 ///
@@ -123,12 +129,12 @@ constexpr double LAUNCHER_LEAD = 10.0;
 /// The shortest run between the two legs of a meander, in layout units.
 constexpr double MEANDER_LEG_SPACING = 250.0;
 
-/// How far behind a conventional port the closed beam may reach, in cells.
-constexpr int BEAM_REACH = 120;
+/// How far behind a conventional port the closed gap may reach, in cells.
+constexpr std::uint32_t GAP_REACH = 120;
 
-/// How many steps the beam behind a conventional port runs on into the body
-/// of its component.
-constexpr int BEAM_INTO_BODY = 6;
+/// How many steps the closed gap behind a conventional port runs on into the
+/// body of its component.
+constexpr std::uint32_t GAP_INTO_BODY = 6;
 
 // --------------------------------------------------------------- The tuning
 
@@ -246,16 +252,15 @@ struct Tuning {
   tuning.lengthPointBand = params.length_point_band;
   tuning.lengthPointPrice = params.length_point_price;
   tuning.lengthPointPairs = params.length_point_pairs;
+  // finalProblems() refuses a price above its limit, so the limits here only
+  // keep the narrowing exact.
   tuning.bendPenalty = static_cast<std::uint16_t>(
-      std::min<std::uint32_t>(std::numeric_limits<std::uint16_t>::max(),
-                              resolved(params.bend_penalty_norm, router)));
+      std::min(MAX_BEND_PRICE, resolved(params.bend_penalty_norm, router)));
   // A search adds a price per swept cell, so a price stays far below a bend.
-  tuning.wireProximityPenalty =
-      static_cast<std::uint16_t>(std::min<std::uint32_t>(
-          127U, resolved(params.wire_proximity_penalty_norm, router)));
-  tuning.staticProximityPenalty =
-      static_cast<std::uint8_t>(std::min<std::uint32_t>(
-          127U, resolved(params.static_proximity_penalty_norm, router)));
+  tuning.wireProximityPenalty = static_cast<std::uint16_t>(std::min(
+      MAX_CELL_PRICE, resolved(params.wire_proximity_penalty_norm, router)));
+  tuning.staticProximityPenalty = static_cast<std::uint8_t>(std::min(
+      MAX_CELL_PRICE, resolved(params.static_proximity_penalty_norm, router)));
   tuning.obstacleReach = grid::cellsFor(params.obstacle_penalty_reach, router);
   tuning.approachAxial = grid::bandLength(rules.min_straight_length, router,
                                           grid::Step{.x = 1, .y = 0});
@@ -309,7 +314,8 @@ struct Scene {
 ///
 /// Every wire of the ring starts on the rectangle that the launchers span.
 /// A wire that leaves it comes back in elsewhere: it goes around the sources
-/// of the wires beside it, which crosses them.
+/// of the wires beside it, which crosses them. Launchers on one row or one
+/// column span no rectangle, and then nothing is blocked.
 void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
   std::uint32_t lowX = scene.router.width - 1;
   std::uint32_t lowY = scene.router.height - 1;
@@ -327,7 +333,7 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
     highY = std::max(highY, cell.y());
     found = true;
   }
-  if (!found) {
+  if (!found || lowX == highX || lowY == highY) {
     return;
   }
   for (std::uint32_t y = 0; y < scene.router.height; ++y) {
@@ -338,80 +344,6 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
       }
     }
   }
-}
-
-/// The free cells of the gap between the island of artwork a port stands on
-/// and the body of its component, half a wire spacing to either side of the
-/// axis of the port. Empty for a port whose axis meets no such gap.
-///
-/// The band of the port reaches back behind the port, but it is only one
-/// wire spacing wide, and a wire could run around the back corner of the
-/// island into the gap. The beam runs from the port against its direction,
-/// through the island, across the gap and BEAM_INTO_BODY steps into the
-/// body, and closes every free cell on its way.
-[[nodiscard]] std::vector<std::size_t> beamBehind(const Scene& scene,
-                                                  const grid::BitGrid& artwork,
-                                                  const grid::DCoord& centre,
-                                                  const grid::Step step,
-                                                  const double spacing) {
-  const grid::Step across{.x = -step.y, .y = step.x};
-  const auto onGrid = [&](const std::int64_t x, const std::int64_t y) {
-    return x >= 0 && y >= 0 && std::cmp_less(x, scene.router.width) &&
-           std::cmp_less(y, scene.router.height);
-  };
-  const auto artworkAt = [&](const std::int64_t x, const std::int64_t y) {
-    return onGrid(x, y) &&
-           artwork.test(scene.router.index(static_cast<std::uint32_t>(x),
-                                           static_cast<std::uint32_t>(y)));
-  };
-  const auto cellAt = [&](const std::int64_t k, const std::int64_t a) {
-    return std::pair{
-        static_cast<std::int64_t>(centre.x()) - (step.x * k) + (across.x * a),
-        static_cast<std::int64_t>(centre.y()) - (step.y * k) + (across.y * a)};
-  };
-  // Along the axis: where the island ends and where the body begins.
-  int islandEnd = -1;
-  int bodyStart = -1;
-  for (int k = 0; k <= BEAM_REACH; ++k) {
-    const auto [x, y] = cellAt(k, 0);
-    if (!onGrid(x, y)) {
-      break;
-    }
-    const bool onArtwork = artworkAt(x, y);
-    if (islandEnd < 0) {
-      if (!onArtwork) {
-        islandEnd = k - 1;
-      }
-    } else if (onArtwork) {
-      bodyStart = k;
-      break;
-    }
-  }
-  std::unordered_set<std::size_t> under;
-  if (islandEnd < 0 || bodyStart <= islandEnd + 1) {
-    return {};
-  }
-  const auto half =
-      static_cast<int>(grid::bandHalfWidth(0.5 * spacing, scene.router, step));
-  const auto close = [&](const std::int64_t x, const std::int64_t y) {
-    if (onGrid(x, y) && !artworkAt(x, y)) {
-      under.insert(scene.router.index(static_cast<std::uint32_t>(x),
-                                      static_cast<std::uint32_t>(y)));
-    }
-  };
-  for (int k = islandEnd + 1;
-       k < std::min(bodyStart + BEAM_INTO_BODY, BEAM_REACH + 1); ++k) {
-    for (int a = -half; a <= half; ++a) {
-      const auto [x, y] = cellAt(k, a);
-      close(x, y);
-      // Two cells of a diagonal beam touch at a corner only; the cell beside
-      // them closes the gap.
-      if (step.diagonal()) {
-        close(x + step.x, y);
-      }
-    }
-  }
-  return {under.begin(), under.end()};
 }
 
 /// The router grid of a run and its mask.
@@ -533,8 +465,17 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
     // qubit, and a wire that runs into the gap behind the island takes the
     // room the wires beside it need.
     if (port.role == fbd::UnassignedRole::Conventional) {
-      for (const auto cell : beamBehind(scene, raster.blocked, centre, step,
-                                        rules.min_wire_spacing)) {
+      // The band reaches back behind the port, but it is only one wire
+      // spacing wide, and a wire could run around the back corner of the
+      // island into the gap.
+      const grid::IslandGap gap{
+          .center = centre,
+          .step = step,
+          .halfWidth = grid::bandHalfWidth(0.5 * rules.min_wire_spacing,
+                                           scene.router, step),
+          .reach = GAP_REACH,
+          .intoBody = GAP_INTO_BODY};
+      for (const auto cell : grid::gapBehindIsland(raster.blocked, gap)) {
         scene.blocked.set(cell, true);
       }
     }
@@ -1586,11 +1527,20 @@ private:
   /// goes in after each search, and a way without room for it counts as no
   /// way, so the relaxation goes on. When nothing comes of it, the wire keeps
   /// that way, short as it is.
+  ///
+  /// The band of every search lies around the way the wire has. A wire that
+  /// the Detail stage left without a path has no band, so it is not searched
+  /// and releases nothing, and its fixed places stay down.
   bool attempt(std::vector<Wire>& wires,
                const std::vector<std::uint32_t>& members,
                const std::uint32_t slot, const bool forward, const Pass& pass) {
     const auto total = static_cast<std::uint32_t>(members.size());
     auto& wire = wires[members[slot]];
+    if (wire.way.empty()) {
+      tell(std::format("wire {}{}no path of the Detail stage to search around",
+                       wireId(wire), FIGURE_SEPARATOR));
+      return false;
+    }
     const auto& before = wires[ringNeighbour(members, slot, -1)];
     const auto& after = wires[ringNeighbour(members, slot, 1)];
     lift(wire);
@@ -1655,7 +1605,7 @@ private:
         }
         levels.push_back({.level = level, .reach = level, .step = step});
       }
-      if (total > 4 && wire.relaxedOut != 0 &&
+      if (pass.maxRelaxation > 0 && total > 4 && wire.relaxedOut != 0 &&
           wire.relaxedOut + 1 == thisRound) {
         levels.push_back({.level = pass.maxRelaxation + 1, .both = true});
         for (std::uint32_t level = 1; level <= pass.maxRelaxation; ++level) {
@@ -3084,6 +3034,9 @@ public:
     report.progress("rasterizing the chip", "", 0, 0);
     const auto planned = buildScene(chip, config);
     requireFittingDetail(capacity, planned, global, assignment, detail);
+    if (const auto problems = finalProblems(chip, config); !problems.empty()) {
+      throw std::invalid_argument(problems.front());
+    }
     const auto scene = sceneOf(chip, config, planned.capacity);
     const auto tuning = tuningOf(config, scene.router);
 
@@ -3150,6 +3103,68 @@ public:
 };
 
 } // namespace
+
+std::vector<std::string> finalProblems(const ChipT& chip,
+                                       const ConfigT& config) {
+  std::vector<std::string> problems;
+  if (config.rules == nullptr || detailGridProblem(chip, config).has_value()) {
+    return problems;
+  }
+  grid::GridMetrics router;
+  try {
+    router = routerGridOf(capacityGridOf(chip, config), config);
+  } catch (const std::invalid_argument&) {
+    // The configuration check reports a cell size or a snap it refuses.
+    return problems;
+  } catch (const std::length_error& error) {
+    problems.emplace_back(std::format("[grid] router grid: {}", error.what()));
+    return problems;
+  }
+  const fbc::GridParamsT gridDefaults;
+  const auto cellSize = config.grid != nullptr ? config.grid->router_cell_size
+                                               : gridDefaults.router_cell_size;
+  const auto cells = static_cast<std::uint64_t>(router.width) * router.height;
+  if (cells > MAX_ROUTER_CELLS) {
+    problems.push_back(std::format(
+        "[grid] router_cell_size {:g} lays a router grid of {} {} {} = {} "
+        "cells; the limit is {} cells",
+        cellSize, router.width, TIMES, router.height, cells, MAX_ROUTER_CELLS));
+  }
+  const auto radius = FINAL_BEND_RADIUS * cellSize;
+  if (config.rules->min_bend_radius > radius) {
+    problems.push_back(std::format(
+        "[design_rules] min_bend_radius {:g} is larger than the bend radius of "
+        "the final step, {} router cells of {:g} layout units = {:g}; set "
+        "[grid] router_cell_size to at least {:g}",
+        config.rules->min_bend_radius, FINAL_BEND_RADIUS, cellSize, radius,
+        config.rules->min_bend_radius / FINAL_BEND_RADIUS));
+  }
+  const fbc::FinalParamsT defaults;
+  const auto& params =
+      (config.stages != nullptr && config.stages->final != nullptr)
+          ? *config.stages->final
+          : defaults;
+  for (const auto& [key, norm, limit] :
+       {std::tuple{"bend_penalty_norm", params.bend_penalty_norm,
+                   MAX_BEND_PRICE},
+        std::tuple{"wire_proximity_penalty_norm",
+                   params.wire_proximity_penalty_norm, MAX_CELL_PRICE},
+        std::tuple{"static_proximity_penalty_norm",
+                   params.static_proximity_penalty_norm, MAX_CELL_PRICE}}) {
+    if (!std::isfinite(norm) || norm < 0.0) {
+      continue;
+    }
+    const auto price = norm * (static_cast<double>(router.width) +
+                               static_cast<double>(router.height));
+    if (std::round(price) > limit) {
+      problems.push_back(std::format(
+          "[stages.final] {} {:g} comes to {:.0f} on the router grid of {} {} "
+          "{} cells; the limit is {}",
+          key, norm, price, router.width, TIMES, router.height, limit));
+    }
+  }
+  return problems;
+}
 
 std::unique_ptr<IFinalRouter> makeDubinsFinalRouter() {
   return std::make_unique<DubinsFinalRouter>();

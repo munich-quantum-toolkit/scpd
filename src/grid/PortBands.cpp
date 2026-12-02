@@ -348,4 +348,66 @@ digTargetBeyondBand(BitGrid& mask, const StampedBand& band, const Step step) {
                      [&](const std::size_t cell) { return !mask.test(cell); });
 }
 
+std::vector<std::size_t> gapBehindIsland(const BitGrid& artwork,
+                                         const IslandGap& gap) {
+  const uint32_t width = artwork.width();
+  const uint32_t height = artwork.height();
+  const Step across{.x = -gap.step.y, .y = gap.step.x};
+  const auto artworkAt = [&](const int64_t x, const int64_t y) {
+    return onGrid(width, height, x, y) &&
+           artwork.testCell(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
+  };
+  const auto cellAt = [&](const int64_t k, const int64_t a) {
+    return std::pair{static_cast<int64_t>(gap.center.x()) - (gap.step.x * k) +
+                         (across.x * a),
+                     static_cast<int64_t>(gap.center.y()) - (gap.step.y * k) +
+                         (across.y * a)};
+  };
+  const auto reach = static_cast<int64_t>(gap.reach);
+  // Along the axis: where the island ends and where the body begins.
+  int64_t islandEnd = -1;
+  int64_t bodyStart = -1;
+  for (int64_t k = 0; k <= reach; ++k) {
+    const auto [x, y] = cellAt(k, 0);
+    if (!onGrid(width, height, x, y)) {
+      break;
+    }
+    const bool onArtwork = artworkAt(x, y);
+    if (islandEnd < 0) {
+      if (!onArtwork) {
+        islandEnd = k - 1;
+      }
+    } else if (onArtwork) {
+      bodyStart = k;
+      break;
+    }
+  }
+  if (islandEnd < 0 || bodyStart <= islandEnd + 1) {
+    return {};
+  }
+  std::vector<std::size_t> cells;
+  const auto close = [&](const int64_t x, const int64_t y) {
+    if (onGrid(width, height, x, y) && !artworkAt(x, y)) {
+      cells.push_back((static_cast<std::size_t>(y) * width) +
+                      static_cast<std::size_t>(x));
+    }
+  };
+  const auto half = static_cast<int64_t>(gap.halfWidth);
+  const auto end =
+      std::min(bodyStart + static_cast<int64_t>(gap.intoBody), reach + 1);
+  for (int64_t k = islandEnd + 1; k < end; ++k) {
+    for (int64_t a = -half; a <= half; ++a) {
+      const auto [x, y] = cellAt(k, a);
+      close(x, y);
+      if (gap.step.diagonal()) {
+        close(x + gap.step.x, y);
+      }
+    }
+  }
+  std::ranges::sort(cells);
+  const auto repeated = std::ranges::unique(cells);
+  cells.erase(repeated.begin(), repeated.end());
+  return cells;
+}
+
 } // namespace mqt::scpd::grid

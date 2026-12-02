@@ -13,14 +13,52 @@
 #include "mqt-scpd/pipeline/Stages.hpp"
 #include "mqt-scpd/pipeline/mqt_scpd_pipeline_export.hpp"
 
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace mqt::scpd::pipeline {
 
-/// The name of the first phase of the Final stage, as `[run] stop_after` and
-/// FinalPhase.name carry it.
+/// The name of the first phase of the Final stage, as FinalPhase.name carries
+/// it.
 inline constexpr std::string_view PRE_FEEDLINE_ROUTING = "pre-feedline-routing";
+
+/// The bend radius of every wire the Final stage draws, in router cells.
+inline constexpr std::uint32_t FINAL_BEND_RADIUS = 5;
+
+/**
+ * @brief The most cells a router grid may have.
+ *
+ * The Final stage holds about 85 bytes per router cell, 64 of them for the
+ * search states of the eight headings, so the limit stands for about 5 GB.
+ * The largest benchmark chip, 69q, routes on about 29 million cells at the
+ * default `router_cell_size`. A `router_cell_size` of a third of the default
+ * goes past the limit on that chip.
+ */
+inline constexpr std::uint64_t MAX_ROUTER_CELLS = 64'000'000;
+
+/**
+ * @brief Lists what would stop the Final stage, before any stage runs.
+ *
+ * The check reads only the chip and the configuration:
+ *
+ * - the router grid has at most MAX_ROUTER_CELLS cells;
+ * - `[design_rules] min_bend_radius` is at most FINAL_BEND_RADIUS times
+ *   `[grid] router_cell_size`, the bend radius of every wire the stage draws;
+ * - `wire_proximity_penalty_norm` and `static_proximity_penalty_norm` come to
+ *   at most 127 on the router grid, and `bend_penalty_norm` to at most 65535.
+ *
+ * The stage refuses the same configurations. A configuration that
+ * detailGridProblem() refuses yields no problem here.
+ *
+ * @param chip The classified chip, whose box the router grid covers.
+ * @param config The run configuration.
+ * @return The problems, empty when there are none.
+ */
+[[nodiscard]] MQT_SCPD_PIPELINE_EXPORT std::vector<std::string>
+finalProblems(const ChipT& chip, const ConfigT& config);
 
 /**
  * @brief Creates the Dubins final router.

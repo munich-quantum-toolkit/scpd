@@ -2614,7 +2614,7 @@ struct FinalPhase FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_WIRES = 6,
     VT_INNER = 8
   };
-  /// The name of the phase, as `[run] stop_after` takes it:
+  /// The name of the phase, for example
   /// "pre-feedline-routing".
   const ::flatbuffers::String *name() const {
     return GetPointer<const ::flatbuffers::String *>(VT_NAME);

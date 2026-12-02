@@ -51,6 +51,12 @@ constexpr std::uint32_t MAX_OBSTACLE_PENALTY = 255;
 /// times the cells a move sweeps, to a 32-bit cost.
 constexpr std::uint32_t MAX_LENGTH_POINT_PRICE = 4000;
 
+/// The most levels the relaxation of the Final stage may have. A wire tries
+/// up to twice as many levels and one more in a round, so the bound keeps the
+/// list of levels small. A thousand ring neighbors to a side is more than any
+/// ring of the benchmark chips holds.
+constexpr std::uint32_t MAX_FINAL_RELAXATION = 1000;
+
 /// How far a ratio may lie from a whole number and still count as one.
 constexpr double MULTIPLE_TOLERANCE = 1e-9;
 
@@ -385,6 +391,11 @@ Problems validate(const ConfigT& config) {
       if (routing.inner_rounds == 0) {
         problems.emplace_back(
             "stages.final: inner_rounds must be at least one");
+      }
+      if (routing.max_relaxation > MAX_FINAL_RELAXATION) {
+        problems.push_back(std::format(
+            "stages.final: max_relaxation must be at most {}, not {}",
+            MAX_FINAL_RELAXATION, routing.max_relaxation));
       }
       requireNonNegative(routing.bend_penalty_norm,
                          "stages.final: bend_penalty_norm", problems);

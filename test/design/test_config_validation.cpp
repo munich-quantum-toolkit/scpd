@@ -476,6 +476,7 @@ TEST(ConfigValidation, FinalParametersFitTheirRanges) {
   auto& params = *config.stages->final;
   params.rounds = 0;
   params.inner_rounds = 0;
+  params.max_relaxation = 1001;
   params.bend_penalty_norm = -1.0;
   params.wire_proximity_penalty_norm = std::numeric_limits<double>::infinity();
   params.static_proximity_penalty_norm = -0.1;
@@ -491,9 +492,11 @@ TEST(ConfigValidation, FinalParametersFitTheirRanges) {
   const auto names = [&problems](const std::string& problem) {
     return std::ranges::find(problems, problem) != problems.end();
   };
-  EXPECT_EQ(problems.size(), 13U);
+  EXPECT_EQ(problems.size(), 14U);
   EXPECT_TRUE(names("stages.final: rounds must be at least one"));
   EXPECT_TRUE(names("stages.final: inner_rounds must be at least one"));
+  EXPECT_TRUE(
+      names("stages.final: max_relaxation must be at most 1000, not 1001"));
   EXPECT_TRUE(names("stages.final: bend_penalty_norm must not be negative"));
   EXPECT_TRUE(
       names("stages.final: wire_proximity_penalty_norm must be finite"));

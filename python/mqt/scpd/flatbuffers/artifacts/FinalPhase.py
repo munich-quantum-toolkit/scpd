@@ -36,7 +36,7 @@ class FinalPhase(object):
     def Init(self, buf: bytes, pos: int):
         self._tab = flatbuffers.table.Table(buf, pos)
 
-    # The name of the phase, as `[run] stop_after` takes it:
+    # The name of the phase, for example
     # "pre-feedline-routing".
     # FinalPhase
     def Name(self) -> Optional[str]:

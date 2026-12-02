@@ -18,8 +18,9 @@ releases may include breaking changes.
   resonator that is too short a meander, keeps ring neighbors off the length
   point of a resonator, and writes `06-final.fb` with a snapshot of the phase,
   which `plot` and `render` can draw. The plan reports a failure for every wire
-  without a way, within `min_wire_spacing` of another wire or meeting itself
-  ([#197]) ([**@FeldmeierMichael**])
+  without a way, within `min_wire_spacing` of another wire or meeting itself,
+  and refuses a `min_bend_radius` larger than five router cells ([#197])
+  ([**@FeldmeierMichael**])
 - ✨ Add the Detail stage. It draws every wire on the detail grid, checks the
   spacing between wire cells, and writes `05-detail.fb`, which `plot` and
   `render` can draw. The plan reports a failure for every connection that Detail

@@ -407,6 +407,89 @@ TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
   EXPECT_TRUE(routing.unresolved.empty());
 }
 
+TEST(FinalRouter, LeavesAWireWithoutADetailPathUnroutedAndDrawsTheOthers) {
+  // The band of every search lies around the way a wire has. A wire that the
+  // Detail stage left without a path has no band, so it stays unrouted and
+  // releases no neighbor.
+  auto planned = planMini();
+  ASSERT_GT(planned.detail.wires.size(), 1U);
+  planned.detail.wires.front()->path.clear();
+  Spoken spoken;
+  auto routing = routeMini(planned, spoken.report());
+
+  const auto& lost = *routing.wires.front();
+  EXPECT_TRUE(lost.path.empty());
+  EXPECT_EQ(lost.length, 0.0);
+  EXPECT_TRUE(holds(lost, FinalVerdict::Unrouted));
+  ASSERT_EQ(routing.unresolved.size(), 1U);
+  EXPECT_EQ(routing.unresolved.front().index(), 0U);
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 1U);
+  const auto released = std::format("wire 0{}relax", FIGURE_SEPARATOR);
+  EXPECT_FALSE(std::ranges::any_of(spoken.lines, [&](const std::string& line) {
+    return line.starts_with(released);
+  }));
+  for (std::size_t index = 1; index < routing.wires.size(); ++index) {
+    EXPECT_FALSE(routing.wires[index]->path.empty()) << "wire " << index;
+    EXPECT_FALSE(holds(*routing.wires[index], FinalVerdict::Unrouted))
+        << "wire " << index;
+  }
+  ArtifactT artifact;
+  artifact.producer = "test";
+  artifact.output.Set(std::move(routing));
+  EXPECT_TRUE(io::validate(artifact).empty());
+}
+
+TEST(FinalRouter, ReleasesNoNeighborWithTheRelaxationTurnedOff) {
+  // The short resonator of the fixture relaxes, because a way without room
+  // for its meander counts as no way. At max_relaxation 0 it releases nothing.
+  const auto relaxes = [](const std::vector<std::string>& lines) {
+    const auto level = std::format("{}relax ", FIGURE_SEPARATOR);
+    return std::ranges::any_of(lines, [&](const std::string& line) {
+      return line.find(level) != std::string::npos;
+    });
+  };
+  const auto planned = planMini();
+  Spoken relaxed;
+  static_cast<void>(routeMini(planned, relaxed.report()));
+  EXPECT_TRUE(relaxes(relaxed.lines));
+
+  auto config = test::miniConfig();
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  config.stages->final->max_relaxation = 0;
+  Spoken spoken;
+  static_cast<void>(routeMini(planned, spoken.report(), config));
+  EXPECT_FALSE(relaxes(spoken.lines));
+}
+
+TEST(FinalRouter, LeavesTheGridOpenWhenTheLaunchersStandOnOneRow) {
+  // Chip.port0 and Chip.port2 stand on the row y = 200. With the other two
+  // launchers taken out of the chip, the launchers span no rectangle, and the
+  // grid stays open beyond them.
+  auto planned = planMini();
+  for (auto& port : planned.chip.ports) {
+    if (port->role == flatbuffers::design::UnassignedRole::Launcher &&
+        port->center.y() != 200.0) {
+      port->role = flatbuffers::design::UnassignedRole::Unset;
+    }
+  }
+  const auto routing = routeMini(planned);
+
+  for (const auto& [name, wire] : wiresOf(routing.wires, routing.inner)) {
+    EXPECT_FALSE(wire->path.empty()) << name;
+    EXPECT_FALSE(holds(*wire, FinalVerdict::Unrouted)) << name;
+  }
+}
+
+TEST(FinalRouter, RefusesABendRadiusLargerThanItsMoveSet) {
+  const auto planned = planMini();
+  auto config = test::miniConfig();
+  config.rules->min_bend_radius = 60.0;
+
+  EXPECT_NE(refusalOf(planned, config).find("min_bend_radius 60 is larger"),
+            std::string::npos);
+}
+
 TEST(FinalRouter, RefusesADetailRoutingOfAnotherAssignment) {
   auto planned = planMini();
   ASSERT_FALSE(planned.detail.wires.empty());

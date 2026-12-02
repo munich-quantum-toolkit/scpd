@@ -214,6 +214,8 @@ selectedFinalRouter(const ConfigT& config);
  *   checks;
  * - every routable port faces a step of that grid, as orientationProblem()
  *   checks;
+ * - Final has a router grid and prices it accepts, as finalProblems()
+ *   checks;
  * - the chip has at least one port with a launcher slot;
  * - a run through the global step has a ring that innerCircuitOf() accepts;
  * - a run through the assignment sets `[stages.assignment] launcher_target`;

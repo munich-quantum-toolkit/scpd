@@ -724,8 +724,8 @@ TEST(ArtifactSchema, FinalRoutingKeepsTheCreatedPortsAndTheFailures) {
 
 TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
   // A wire of the Final stage stays on its grid, steps to a neighbor, carries
-  // one of the eight headings in every cell and a length that is a length; a
-  // phase has a name.
+  // one of the eight headings in every cell and a length that is a length,
+  // zero without cells, and verdicts that are verdicts; a phase has a name.
   const auto routingOf = [](std::vector<RCoord> path, const double length,
                             std::string name) {
     FinalRoutingT routing;
@@ -761,6 +761,17 @@ TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
                 "phase 0: the name is empty",
                 "phase 0 inner wire 0 has a cell without one of the eight "
                 "headings"}));
+  EXPECT_EQ(validate(routingOf({}, 2.0, "x")),
+            (std::vector<std::string>{
+                "wire 0: a wire without cells must have length zero"}));
+  auto flagged = routingOf({}, 0.0, "x");
+  auto& wire = *flagged.output.AsFinalRouting()->wires.front();
+  wire.verdict = FinalVerdict::Unrouted;
+  EXPECT_TRUE(validate(flagged).empty());
+  wire.verdict = static_cast<FinalVerdict>(0x11);
+  EXPECT_EQ(validate(flagged),
+            (std::vector<std::string>{"wire 0: the verdict 17 sets a bit that "
+                                      "names no verdict"}));
 }
 
 TEST(ArtifactSchema, GeometryKeepsAnalyticSegments) {

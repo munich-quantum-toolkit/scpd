@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <limits>
+#include <vector>
 
 namespace {
 
@@ -285,6 +286,59 @@ TEST(PortBands, PlacingFindsNoTargetOnAFullGrid) {
   const StampedBand stamped = stampBand(mask, band);
   EXPECT_FALSE(
       placeTargetBeyondBand(mask, before, stamped, band.step).has_value());
+}
+
+TEST(PortBands, TheGapBehindAnIslandRunsFromTheIslandIntoTheBody) {
+  // A body of artwork fills the rows up to y = 4, and the island of the port
+  // fills x 13 to 17 over y 10 to 12. The port at (15, 12) faces up, so the
+  // gap runs down from the island over y 9 to 5 into the body.
+  BitGrid artwork(30, 30);
+  for (uint32_t y = 0; y <= 4; ++y) {
+    for (uint32_t x = 0; x < 30; ++x) {
+      artwork.setCell(x, y, true);
+    }
+  }
+  for (uint32_t y = 10; y <= 12; ++y) {
+    for (uint32_t x = 13; x <= 17; ++x) {
+      artwork.setCell(x, y, true);
+    }
+  }
+  IslandGap gap{.center = DCoord(15, 12),
+                .step = {.x = 0, .y = 1},
+                .halfWidth = 1,
+                .reach = 20,
+                .intoBody = 2};
+  std::vector<std::size_t> expected;
+  for (uint32_t y = 5; y <= 9; ++y) {
+    for (uint32_t x = 14; x <= 16; ++x) {
+      expected.push_back((static_cast<std::size_t>(y) * 30) + x);
+    }
+  }
+  EXPECT_EQ(gapBehindIsland(artwork, gap), expected);
+
+  // A body beyond the reach leaves no gap.
+  gap.reach = 7;
+  EXPECT_TRUE(gapBehindIsland(artwork, gap).empty());
+}
+
+TEST(PortBands, TheGapBehindADiagonalIslandHasNoCornerToSlipThrough) {
+  // The port at (15, 15) faces up and to the right. The island is its own
+  // cell and the body the cell (11, 11); the gap lies between them.
+  BitGrid artwork(30, 30);
+  artwork.setCell(15, 15, true);
+  artwork.setCell(11, 11, true);
+  const IslandGap gap{.center = DCoord(15, 15),
+                      .step = {.x = 1, .y = 1},
+                      .halfWidth = 0,
+                      .reach = 10,
+                      .intoBody = 0};
+  // Along the axis lie (14, 14), (13, 13) and (12, 12), and beside each of
+  // them the cell one step along x, which closes the corner between two
+  // cells of the axis.
+  const std::vector<std::size_t> expected{(12U * 30U) + 12U, (12U * 30U) + 13U,
+                                          (13U * 30U) + 13U, (13U * 30U) + 14U,
+                                          (14U * 30U) + 14U, (14U * 30U) + 15U};
+  EXPECT_EQ(gapBehindIsland(artwork, gap), expected);
 }
 
 TEST(PortBands, DiggingFreesTheFirstCellBeyondTheBandAndItsNeighbors) {

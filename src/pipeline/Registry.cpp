@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <format>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -205,6 +206,8 @@ std::vector<std::string> planProblems(const ChipT& chip, const ConfigT& config,
   if (takes("final")) {
     note(unknownName(finalRouters(), selectedFinalRouter(config),
                      "[stages.final] router"));
+    std::ranges::move(finalProblems(chip, config),
+                      std::back_inserter(problems));
   }
   if (!takes("assign")) {
     return problems;

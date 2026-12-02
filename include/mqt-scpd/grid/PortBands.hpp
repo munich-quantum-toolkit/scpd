@@ -169,4 +169,38 @@ placeTargetBeyondBand(BitGrid& mask, const BitGrid& before,
 [[nodiscard]] MQT_SCPD_GRID_EXPORT std::optional<std::size_t>
 digTargetBeyondBand(BitGrid& mask, const StampedBand& band, Step step);
 
+/// The gap behind the island of artwork that a port stands on.
+struct IslandGap {
+  /// The cell of the port.
+  DCoord center{0, 0};
+  /// The direction the wire leaves the port. The gap lies against it.
+  Step step;
+  /// The cells the gap reaches to either side of the axis of the port.
+  uint32_t halfWidth = 0;
+  /// The farthest step behind the port that the gap may reach.
+  uint32_t reach = 0;
+  /// How many steps the gap runs on into the body behind it.
+  uint32_t intoBody = 0;
+};
+
+/**
+ * @brief Lists the free cells of the gap between the island of artwork that a
+ * port stands on and the body of artwork behind it.
+ *
+ * A walk runs from the port against its step. The island ends where the walk
+ * first reaches a free cell, and the body begins at the next cell of artwork.
+ * The gap runs from that free cell across to the body and `intoBody` steps
+ * on, but no further than `reach` steps behind the port. Every free cell within
+ * `halfWidth` cells of the axis lies in the gap. Two cells of a diagonal axis
+ * touch at a corner only, so the gap also holds the cell beside each of them
+ * along x.
+ *
+ * @param artwork The artwork: a set bit marks a cell of artwork.
+ * @param gap The port and the size of the gap.
+ * @return The free cells of the gap, in ascending order. Empty when the walk
+ * reaches no body within `reach` steps.
+ */
+[[nodiscard]] MQT_SCPD_GRID_EXPORT std::vector<std::size_t>
+gapBehindIsland(const BitGrid& artwork, const IslandGap& gap);
+
 } // namespace mqt::scpd::grid

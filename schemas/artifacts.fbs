@@ -302,7 +302,7 @@ table FinalWire {
 /// phase cannot be derived from the end state. Each phase therefore leaves
 /// its own snapshot.
 table FinalPhase {
-  /// The name of the phase, as `[run] stop_after` takes it:
+  /// The name of the phase, for example
   /// "pre-feedline-routing".
   name: string (required);
   /// One entry per connection of the Assignment, in its order.

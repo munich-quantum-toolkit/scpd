@@ -608,6 +608,15 @@ TEST(DubinsRouter, WireProximitySteersThePathAway) {
     }
   }
   EXPECT_TRUE(leftTheRidge);
+
+  // A penalty holds 16 bits. A ridge of 256 steers the search, where eight
+  // bits would keep nothing of it and the path would run straight.
+  for (uint32_t x = 100; x < 200; ++x) {
+    for (uint32_t y = 95; y <= 105; ++y) {
+      f.wire[(static_cast<std::size_t>(y) * WIDTH) + x] = 256;
+    }
+  }
+  EXPECT_TRUE(leavesTheRidge(f.router.route(ACROSS, true)));
 }
 
 TEST(DubinsRouter, RoutingWithPenaltiesNeedsTheGrids) {

@@ -217,6 +217,16 @@ void validateFinalWires(
     if (!std::isfinite(wire.length) || wire.length < 0.0) {
       problems.push_back(std::format(
           "{} {}: the length must be finite and not negative", what, index));
+    } else if (path.empty() && wire.length != 0.0) {
+      problems.push_back(std::format(
+          "{} {}: a wire without cells must have length zero", what, index));
+    }
+    const auto verdict = static_cast<std::uint8_t>(wire.verdict);
+    if ((verdict & ~static_cast<std::uint8_t>(
+                       flatbuffers::artifacts::FinalVerdict::ANY)) != 0) {
+      problems.push_back(
+          std::format("{} {}: the verdict {} sets a bit that names no verdict",
+                      what, index, verdict));
     }
   }
 }
