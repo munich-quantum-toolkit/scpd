@@ -2004,25 +2004,23 @@ private:
                          static_cast<std::uint32_t>(scene.targetCell[at]));
     }
 
-    for (std::uint32_t index = 0; index < global.connections.size(); ++index) {
-      if (global.connections[index] == nullptr) {
+    for (const auto& connection : global.connections) {
+      if (connection == nullptr) {
         throw std::invalid_argument("inner connection is missing");
       }
-      const auto& connection = *global.connections[index];
       const auto at = static_cast<std::uint32_t>(wires.size());
-      auto& added = wires.emplace_back();
-      added.required = connection.source != nullptr;
-      if (!added.required) {
+      auto& wire = wires.emplace_back();
+      wire.required = connection->source != nullptr;
+      if (!wire.required) {
         continue;
       }
-      const auto source = cellOfPort.find(connection.source->index());
-      const auto target = cellOfPort.find(connection.target.index());
+      const auto source = cellOfPort.find(connection->source->index());
+      const auto target = cellOfPort.find(connection->target.index());
       if (source == cellOfPort.end() || target == cellOfPort.end() ||
           !canvas.standable(source->second) ||
           !canvas.standable(target->second)) {
         continue;
       }
-      auto& wire = wires[at];
       wire.feed = source->second;
       wire.target = target->second;
       wire.planned = true;
