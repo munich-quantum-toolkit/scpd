@@ -237,7 +237,7 @@ def _drawn(args: argparse.Namespace) -> tuple[bytes, str, PlanningGeometry | Non
     data = artifact.read_bytes()
     verified = directory.check_current(args.stage, input_digests(config, chip_bytes), data=data)
     del verified[args.stage]
-    # The detail picture draws the clearance that the stage keeps around every wire.
+    # The detail and final pictures draw the clearance that the stage keeps around every wire.
     geometry = planning_geometry(
         data,
         decode_chip(chip_bytes),

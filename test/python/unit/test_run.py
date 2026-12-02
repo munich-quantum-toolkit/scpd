@@ -327,7 +327,7 @@ def test_a_resumed_run_equals_an_uninterrupted_one(tmp_path: Path) -> None:
     resumed = RunDirectory(tmp_path / "resumed")
     resumed.prepare(CONFIG)
     run_through(resumed, ["capacity", "global"])
-    for step in ("assign", "corridor", "detail"):
+    for step in ("assign", "corridor", "detail", "final"):
         run_through(RunDirectory(tmp_path / "resumed"), [step])
 
     for stage, name in STAGE_FILES.items():

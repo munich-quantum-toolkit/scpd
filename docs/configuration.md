@@ -67,18 +67,23 @@ Every design rule is required. Every length must be positive.
 | `feedline_terminations`      | —       | How many feedline chain ends stop at a termination instead of a launcher                             |
 
 Planning through Detail does not use `min_bend_radius`,
-`target_resonator_length` and `resonator_length_tolerance`.
+`target_resonator_length` and `resonator_length_tolerance`. Final uses
+`target_resonator_length` for the meander of a resonator, and neither
+`min_bend_radius` nor `resonator_length_tolerance`.
 
 ## `[grid]`
 
 The capacity step cuts the chip into a coarse capacity grid, and each capacity
-cell into a finer detail grid.
+cell into a finer detail grid. The Final step routes on a router grid of its own
+over the same box.
 
 | Key                | Default | Meaning                                                                                                                   |
 | ------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `capacity_cells_x` | `50`    | The cells of the capacity grid across the width of the chip; at least two                                                 |
 | `capacity_cells_y` | `0`     | The cells of the capacity grid across the height of the chip; `0` takes the aspect ratio, any other value is at least two |
 | `detail_factor`    | `30`    | The detail cells per capacity cell along each axis; at least one                                                          |
+| `router_cell_size` | `10.0`  | The cell size of the router grid of the Final step, in layout units; positive                                             |
+| `router_grid_snap` | `50.0`  | The pitch of the lattice that the router grid lies on, in layout units; `0` or a whole multiple of `router_cell_size`     |
 
 Remove the deprecated `launcher_offset_x` and `launcher_offset_y` keys. `doctor`
 and `plan` warn when these keys are present.
@@ -270,11 +275,83 @@ source that Detail cannot draw. It also counts each wire that comes within the
 clearance of another wire. An unrouted corridor gets an empty path and counts as
 a Corridor failure.
 
+## `[stages.final]`
+
+| Key                             | Default   | Meaning                                                                                                     |
+| ------------------------------- | --------- | ----------------------------------------------------------------------------------------------------------- |
+| `router`                        | `""`      | The implementation of the step; empty takes `dubins`                                                        |
+| `corridor_spacings`             | `11`      | How far a wire of the ring may move to either side of its way, in wire spacings                             |
+| `inner_corridor_spacings`       | `11`      | How far a wire of the inner circuit may move to either side of its way, in wire spacings                    |
+| `rounds`                        | `30`      | Maximum number of sweeps over the wires of the ring; at least one                                           |
+| `inner_rounds`                  | `4`       | Maximum number of sweeps over the wires of the inner circuit; at least one                                  |
+| `max_relaxation`                | `6`       | Maximum number of ring neighbors a wire without a way releases, one more per level                          |
+| `bend_penalty_norm`             | `2.5`     | The price of one eighth turn, as a share of the width plus the height of the router grid; not negative      |
+| `wire_proximity_penalty_norm`   | `0.00125` | The price of a cell outside the lane of a wire, as the same share, at most 127 after scaling; not negative  |
+| `static_proximity_penalty_norm` | `0.00033` | The price of a cell next to the artwork, as the same share, at most 127 after scaling; not negative         |
+| `obstacle_penalty_reach`        | `100.0`   | How far the price of running next to the artwork reaches, in layout units; `0` turns it off                 |
+| `length_point_clearance`        | `400.0`   | How far a ring neighbor keeps away from the length point of a resonator, in layout units; `0` turns it off  |
+| `length_point_band`             | `0.1`     | How far a length point reaches along its resonator, as a share of `target_resonator_length`; from 0 to 1    |
+| `length_point_price`            | `48`      | The price of a cell next to a length point for the wires the recovery draws again; at most 4000             |
+| `length_point_pairs`            | `2`       | How many ring neighbors to each side a priced length point holds off; at least one                          |
+| `coupler_length`                | `200.0`   | The length of the coupler body along the feedline, in layout units; positive                                |
+| `coupler_height`                | `26.0`    | The height of the coupler body across the feedline, in layout units; positive                               |
+| `coupler_bias`                  | `0.98`    | The share of `target_resonator_length` that the coupler leaves between itself and the qubit; from 0.5 to 1  |
+
+Final draws every wire as a sequence of moves with a bend radius of five router
+cells, on the router grid of `router_cell_size` layout units. With
+`router_cell_size = 10.0`, a bend radius is 50 layout units and
+`min_wire_spacing = 185.0` spans 19 cells. Final does not read
+`min_bend_radius`: the bend radius is a property of its move set, so a chip
+whose rule asks for more than five router cells needs a larger
+`router_cell_size`. The router grid holds the obstacle spacing as a closed band
+around the artwork, and an approach band one wire spacing wide in front of every
+routable port, as long as `min_straight_length`. A wire leaves its source on a
+straight run of that length, except a resonator, which is fed on the segment
+between two launchers. Behind a conventional port that stands on an island of
+artwork in front of its component, the router grid closes the gap between island
+and component, so that no wire runs around the island.
+
+Every wire starts on the path that Detail drew. Final runs in phases and keeps a
+snapshot of each phase in its artifact. The first phase, `pre-feedline-routing`,
+routes the wires before any feedline exists. It sweeps the wires of the inner
+circuit for at most `inner_rounds` rounds, then the wires of the ring for at
+most `rounds` rounds, forward and backward in turn. A pass ends early after four
+rounds without fewer fails. Each wire gets a way of its own inside a band of
+`corridor_spacings` (for the inner circuit `inner_corridor_spacings`) wire
+spacings around the way it has. Its two neighbors in the ring, or in the inner
+circuit, fence the search with the clearance around them. A wire without a way
+releases one more ring neighbor at each of up to `max_relaxation` levels, along
+the sweep, and searches again; at a level, leaving the lane between its two ring
+neighbors costs `wire_proximity_penalty_norm`, and the released wires cost one
+clearance more per level around them. A wire that found no way in the round
+before also releases both ring neighbors at once and then goes round the ring
+against the sweep. When no level finds a way, every released wire goes back to
+what it was.
+
+A resonator gets a meander where its way is shorter than
+`target_resonator_length`; a way without room for the meander counts as no way.
+The meander stays inside the box that the straight runs of the launchers leave
+open, behind the place where the coupler of `coupler_length` by `coupler_height`
+goes in later. In the ring, the length point of each resonator neighbor is
+closed to the search by `length_point_clearance`: the stretch of the resonator
+where the way left to the qubit lies within `length_point_band` of the target
+length. The wires that the ring leaves without a way are searched once more with
+the length points priced at up to `length_point_price` instead of closed, for
+`length_point_pairs` ring neighbors to each side.
+
+Final judges a wire by `min_wire_spacing` itself, measured in cells of the
+router grid. It counts a failure for each wire without a way of its own, each
+wire that comes within `min_wire_spacing` of another wire, and each wire that
+meets itself. Two wires whose ends lie within the clearance of each other meet
+there, and the rule does not bind within one and a half clearances of those
+ends. A resonator whose way stays shorter than `target_resonator_length` is
+short. It is a verdict of its own, not a failure.
+
 ## `[run]`
 
-| Key          | Default | Meaning                                                                                             |
-| ------------ | ------- | --------------------------------------------------------------------------------------------------- |
-| `stop_after` | `""`    | The last step of a run: `capacity`, `global`, `assign`, `corridor` or `detail`; empty runs them all |
+| Key          | Default | Meaning                                                                                                      |
+| ------------ | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `stop_after` | `""`    | The last step of a run: `capacity`, `global`, `assign`, `corridor`, `detail` or `final`; empty runs them all |
 
 `mqt-scpd list-algorithms` names the implementations that a build ships for each
 step. `--stop-after` replaces `stop_after` for one run.

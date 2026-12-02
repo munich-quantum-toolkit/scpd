@@ -12,11 +12,19 @@ releases may include breaking changes.
 
 ### Added
 
-- ✨ Add Detail as the default final stage. It draws every wire on the detail
-  grid, checks the spacing between wire cells, and writes `05-detail.fb`, which
-  `plot` and `render` can draw. The plan reports a failure for every connection
-  that Detail cannot draw and for every wire that comes within the clearance of
-  another ([#188]) ([**@FeldmeierMichael**], [**@marcelwa**])
+- ✨ Add the Final stage with its first phase, the pre-feedline routing. It
+  draws every wire as curvature-constrained copper on a router grid of
+  `[grid] router_cell_size`, starting from the path of Detail, gives every
+  resonator that is too short a meander, keeps ring neighbors off the length
+  point of a resonator, and writes `06-final.fb` with a snapshot of the phase,
+  which `plot` and `render` can draw. The plan reports a failure for every wire
+  without a way, within `min_wire_spacing` of another wire or meeting itself
+  ([#197]) ([**@FeldmeierMichael**])
+- ✨ Add the Detail stage. It draws every wire on the detail grid, checks the
+  spacing between wire cells, and writes `05-detail.fb`, which `plot` and
+  `render` can draw. The plan reports a failure for every connection that Detail
+  cannot draw and for every wire that comes within the clearance of another
+  ([#188]) ([**@FeldmeierMichael**], [**@marcelwa**])
 - 👷 Enable testing on Python 3.15 ([#187]) ([**@denialhaag**])
 - ✨ Add the Corridor stage. It routes connections through partition borders and
   writes `04-corridor.fb`, which `plot` and `render` can draw. The plan reports
@@ -130,6 +138,7 @@ releases may include breaking changes.
 
 <!-- PR links -->
 
+[#197]: https://github.com/munich-quantum-toolkit/scpd/pull/197
 [#188]: https://github.com/munich-quantum-toolkit/scpd/pull/188
 [#187]: https://github.com/munich-quantum-toolkit/scpd/pull/187
 [#178]: https://github.com/munich-quantum-toolkit/scpd/pull/178

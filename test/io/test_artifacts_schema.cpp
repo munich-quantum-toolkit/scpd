@@ -704,6 +704,7 @@ TEST(ArtifactSchema, FinalRoutingKeepsTheCreatedPortsAndTheFailures) {
   // The coupler carries the port it creates and the connection it completes,
   // so a reloaded run can rebuild the grown port list without the stage.
   FinalRoutingT final;
+  final.grid = std::make_unique<GridExtentT>();
   final.couplers.push_back(makeCoupler(3));
   final.bridges.push_back(makeBridge());
   final.unresolved = {ConnectionRef(7)};
@@ -719,6 +720,47 @@ TEST(ArtifactSchema, FinalRoutingKeepsTheCreatedPortsAndTheFailures) {
   EXPECT_EQ(routing.couplers[0]->port->label, "Coupler3.port0");
   ASSERT_EQ(routing.unresolved.size(), 1U);
   EXPECT_EQ(routing.unresolved[0].index(), 7U);
+}
+
+TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
+  // A wire of the Final stage stays on its grid, steps to a neighbor, carries
+  // one of the eight headings in every cell and a length that is a length; a
+  // phase has a name.
+  const auto routingOf = [](std::vector<RCoord> path, const double length,
+                            std::string name) {
+    FinalRoutingT routing;
+    routing.grid = std::make_unique<GridExtentT>();
+    routing.grid->width = 3;
+    routing.grid->height = 3;
+    routing.grid->cell_width = 1.0;
+    routing.grid->cell_height = 1.0;
+    routing.wires.push_back(std::make_unique<FinalWireT>());
+    routing.wires.back()->path = path;
+    routing.wires.back()->length = length;
+    routing.phases.push_back(std::make_unique<FinalPhaseT>());
+    routing.phases.back()->name = std::move(name);
+    routing.phases.back()->inner.push_back(std::make_unique<FinalWireT>());
+    routing.phases.back()->inner.back()->path = std::move(path);
+    return wrap(std::move(routing));
+  };
+  EXPECT_TRUE(validate(routingOf({RCoord(0, 0, 6), RCoord(1, 1, 7)}, 1.5,
+                                 "pre-feedline-routing"))
+                  .empty());
+  EXPECT_EQ(validate(routingOf({RCoord(3, 0, 6)}, 0.0, "phase")),
+            (std::vector<std::string>{"wire 0 leaves the router grid",
+                                      "phase 0 inner wire 0 leaves the router "
+                                      "grid"}));
+  EXPECT_EQ(validate(routingOf({RCoord(0, 0, 6), RCoord(2, 0, 6)}, 2.0, "x")),
+            (std::vector<std::string>{
+                "wire 0 jumps from (0, 0) to (2, 0)",
+                "phase 0 inner wire 0 jumps from (0, 0) to (2, 0)"}));
+  EXPECT_EQ(validate(routingOf({RCoord(0, 0, 8)}, -1.0, "")),
+            (std::vector<std::string>{
+                "wire 0 has a cell without one of the eight headings",
+                "wire 0: the length must be finite and not negative",
+                "phase 0: the name is empty",
+                "phase 0 inner wire 0 has a cell without one of the eight "
+                "headings"}));
 }
 
 TEST(ArtifactSchema, GeometryKeepsAnalyticSegments) {
@@ -782,6 +824,7 @@ TEST(ArtifactSchema, ReadArtifactRejectsAnUnsetRole) {
 
 TEST(ArtifactSchema, WriteArtifactRejectsIncompleteComponents) {
   FinalRoutingT final;
+  final.grid = std::make_unique<GridExtentT>();
   final.couplers.push_back(makeCoupler(0));
   final.couplers.back()->port.reset();
   final.bridges.push_back(makeBridge());

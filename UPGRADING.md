@@ -16,7 +16,7 @@ See the [changelog](CHANGELOG.md) for the full list of changes.
 To plan through Assignment, set `[stages.assignment] launcher_target` to the
 number of chain ends that need a launcher on your chip. Use
 `[run] stop_after = "capacity"` for Capacity alone. `doctor` checks through the
-configured stop point, which defaults to Detail. See the
+configured stop point, which defaults to Final. See the
 [configuration reference](docs/configuration.md) for launcher order, ring
 counts, and solver settings.
 
@@ -35,6 +35,16 @@ To add Detail to an existing run with current artifacts, run
 `mqt-scpd plan -o <run-dir> --stage detail`. Set `[run] stop_after = "corridor"`
 to keep Corridor as the last stage of a full run. `plan` exits with code 1 if
 Detail leaves a wire without a path or two wires within the wire clearance.
+
+`[grid]` has two new keys for the router grid of Final, `router_cell_size` and
+`router_grid_snap`. They enter the record of every step that reads `[grid]`, so
+`plan` refuses the later steps of an existing run until Capacity runs again: run
+`mqt-scpd plan -o <run-dir> --stage capacity`, or plan the run again. Set
+`[run] stop_after = "detail"` to keep Detail as the last stage of a full run.
+`plan` exits with code 1 if Final leaves a wire without a way of its own, a wire
+within `min_wire_spacing` of another, or a wire that meets itself. A resonator
+that Final leaves shorter than `target_resonator_length` is reported as short
+and does not fail the run.
 
 Assignment uses a sliding window to enforce the feedline utilization limit. The
 bundled HiGHS 1.16.0 enables parallel mixed-integer search by default. Rerunning

@@ -308,4 +308,44 @@ std::optional<std::size_t> placeTargetBeyondBand(BitGrid& mask,
   return found;
 }
 
+std::optional<std::size_t>
+digTargetBeyondBand(BitGrid& mask, const StampedBand& band, const Step step) {
+  const uint32_t width = mask.width();
+  const uint32_t height = mask.height();
+  const std::unordered_set<std::size_t> own(band.cells.begin(),
+                                            band.cells.end());
+  const std::size_t ideal = clampedIndex(
+      width, height, static_cast<int64_t>(band.lastForwardCenter.x()) + step.x,
+      static_cast<int64_t>(band.lastForwardCenter.y()) + step.y);
+  auto cx = static_cast<int64_t>(ideal % width);
+  auto cy = static_cast<int64_t>(ideal / width);
+  // The walk tests the ideal cell before its first step. That cell is the
+  // target when no cell of the band lies on it, and a step first would put
+  // the target one cell further out than the straight length asks.
+  while (onGrid(width, height, cx, cy)) {
+    const std::size_t here =
+        (static_cast<std::size_t>(cy) * width) + static_cast<std::size_t>(cx);
+    if (!own.contains(here)) {
+      for (std::size_t k = 0; k <= DX8.size(); ++k) {
+        const int64_t nx = k == DX8.size() ? cx : cx + DX8[k];
+        const int64_t ny = k == DX8.size() ? cy : cy + DY8[k];
+        if (!onGrid(width, height, nx, ny)) {
+          continue;
+        }
+        const std::size_t near = (static_cast<std::size_t>(ny) * width) +
+                                 static_cast<std::size_t>(nx);
+        if (!own.contains(near)) {
+          mask.set(near, false);
+        }
+      }
+      return here;
+    }
+    mask.set(here, false);
+    cx += step.x;
+    cy += step.y;
+  }
+  return nearestCell(width, height, ideal,
+                     [&](const std::size_t cell) { return !mask.test(cell); });
+}
+
 } // namespace mqt::scpd::grid

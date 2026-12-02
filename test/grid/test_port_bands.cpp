@@ -287,4 +287,61 @@ TEST(PortBands, PlacingFindsNoTargetOnAFullGrid) {
       placeTargetBeyondBand(mask, before, stamped, band.step).has_value());
 }
 
+TEST(PortBands, DiggingFreesTheFirstCellBeyondTheBandAndItsNeighbors) {
+  BitGrid mask(50, 50, true);
+  const PortBand band{.center = DCoord(25, 25),
+                      .step = {.x = 1, .y = 0},
+                      .forward = 5,
+                      .backward = 2,
+                      .halfWidth = 1};
+  const StampedBand stamped = stampBand(mask, band);
+  const auto target = digTargetBeyondBand(mask, stamped, band.step);
+  ASSERT_TRUE(target.has_value());
+  EXPECT_EQ(*target, (25U * 50U) + 31U);
+  // The target and its neighbors are free, except the cells of the band,
+  // which keep the approach closed up to the target.
+  EXPECT_FALSE(mask.testCell(31, 25));
+  EXPECT_FALSE(mask.testCell(32, 24));
+  EXPECT_FALSE(mask.testCell(32, 26));
+  EXPECT_TRUE(mask.testCell(30, 25));
+  EXPECT_TRUE(mask.testCell(30, 24));
+}
+
+TEST(PortBands, DiggingWalksOutOfTheJoiningCellsOfADiagonalBand) {
+  BitGrid mask(60, 60);
+  const PortBand band{.center = DCoord(20, 20),
+                      .step = {.x = 1, .y = 1},
+                      .forward = 6,
+                      .backward = 0,
+                      .halfWidth = 2};
+  const StampedBand stamped = stampBand(mask, band);
+  const auto target = digTargetBeyondBand(mask, stamped, band.step);
+  ASSERT_TRUE(target.has_value());
+  // The target lies on the axis of the band, beyond every cell of it.
+  const auto x = *target % 60;
+  const auto y = *target / 60;
+  EXPECT_EQ(x, y);
+  EXPECT_GE(x, 27U);
+  EXPECT_TRUE(std::ranges::find(stamped.cells, *target) == stamped.cells.end());
+  EXPECT_FALSE(mask.test(*target));
+}
+
+TEST(PortBands, DiggingThroughABandThatRunsOffTheGridTakesAFreedCell) {
+  // The band reaches past the right edge of a grid that is closed
+  // everywhere, so no cell lies beyond it. The walk frees the band cells it
+  // crosses until it leaves the grid, and the nearest of them is the target.
+  BitGrid mask(10, 10, true);
+  const PortBand band{.center = DCoord(5, 5),
+                      .step = {.x = 1, .y = 0},
+                      .forward = 10,
+                      .backward = 0,
+                      .halfWidth = 0};
+  const StampedBand stamped = stampBand(mask, band);
+  const auto target = digTargetBeyondBand(mask, stamped, band.step);
+  ASSERT_TRUE(target.has_value());
+  EXPECT_EQ(*target, (5U * 10U) + 9U);
+  EXPECT_FALSE(mask.test(*target));
+  EXPECT_EQ(mask.count(), 99U);
+}
+
 } // namespace

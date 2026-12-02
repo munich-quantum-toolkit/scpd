@@ -122,6 +122,7 @@ _HIDDEN: dict[str, frozenset[str]] = {
     "assign": frozenset({"bottlenecks", "partitions", "ring"}),
     "corridor": frozenset({"bottlenecks", "partitions"}),
     "detail": frozenset({"bottlenecks", "partitions"}),
+    "final": frozenset({"bottlenecks", "partitions"}),
 }
 
 #: The stages whose picture shades every partition in the gray of its tone.

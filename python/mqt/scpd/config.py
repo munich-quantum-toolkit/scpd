@@ -27,6 +27,7 @@ from .flatbuffers.config.CapacityParams import CapacityParamsT
 from .flatbuffers.config.Config import ConfigT
 from .flatbuffers.config.CorridorParams import CorridorParamsT
 from .flatbuffers.config.DetailParams import DetailParamsT
+from .flatbuffers.config.FinalParams import FinalParamsT
 from .flatbuffers.config.GlobalParams import GlobalParamsT
 from .flatbuffers.config.GridParams import GridParamsT
 from .flatbuffers.config.PortConfig import PortConfigT
@@ -66,10 +67,12 @@ DESIGN_RULES: dict[str, type] = {
 }
 
 #: The keys of ``[grid]`` with the defaults of the schema, which the loader applies to absent keys.
-GRID_DEFAULTS: dict[str, int] = {
+GRID_DEFAULTS: dict[str, int | float] = {
     "capacity_cells_x": 50,
     "capacity_cells_y": 0,
     "detail_factor": 30,
+    "router_cell_size": 10.0,
+    "router_grid_snap": 50.0,
 }
 
 #: The keys that no stage reads any more, by section. The loader still accepts them, and
@@ -93,6 +96,25 @@ STAGE_DEFAULTS: dict[str, dict[str, object]] = {
         "obstacle_penalty_reach": 185.0,
         "obstacle_penalty": 10,
         "orderings": 16,
+    },
+    "final": {
+        "router": "",
+        "corridor_spacings": 11,
+        "inner_corridor_spacings": 11,
+        "rounds": 30,
+        "inner_rounds": 4,
+        "max_relaxation": 6,
+        "bend_penalty_norm": 2.5,
+        "wire_proximity_penalty_norm": 0.00125,
+        "static_proximity_penalty_norm": 0.00033,
+        "obstacle_penalty_reach": 100.0,
+        "length_point_clearance": 400.0,
+        "length_point_band": 0.1,
+        "length_point_price": 48,
+        "length_point_pairs": 2,
+        "coupler_length": 200.0,
+        "coupler_height": 26.0,
+        "coupler_bias": 0.98,
     },
 }
 
@@ -252,10 +274,12 @@ def _read_rules(table: dict[str, Any], problems: list[str]) -> DesignRulesT:
 def _read_grid(table: dict[str, Any], problems: list[str]) -> GridParamsT:
     section = _Section("grid", table, problems)
     grid = GridParamsT()
-    grid.capacityCellsX = section.take("capacity_cells_x", int, default=GRID_DEFAULTS["capacity_cells_x"])
-    grid.capacityCellsY = section.take("capacity_cells_y", int, default=GRID_DEFAULTS["capacity_cells_y"])
+    grid.capacityCellsX = section.take("capacity_cells_x", int, default=int(GRID_DEFAULTS["capacity_cells_x"]))
+    grid.capacityCellsY = section.take("capacity_cells_y", int, default=int(GRID_DEFAULTS["capacity_cells_y"]))
     section.seen.update(REMOVED_KEYS["grid"])
-    grid.detailFactor = section.take("detail_factor", int, default=GRID_DEFAULTS["detail_factor"])
+    grid.detailFactor = section.take("detail_factor", int, default=int(GRID_DEFAULTS["detail_factor"]))
+    grid.routerCellSize = section.take("router_cell_size", float, default=float(GRID_DEFAULTS["router_cell_size"]))
+    grid.routerGridSnap = section.take("router_grid_snap", float, default=float(GRID_DEFAULTS["router_grid_snap"]))
     section.finish()
     return grid
 
@@ -322,6 +346,27 @@ def _read_stages(table: dict[str, Any], problems: list[str]) -> StageParamsT:
     stages.detail.obstaclePenalty = take(detail, "obstacle_penalty", int)
     stages.detail.orderings = take(detail, "orderings", int)
     detail.finish()
+
+    final = part("final")
+    stages.final = FinalParamsT()
+    stages.final.router = take(final, "router", str)
+    stages.final.corridorSpacings = take(final, "corridor_spacings", int)
+    stages.final.innerCorridorSpacings = take(final, "inner_corridor_spacings", int)
+    stages.final.rounds = take(final, "rounds", int)
+    stages.final.innerRounds = take(final, "inner_rounds", int)
+    stages.final.maxRelaxation = take(final, "max_relaxation", int)
+    stages.final.bendPenaltyNorm = take(final, "bend_penalty_norm", float)
+    stages.final.wireProximityPenaltyNorm = take(final, "wire_proximity_penalty_norm", float)
+    stages.final.staticProximityPenaltyNorm = take(final, "static_proximity_penalty_norm", float)
+    stages.final.obstaclePenaltyReach = take(final, "obstacle_penalty_reach", float)
+    stages.final.lengthPointClearance = take(final, "length_point_clearance", float)
+    stages.final.lengthPointBand = take(final, "length_point_band", float)
+    stages.final.lengthPointPrice = take(final, "length_point_price", int)
+    stages.final.lengthPointPairs = take(final, "length_point_pairs", int)
+    stages.final.couplerLength = take(final, "coupler_length", float)
+    stages.final.couplerHeight = take(final, "coupler_height", float)
+    stages.final.couplerBias = take(final, "coupler_bias", float)
+    final.finish()
 
     section.finish()
     return stages

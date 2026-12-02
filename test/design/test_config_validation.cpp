@@ -15,6 +15,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <limits>
 #include <memory>
 #include <string>
@@ -442,6 +443,74 @@ TEST(ConfigValidation, DetailObstaclePenaltyFitsItsRange) {
       std::numeric_limits<double>::infinity();
   EXPECT_EQ(validate(config),
             (Problems{"stages.detail: obstacle_penalty_reach must be finite"}));
+}
+
+TEST(ConfigValidation, TheRouterGridSnapIsAWholeMultipleOfItsCell) {
+  ConfigT config = manualConfig();
+  config.grid = std::make_unique<GridParamsT>();
+  EXPECT_TRUE(validate(config).empty());
+  config.grid->router_grid_snap = 0.0;
+  EXPECT_TRUE(validate(config).empty());
+
+  config.grid->router_grid_snap = 25.0;
+  EXPECT_EQ(validate(config),
+            (Problems{"grid: router_grid_snap 25 must be 0 or a whole "
+                      "multiple of router_cell_size 10"}));
+  config.grid->router_grid_snap = 5.0;
+  EXPECT_EQ(validate(config),
+            (Problems{"grid: router_grid_snap 5 must be 0 or a whole "
+                      "multiple of router_cell_size 10"}));
+  config.grid->router_grid_snap = -50.0;
+  config.grid->router_cell_size = 0.0;
+  EXPECT_EQ(validate(config),
+            (Problems{"grid: router_cell_size must be positive",
+                      "grid: router_grid_snap must not be negative"}));
+}
+
+TEST(ConfigValidation, FinalParametersFitTheirRanges) {
+  ConfigT config = manualConfig();
+  config.stages = std::make_unique<StageParamsT>();
+  config.stages->final = std::make_unique<FinalParamsT>();
+  EXPECT_TRUE(validate(config).empty());
+
+  auto& params = *config.stages->final;
+  params.rounds = 0;
+  params.inner_rounds = 0;
+  params.bend_penalty_norm = -1.0;
+  params.wire_proximity_penalty_norm = std::numeric_limits<double>::infinity();
+  params.static_proximity_penalty_norm = -0.1;
+  params.obstacle_penalty_reach = -1.0;
+  params.length_point_clearance = -1.0;
+  params.length_point_band = 1.5;
+  params.length_point_price = 4001;
+  params.length_point_pairs = 0;
+  params.coupler_length = 0.0;
+  params.coupler_height = -1.0;
+  params.coupler_bias = 0.4;
+  const auto problems = validate(config);
+  const auto names = [&problems](const std::string& problem) {
+    return std::ranges::find(problems, problem) != problems.end();
+  };
+  EXPECT_EQ(problems.size(), 13U);
+  EXPECT_TRUE(names("stages.final: rounds must be at least one"));
+  EXPECT_TRUE(names("stages.final: inner_rounds must be at least one"));
+  EXPECT_TRUE(names("stages.final: bend_penalty_norm must not be negative"));
+  EXPECT_TRUE(
+      names("stages.final: wire_proximity_penalty_norm must be finite"));
+  EXPECT_TRUE(names(
+      "stages.final: static_proximity_penalty_norm must not be negative"));
+  EXPECT_TRUE(
+      names("stages.final: obstacle_penalty_reach must not be negative"));
+  EXPECT_TRUE(
+      names("stages.final: length_point_clearance must not be negative"));
+  EXPECT_TRUE(
+      names("stages.final: length_point_band must lie between 0 and 1"));
+  EXPECT_TRUE(
+      names("stages.final: length_point_price must be at most 4000, not 4001"));
+  EXPECT_TRUE(names("stages.final: length_point_pairs must be at least one"));
+  EXPECT_TRUE(names("stages.final: coupler_length must be positive"));
+  EXPECT_TRUE(names("stages.final: coupler_height must be positive"));
+  EXPECT_TRUE(names("stages.final: coupler_bias must lie between 0.5 and 1"));
 }
 
 } // namespace

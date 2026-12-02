@@ -171,6 +171,16 @@ corridorOf(const mqt::scpd::flatbuffers::artifacts::ArtifactT& artifact) {
   return *output;
 }
 
+/// The detail routing an artifact carries.
+const mqt::scpd::flatbuffers::artifacts::DetailRoutingT&
+detailOf(const mqt::scpd::flatbuffers::artifacts::ArtifactT& artifact) {
+  const auto* output = artifact.output.AsDetailRouting();
+  if (output == nullptr) {
+    throw std::invalid_argument("the artifact is not a detail routing");
+  }
+  return *output;
+}
+
 /// The name of a tone, as the Python side spells it.
 const char* toneName(const mqt::scpd::pipeline::Tone tone) {
   switch (tone) {
@@ -456,6 +466,39 @@ NB_MODULE(MQT_SCPD_MODULE_NAME, m) {
       "05-detail.fb as bytes.");
 
   m.def(
+      "route_final",
+      [](const nb::bytes& chip, const nb::bytes& capacity,
+         const nb::bytes& globalRouting, const nb::bytes& assignment,
+         const nb::bytes& detail, const nb::bytes& config,
+         const std::string_view producer, const nb::object& reporter,
+         const int verbosity) {
+        const auto configuration = mqt::scpd::io::readConfig(asSpan(config));
+        const auto design = mqt::scpd::io::readChip(asSpan(chip));
+        const auto plan = fittingArtifact(capacity, design);
+        const auto routing = fittingArtifact(globalRouting, design);
+        const auto assigned = fittingArtifact(assignment, design);
+        const auto drawn = fittingArtifact(detail, design);
+        const auto report = reportTo(reporter, verbosity);
+        const auto router = mqt::scpd::pipeline::finalRouters().make(
+            mqt::scpd::pipeline::selectedFinalRouter(configuration));
+        mqt::scpd::flatbuffers::artifacts::FinalRoutingT routed;
+        {
+          const nb::gil_scoped_release release;
+          routed = router->run(design, capacityOf(plan), globalOf(routing),
+                               assignmentOf(assigned), detailOf(drawn),
+                               configuration, report);
+        }
+        return asArtifact(std::move(routed), producer);
+      },
+      "chip"_a, "capacity"_a, "global_routing"_a, "assignment"_a, "detail"_a,
+      "config"_a, "producer"_a, "reporter"_a.none() = nb::none(),
+      "verbosity"_a = 0,
+      "Run the Final stage on a classified chip, its 01-capacity.fb, its "
+      "02-global.fb, its 03-assign.fb and its 05-detail.fb. The reporter "
+      "receives what the stage reports, as for plan_capacity. Returns "
+      "06-final.fb as bytes.");
+
+  m.def(
       "algorithms",
       [] {
         std::vector<std::pair<std::string, std::vector<std::string>>>
@@ -471,6 +514,8 @@ NB_MODULE(MQT_SCPD_MODULE_NAME, m) {
                                 mqt::scpd::pipeline::corridorRouters().names());
         registered.emplace_back("detail-router",
                                 mqt::scpd::pipeline::detailRouters().names());
+        registered.emplace_back("final-router",
+                                mqt::scpd::pipeline::finalRouters().names());
         return registered;
       },
       "The implementations this build ships, as (stage, names) pairs in "

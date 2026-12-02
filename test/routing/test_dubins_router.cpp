@@ -54,8 +54,8 @@ struct Fixture {
   grid::BitGrid obstacles{WIDTH, HEIGHT};
   /// The corridor mask: a set bit marks a cell outside the corridor.
   grid::BitGrid outsideCorridor{WIDTH, HEIGHT};
-  std::vector<uint8_t> wire =
-      std::vector<uint8_t>(static_cast<std::size_t>(WIDTH) * HEIGHT, 0);
+  std::vector<uint16_t> wire =
+      std::vector<uint16_t>(static_cast<std::size_t>(WIDTH) * HEIGHT, 0);
   DubinsRouter router{primitives,
                       scratch,
                       {.startStraightLength = 10,
@@ -117,7 +117,7 @@ Path rowRun(const MovePrimitives& primitives, const uint32_t y) {
 }
 
 /// Raises a ridge of penalty along the straight path of ACROSS.
-void raiseRidge(std::vector<uint8_t>& penalty) {
+template <typename Penalty> void raiseRidge(std::vector<Penalty>& penalty) {
   for (uint32_t x = 100; x < 200; ++x) {
     for (uint32_t y = 95; y <= 105; ++y) {
       penalty[cellIndex(x, y)] = 60;
@@ -478,8 +478,8 @@ TEST(DubinsRouter, TheDistanceFieldIsTheOctileDistanceInARectangularCorridor) {
   std::size_t routed = 0;
   for (const uint8_t radius : {5, 8, 12}) {
     SearchScratch scratch(width, height);
-    std::vector<uint8_t> wire(static_cast<std::size_t>(width) * height, 0);
-    for (uint8_t& penalty : wire) {
+    std::vector<uint16_t> wire(static_cast<std::size_t>(width) * height, 0);
+    for (uint16_t& penalty : wire) {
       penalty = rng.between(0, 9) == 0
                     ? static_cast<uint8_t>(rng.between(1, 20))
                     : uint8_t{0};
@@ -653,8 +653,10 @@ TEST(DubinsRouter, GridsMustMatchTheRouterGrid) {
                std::invalid_argument);
   EXPECT_EQ(f.router.obstacles(), &f.obstacles);
   EXPECT_EQ(f.router.corridor(), &f.outsideCorridor);
+  const std::vector<uint16_t> smallWires(100, 0);
+  EXPECT_THROW(f.router.attachWireProximity(&smallWires),
+               std::invalid_argument);
   const std::vector<uint8_t> small(100, 0);
-  EXPECT_THROW(f.router.attachWireProximity(&small), std::invalid_argument);
   EXPECT_THROW(f.router.setStaticProximity(small), std::invalid_argument);
   const std::vector<uint8_t> tooLarge(f.router.cells(), 200);
   EXPECT_THROW(f.router.setStaticProximity(tooLarge), std::invalid_argument);

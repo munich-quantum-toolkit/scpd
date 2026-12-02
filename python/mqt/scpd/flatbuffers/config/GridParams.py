@@ -48,8 +48,29 @@ class GridParams(object):
             return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
         return 30
 
+    # The cell size of the router grid of the Final stage, in layout units.
+    # The default makes the wire spacing of the benchmark chips 19 cells.
+    # GridParams
+    def RouterCellSize(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(14))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
+        return 10.0
+
+    # The pitch of the lattice that the router grid lies on, in layout units: a
+    # whole multiple of `router_cell_size`. The grid then starts on a multiple
+    # of the pitch and steps by exactly `router_cell_size`, so that every point
+    # of the lattice is the center of a cell. Zero fits the cells over the box
+    # of the capacity grid instead, which makes them up to a hundredth larger.
+    # GridParams
+    def RouterGridSnap(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(16))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
+        return 50.0
+
 def GridParamsStart(builder: flatbuffers.Builder):
-    builder.StartObject(5)
+    builder.StartObject(7)
 
 def Start(builder: flatbuffers.Builder):
     GridParamsStart(builder)
@@ -72,6 +93,18 @@ def GridParamsAddDetailFactor(builder: flatbuffers.Builder, detailFactor: int):
 def AddDetailFactor(builder: flatbuffers.Builder, detailFactor: int):
     GridParamsAddDetailFactor(builder, detailFactor)
 
+def GridParamsAddRouterCellSize(builder: flatbuffers.Builder, routerCellSize: float):
+    builder.PrependFloat64Slot(5, routerCellSize, 10.0)
+
+def AddRouterCellSize(builder: flatbuffers.Builder, routerCellSize: float):
+    GridParamsAddRouterCellSize(builder, routerCellSize)
+
+def GridParamsAddRouterGridSnap(builder: flatbuffers.Builder, routerGridSnap: float):
+    builder.PrependFloat64Slot(6, routerGridSnap, 50.0)
+
+def AddRouterGridSnap(builder: flatbuffers.Builder, routerGridSnap: float):
+    GridParamsAddRouterGridSnap(builder, routerGridSnap)
+
 def GridParamsEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()
 
@@ -87,10 +120,14 @@ class GridParamsT(object):
         capacityCellsX = 50,
         capacityCellsY = 0,
         detailFactor = 30,
+        routerCellSize = 10.0,
+        routerGridSnap = 50.0,
     ):
         self.capacityCellsX = capacityCellsX  # type: int
         self.capacityCellsY = capacityCellsY  # type: int
         self.detailFactor = detailFactor  # type: int
+        self.routerCellSize = routerCellSize  # type: float
+        self.routerGridSnap = routerGridSnap  # type: float
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -116,6 +153,8 @@ class GridParamsT(object):
         self.capacityCellsX = gridParams.CapacityCellsX()
         self.capacityCellsY = gridParams.CapacityCellsY()
         self.detailFactor = gridParams.DetailFactor()
+        self.routerCellSize = gridParams.RouterCellSize()
+        self.routerGridSnap = gridParams.RouterGridSnap()
 
     # GridParamsT
     def Pack(self, builder):
@@ -123,5 +162,7 @@ class GridParamsT(object):
         GridParamsAddCapacityCellsX(builder, self.capacityCellsX)
         GridParamsAddCapacityCellsY(builder, self.capacityCellsY)
         GridParamsAddDetailFactor(builder, self.detailFactor)
+        GridParamsAddRouterCellSize(builder, self.routerCellSize)
+        GridParamsAddRouterGridSnap(builder, self.routerGridSnap)
         gridParams = GridParamsEnd(builder)
         return gridParams

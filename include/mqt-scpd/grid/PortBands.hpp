@@ -148,4 +148,25 @@ struct StampedBand {
 placeTargetBeyondBand(BitGrid& mask, const BitGrid& before,
                       const StampedBand& band, Step step);
 
+/**
+ * @brief Digs the cell where a wire meets the band of its port out of a mask
+ * that keeps no copy from before the bands.
+ *
+ * The ideal target is the first cell beyond the band along the step. A walk
+ * starts there and moves along the step while the cell it stands on belongs
+ * to the band, as the joining cells of a diagonal band can, and frees every
+ * such cell. The first cell outside the band is the target. The function
+ * frees it and its eight neighbors, except the cells of the band, so that the
+ * approach stays closed up to the target. When the walk leaves the grid
+ * first, the nearest free cell to the ideal target, by breadth-first search
+ * over the eight-neighborhood, is the target.
+ *
+ * @param mask The mask with the band stamped in.
+ * @param band The stamped band.
+ * @param step The direction the wire leaves the port.
+ * @return The target cell, or nothing when the grid has no free cell.
+ */
+[[nodiscard]] MQT_SCPD_GRID_EXPORT std::optional<std::size_t>
+digTargetBeyondBand(BitGrid& mask, const StampedBand& band, Step step);
+
 } // namespace mqt::scpd::grid

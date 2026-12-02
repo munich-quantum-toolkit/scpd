@@ -526,8 +526,10 @@ def test_an_artifact_of_another_stage_is_refused(run: RunDirectory) -> None:
         planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "global")
     with pytest.raises(PlanningError, match="not a detail routing"):
         planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "detail")
-    with pytest.raises(PlanningError, match="not a planning stage"):
+    with pytest.raises(PlanningError, match="not a final routing"):
         planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "final")
+    with pytest.raises(PlanningError, match="not a planning stage"):
+        planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "aligned")
 
 
 def capacity_plan(*, cyclic: bool = False, chains: list[int] | None = None) -> bytes:

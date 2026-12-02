@@ -397,7 +397,10 @@ public:
   /**
    * @brief Attaches the wire proximity penalty of every cell.
    *
-   * The router reads the penalties through a view and does not copy them.
+   * The router reads the penalties through a view and does not copy them. A
+   * move adds 100 times the penalty of its end cell times one plus the cells
+   * it sweeps to the cost of a path, in 32 bits, so the caller keeps the
+   * penalties low enough for the cost of every path to fit.
    *
    * @param penalty One penalty per cell in row-major order, or @c nullptr to
    * detach the wire proximity.
@@ -405,7 +408,7 @@ public:
    * @throws std::invalid_argument If @p penalty does not have one entry per
    * cell.
    */
-  void attachWireProximity(const std::vector<uint8_t>* penalty);
+  void attachWireProximity(const std::vector<uint16_t>* penalty);
 
   /**
    * @brief Returns the static proximity penalty of one cell.
@@ -423,7 +426,7 @@ public:
    * @pre @p index is less than cells().
    * @return The penalty, or @c 0 when no wire proximity is attached.
    */
-  [[nodiscard]] uint8_t wirePenalty(std::size_t index) const;
+  [[nodiscard]] uint16_t wirePenalty(std::size_t index) const;
 
   // --- Crossing constraints ---------------------------------------------
 
@@ -1042,7 +1045,7 @@ private:
   void expandFree(const QueueEntry& current, const RoutingObjective& objective,
                   bool onlyStraight, std::span<const uint8_t> blockMap,
                   std::span<const uint8_t> penaltyMap, uint8_t blockMask,
-                  uint8_t penaltyMask, std::span<const uint8_t> wireMap,
+                  uint8_t penaltyMask, std::span<const uint16_t> wireMap,
                   bool useField);
 
   /**
@@ -1097,7 +1100,7 @@ private:
   /// The static proximity penalty of every cell, from 0 to 127.
   std::vector<uint8_t> staticPenalties;
   /// The attached wire proximity, or null.
-  const std::vector<uint8_t>* wireProximity = nullptr;
+  const std::vector<uint16_t>* wireProximity = nullptr;
   /// The working grid: per cell, the corridor mask in the high bit and the
   /// static proximity in the low seven bits.
   std::vector<uint8_t> packedGrid;

@@ -14,6 +14,7 @@
 #include "mqt-scpd/pipeline/CapacityPlanner.hpp"
 #include "mqt-scpd/pipeline/CorridorRouter.hpp"
 #include "mqt-scpd/pipeline/DetailRouter.hpp"
+#include "mqt-scpd/pipeline/FinalRouter.hpp"
 #include "mqt-scpd/pipeline/GlobalRouter.hpp"
 #include "mqt-scpd/pipeline/Stages.hpp"
 
@@ -36,6 +37,7 @@ constexpr std::string_view DEFAULT_GLOBAL_ROUTER = "hanan-milp";
 constexpr std::string_view DEFAULT_ASSIGNER = "ordered-milp";
 constexpr std::string_view DEFAULT_CORRIDOR_ROUTER = "partition-astar";
 constexpr std::string_view DEFAULT_DETAIL_ROUTER = "pixel-astar";
+constexpr std::string_view DEFAULT_FINAL_ROUTER = "dubins";
 
 /// A configured name, or the default when the configuration leaves it empty.
 std::string_view orDefault(const std::string& configured,
@@ -108,6 +110,15 @@ const Registry<IDetailRouter>& detailRouters() {
   return REGISTRY;
 }
 
+const Registry<IFinalRouter>& finalRouters() {
+  static const auto REGISTRY = [] {
+    Registry<IFinalRouter> made;
+    made.add(std::string(DEFAULT_FINAL_ROUTER), makeDubinsFinalRouter);
+    return made;
+  }();
+  return REGISTRY;
+}
+
 std::string_view selectedCapacityPlanner(const ConfigT& config) {
   if (config.stages != nullptr && config.stages->capacity != nullptr) {
     return orDefault(config.stages->capacity->planner,
@@ -144,6 +155,13 @@ std::string_view selectedDetailRouter(const ConfigT& config) {
   return DEFAULT_DETAIL_ROUTER;
 }
 
+std::string_view selectedFinalRouter(const ConfigT& config) {
+  if (config.stages != nullptr && config.stages->final != nullptr) {
+    return orDefault(config.stages->final->router, DEFAULT_FINAL_ROUTER);
+  }
+  return DEFAULT_FINAL_ROUTER;
+}
+
 std::vector<std::string> planProblems(const ChipT& chip, const ConfigT& config,
                                       const std::vector<std::string>& steps) {
   const auto takes = [&steps](const std::string_view step) {
@@ -162,7 +180,7 @@ std::vector<std::string> planProblems(const ChipT& chip, const ConfigT& config,
   // The capacity, corridor and detail steps build the detail grid, and the
   // assignment places the launcher slots on it.
   if (takes("capacity") || takes("assign") || takes("corridor") ||
-      takes("detail")) {
+      takes("detail") || takes("final")) {
     note(detailGridProblem(chip, config));
     note(orientationProblem(chip));
     note(launcherProblem(chip));
@@ -183,6 +201,10 @@ std::vector<std::string> planProblems(const ChipT& chip, const ConfigT& config,
   if (takes("detail")) {
     note(unknownName(detailRouters(), selectedDetailRouter(config),
                      "[stages.detail] router"));
+  }
+  if (takes("final")) {
+    note(unknownName(finalRouters(), selectedFinalRouter(config),
+                     "[stages.final] router"));
   }
   if (!takes("assign")) {
     return problems;

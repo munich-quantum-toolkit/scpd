@@ -347,7 +347,7 @@ void DubinsRouter::computeStaticProximityWindow(const uint32_t distance,
   }
 }
 
-void DubinsRouter::attachWireProximity(const std::vector<uint8_t>* penalty) {
+void DubinsRouter::attachWireProximity(const std::vector<uint16_t>* penalty) {
   if (penalty != nullptr && penalty->size() != cells()) {
     throw std::invalid_argument(
         "the wire proximity grid does not match the router grid");
@@ -355,7 +355,7 @@ void DubinsRouter::attachWireProximity(const std::vector<uint8_t>* penalty) {
   wireProximity = penalty;
 }
 
-uint8_t DubinsRouter::wirePenalty(const std::size_t index) const {
+uint16_t DubinsRouter::wirePenalty(const std::size_t index) const {
   return wireProximity != nullptr ? (*wireProximity)[index] : 0;
 }
 
@@ -1135,9 +1135,9 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
              : std::span<const uint8_t>(staticPenalties);
   constexpr uint8_t blockMask = PACKED ? uint8_t{0x80} : uint8_t{0xFF};
   constexpr uint8_t penaltyMask = PACKED ? uint8_t{0x7F} : uint8_t{0xFF};
-  const std::span<const uint8_t> wireMap =
-      wireProximity != nullptr ? std::span<const uint8_t>(*wireProximity)
-                               : std::span<const uint8_t>();
+  const std::span<const uint16_t> wireMap =
+      wireProximity != nullptr ? std::span<const uint16_t>(*wireProximity)
+                               : std::span<const uint16_t>();
 
   for (uint32_t a = 0; a < NUM_HEADINGS; ++a) {
     bendBoundByHeading[a] = bendLowerBound
@@ -1199,7 +1199,7 @@ void DubinsRouter::expandFree(
     const QueueEntry& current, const RoutingObjective& objective,
     const bool onlyStraight, const std::span<const uint8_t> blockMap,
     const std::span<const uint8_t> penaltyMap, const uint8_t blockMask,
-    const uint8_t penaltyMask, const std::span<const uint8_t> wireMap,
+    const uint8_t penaltyMask, const std::span<const uint16_t> wireMap,
     const bool useField) {
   const uint32_t heading = current.heading & 7U;
   const auto& tprims = triePrimitives[heading];
@@ -1493,9 +1493,9 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
   const std::span<const TrieNode> flat(trie[heading]);
   const std::span<const uint8_t> rules(crossingRules);
   const std::span<const uint8_t> penalties(staticPenalties);
-  const std::span<const uint8_t> wires =
-      wireProximity != nullptr ? std::span<const uint8_t>(*wireProximity)
-                               : std::span<const uint8_t>();
+  const std::span<const uint16_t> wires =
+      wireProximity != nullptr ? std::span<const uint16_t>(*wireProximity)
+                               : std::span<const uint16_t>();
   const uint32_t cx = current.x;
   const uint32_t cy = current.y;
   const std::size_t currentLinear =

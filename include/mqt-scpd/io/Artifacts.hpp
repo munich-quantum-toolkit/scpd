@@ -40,7 +40,9 @@ using design::Problems;
  * partition than it has crossings, or neither for a connection without a
  * way, and a corridor with a way has a source and a target. Each Detail path
  * stays on its grid and moves to one of the eight neighboring cells at each
- * step.
+ * step. Each Final path stays on its grid, moves at most one cell along each
+ * axis at each step and carries one of the eight headings in every cell, and
+ * its length is finite and not negative.
  *
  * The check reads one artifact. Corridor border indices refer to the Capacity
  * plan, and Corridor entries follow the connections of the Assignment.

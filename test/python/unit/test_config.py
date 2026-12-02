@@ -318,7 +318,7 @@ def test_the_grid_reads_the_detail_factor() -> None:
     ("text", "message"),
     [
         (MANUAL + "\n[stages.capacity]\nsloppy = 1\n", "[stages.capacity] has the unknown key 'sloppy'"),
-        (MANUAL + "\n[stages.final]\nrounds = 3\n", "[stages] has the unknown key 'final'"),
+        (MANUAL + "\n[stages.finalize]\nrounds = 3\n", "[stages] has the unknown key 'finalize'"),
         (MANUAL + "\n[stages.global]\ninternal_bridges = 1\n", "internal_bridges must be true or false"),
         (MANUAL + "\n[stages.assignment]\nlauncher_target = -1\n", "between 0 and 4294967295"),
         (MANUAL + "\n[stages.solver]\nthreads = -2\n", "[stages.solver] threads must be between 0 and 4294967295"),

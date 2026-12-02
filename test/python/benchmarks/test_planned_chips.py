@@ -13,7 +13,8 @@ against what the later stages rely on: every inner port is reached, every ring p
 every connection has a corridor, a crossing slot carries one wire, two wires cross at least one
 crossing pitch apart, and no two wires meet inside a partition. The detail routing is checked for
 what its wires promise: every connection has a path of neighboring cells from its feed to its
-target, and no wire comes within the clearance of another. The tests run when
+target, and no wire comes within the clearance of another. The final routing is checked the same
+way on its router grid, against the wire spacing itself. The tests run when
 ``MQT_SCPD_BENCHMARKS`` names a clone of the data repository.
 """
 
@@ -38,6 +39,7 @@ from mqt.scpd.flatbuffers.artifacts.Assignment import AssignmentT
 from mqt.scpd.flatbuffers.artifacts.CapacityPlan import CapacityPlanT
 from mqt.scpd.flatbuffers.artifacts.CorridorRouting import CorridorRoutingT
 from mqt.scpd.flatbuffers.artifacts.DetailRouting import DetailRoutingT
+from mqt.scpd.flatbuffers.artifacts.FinalRouting import FinalRoutingT
 from mqt.scpd.flatbuffers.artifacts.GlobalRouting import GlobalRoutingT
 from mqt.scpd.flatbuffers.design.AssignedRole import AssignedRole
 from mqt.scpd.planning import PLANNING_STAGES, planning_geometry
@@ -372,6 +374,68 @@ def check_the_detail(
             assert not close.any(), f"two wires lie {dx}, {dy} cells apart; the clearance is {reach} cells"
 
 
+def check_the_final(
+    routing: FinalRoutingT, assignment: AssignmentT, inner: GlobalRoutingT, wire_spacing: float
+) -> None:
+    """Every wire runs over neighboring cells from its feed, apart from every wire it does not meet.
+
+    The spacing is checked here and not taken from the fails of the stage: no cell of one wire lies
+    within ``wire_spacing`` of a cell of another wire, measured in cells of the smaller cell side.
+    Two wires meet where an end of one lies within the clearance of an end of the other, and the
+    rule does not bind within one and a half clearances of such ends.
+    """
+    grid = routing.grid
+    assert grid is not None
+    assert grid.origin is not None
+    wires = entries(routing.wires)
+    inner_wires = entries(routing.inner)
+    assert len(wires) == len(entries(assignment.connections))
+    assert len(inner_wires) == len(entries(inner.connections))
+    paths = [np.array([(int(cell.x), int(cell.y)) for cell in entries(wire.path)]) for wire in [*wires, *inner_wires]]
+    assert all(len(path) for path in paths), "a wire has no way"
+    for path in paths:
+        assert (np.abs(np.diff(path, axis=0)) <= 1).all(), "a way skips a cell"
+
+    cell = min(float(grid.cellWidth), float(grid.cellHeight))
+    for path, feed in zip(paths, entries(assignment.feeds), strict=False):
+        start = (
+            float(grid.origin.x) + path[0][0] * float(grid.cellWidth),
+            float(grid.origin.y) + path[0][1] * float(grid.cellHeight),
+        )
+        assert math.dist(start, (feed.x, feed.y)) <= cell, "a wire does not start at its feed"
+
+    spacing = wire_spacing / cell
+    clearance = math.ceil(spacing - spacing * 1e-12)
+    owner = np.full((int(grid.height), int(grid.width)), -1, dtype=np.int32)
+    for index, path in enumerate(paths):
+        owner[path[:, 1], path[:, 0]] = index
+    cells = np.concatenate(paths)
+    keys = np.concatenate([np.full(len(path), index, dtype=np.int32) for index, path in enumerate(paths)])
+    height, width = owner.shape
+    reach = math.floor(spacing)
+    for dy in range(-reach, reach + 1):
+        for dx in range(-reach, reach + 1):
+            if (dx, dy) == (0, 0) or dx * dx + dy * dy > spacing * spacing:
+                continue
+            xs, ys = cells[:, 0] + dx, cells[:, 1] + dy
+            inside = (xs >= 0) & (ys >= 0) & (xs < width) & (ys < height)
+            near = np.full(len(cells), -1, dtype=np.int32)
+            near[inside] = owner[ys[inside], xs[inside]]
+            for at in np.flatnonzero((near >= 0) & (near != keys)):
+                one, two = paths[keys[at]], paths[near[at]]
+                middle = (cells[at][0] + dx / 2, cells[at][1] + dy / 2)
+                ends = [
+                    (a, b)
+                    for a in (one[0], one[-1])
+                    for b in (two[0], two[-1])
+                    if math.dist(tuple(a), tuple(b)) <= clearance
+                ]
+                met = any(
+                    min(math.dist(middle, tuple(a)), math.dist(middle, tuple(b))) <= 1.5 * clearance for a, b in ends
+                )
+                assert met, f"wires {keys[at]} and {near[at]} lie {dx}, {dy} cells apart; the spacing is {spacing:.2f}"
+
+
 @pytest.fixture
 def benchmark_solver(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
     """Select the solver for this benchmark case."""
@@ -401,18 +465,20 @@ def test_a_chip_plans_into_a_plan_the_later_stages_can_follow(chip: str, tmp_pat
     fails = Fails()
     for step in STEPS:
         directory.run_stage(step, config, chip_bytes, BlockReporter(fails))
-    assert fails.counts == [None, 0, 0, 0, 0]
+    assert fails.counts == [None, 0, 0, 0, 0, 0]
 
     model = decode_chip(chip_bytes)
     plan = read_artifact(directory.artifact("capacity").read_bytes()).output
     assignment = read_artifact(directory.artifact("assign").read_bytes()).output
     routing = read_artifact(directory.artifact("corridor").read_bytes()).output
     detail = read_artifact(directory.artifact("detail").read_bytes()).output
+    final = read_artifact(directory.artifact("final").read_bytes()).output
     inner = read_artifact(directory.artifact("global").read_bytes()).output
     assert isinstance(plan, CapacityPlanT)
     assert isinstance(assignment, AssignmentT)
     assert isinstance(routing, CorridorRoutingT)
     assert isinstance(detail, DetailRoutingT)
+    assert isinstance(final, FinalRoutingT)
     assert isinstance(inner, GlobalRoutingT)
     assert config.stages is not None
     assert config.stages.assignment is not None
@@ -421,6 +487,7 @@ def test_a_chip_plans_into_a_plan_the_later_stages_can_follow(chip: str, tmp_pat
     check_the_assignment(model, assignment, config.stages.assignment.launcherTarget, config.rules.feedlineTerminations)
     check_the_corridors(routing, plan, assignment, config.stages.capacity.crossingPitch)
     check_the_detail(detail, routing, assignment, inner, config.rules.minWireSpacing)
+    check_the_final(final, assignment, inner, config.rules.minWireSpacing)
     if chip in OBJECTIVES:
         assert assignment.objective == pytest.approx(OBJECTIVES[chip], abs=1e-9)
 
