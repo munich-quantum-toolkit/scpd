@@ -170,7 +170,9 @@ mqt-scpd = { workspace = true }
 
 [tool.cibuildwheel]
 build = "cp3*"
-skip = [ "*-musllinux_*", "cp314t-*" ]
+skip = [ "*-musllinux_*", "cp314t-*", "cp315t-win_amd64" ]
+# KLayout 0.30.14 re-enables the GIL on import
+test-skip = "cp315t-*"
 archs = "auto64"
 build-frontend = "uv"
 test-command = "pytest {project}/test/python"
