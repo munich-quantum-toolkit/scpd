@@ -11,12 +11,14 @@ build-backend = "scikit_build_core.build"
 requires = [
   "nanobind~=3.1.0",
   "scikit-build-core>=1.1",
-  "vcs-versioning>=2.3",
 ]
 
 
 [project]
 name = "mqt-scpd"
+version = "0.1.0.dev0"
+import-names = [ "mqt.scpd" ]
+import-namespaces = [ "mqt" ]
 description = "Physical Design for Superconducting Quantum Chips"
 readme = "README.md"
 keywords = [ "design-automation", "MQT", "quantum-computing" ]
@@ -45,7 +47,6 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Quantum Computing",
   "Typing :: Typed",
 ]
-dynamic = [ "import-names", "import-namespaces", "version" ]
 dependencies = [
   # Match FLATBUFFERS_VERSION in cmake/ExternalDependencies.cmake.
   "flatbuffers~=25.12.19",
@@ -76,7 +77,7 @@ mqt-scpd = "mqt.scpd.cli:main"
 dev = [
   { include-group = "build" },
   { include-group = "test" },
-  "nox>=2025.11.12",
+  "mqt-nox~=1.0.2",
 ]
 test = [
   "gurobipy==14; sys_platform!='win32' or platform_machine!='ARM64'",
@@ -85,7 +86,6 @@ test = [
   "numpy>=2.5.2; python_version>='3.15'",
   "pytest>=9.0.1",
   "pytest-cov>=7.1",
-  "pytest-sugar>=1.1.1",
   "pytest-xdist>=3.8",
 ]
 docs = [
@@ -105,7 +105,6 @@ build = [
   "cmake>=4.4.1",
   "nanobind~=3.1.0",
   "scikit-build-core>=1.1",
-  "vcs-versioning>=2.3",
 ]
 
 
@@ -130,7 +129,6 @@ BUILD_MQT_SCPD_BINDINGS = "ON"
 version = ">=1.10"
 
 [tool.scikit-build.sdist]
-include = [ "python/mqt/scpd/_version.py" ]
 exclude = [
   "**/.github",
   "**/doc",
@@ -161,7 +159,7 @@ wheel.py-api = "cp315t"
 required-version = ">=0.13.4"
 cache-keys = [
   { file = "pyproject.toml" },
-  { git = { commit = true, tags = true } },
+  { git = { commit = true } },
   { file = "bindings/**/*.cpp" },
   { file = "python/mqt/scpd/flatbuffers/**/*.py" },
 ]
@@ -243,7 +241,6 @@ PC170 = "We do not use rST files anymore"
 
 
 [tool.check-sdist]
-sdist-only = [ "python/mqt/scpd/_version.py" ]
 git-only = [
   "docs/*",
   "eval/*",
@@ -335,6 +332,7 @@ disable_warnings = [
 core = "sysmon"
 
 [tool.coverage.report]
+precision = 1
 exclude_also = [
   "@overload",
   '\.\.\.',
@@ -343,11 +341,5 @@ exclude_also = [
   "raise AssertionError",
   "raise NotImplementedError"
 ]
-
-
-[[tool.dynamic-metadata]]
-provider = "vcs_versioning"
-
-
-[tool.vcs-versioning]
-write_to = "python/mqt/scpd/_version.py"
+skip_empty = true
+show_missing = true
