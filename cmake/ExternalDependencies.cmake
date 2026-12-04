@@ -40,20 +40,24 @@ set(FLATBUFFERS_INSTALL
 FetchContent_Declare(flatbuffers URL ${FLATBUFFERS_URL})
 list(APPEND FETCH_PACKAGES flatbuffers)
 
-# renovate: datasource=github-releases depName=nlohmann/json
-set(JSON_TAG v3.12.0)
-set(JSON_URL https://github.com/nlohmann/json/releases/download/${JSON_TAG}/json.tar.xz)
 set(JSON_BuildTests
     OFF
     CACHE INTERNAL "")
 set(JSON_Install
     OFF
     CACHE INTERNAL "")
-FetchContent_Declare(nlohmann_json URL ${JSON_URL})
+# cmake-format: off
+# renovate: datasource=github-releases depName=nlohmann/json
+set(JSON_TAG v3.12.0)
+FetchContent_Declare(
+  nlohmann_json
+  URL https://github.com/nlohmann/json/releases/download/${JSON_TAG}/json.tar.xz)
 list(APPEND FETCH_PACKAGES nlohmann_json)
+# cmake-format: on
 
-# HiGHS versions can choose different layouts with the same objective. renovate:
-# datasource=github-releases depName=ERGO-Code/HiGHS
+# HiGHS versions can choose different layouts with the same objective.
+
+# renovate: datasource=github-releases depName=ERGO-Code/HiGHS
 set(HIGHS_TAG v1.16.0)
 set(HIGHS_URL https://github.com/ERGO-Code/HiGHS/archive/refs/tags/${HIGHS_TAG}.tar.gz)
 FetchContent_Declare(highs URL ${HIGHS_URL} EXCLUDE_FROM_ALL)
