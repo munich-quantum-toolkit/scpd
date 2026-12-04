@@ -80,7 +80,8 @@ releases may include breaking changes.
 
 ### Changed
 
-- ⬆️ Update [munich-quantum-toolkit/workflows] to `v3.0.0` ([**@denialhaag**])
+- ⬆️ Update [munich-quantum-toolkit/workflows] to `v3.0.0` ([#198])
+  ([**@denialhaag**])
 - ⬆️ Require KLayout 0.30.13 or later in the 0.30 series for Python 3.15 wheels
   on Linux and macOS ([#167]) ([**@marcelwa**])
 - ⚡ Use sliding windows to enforce the feedline utilization limit in Assignment
@@ -126,6 +127,7 @@ releases may include breaking changes.
 
 <!-- PR links (sorted by PR number in descending order) -->
 
+[#198]: https://github.com/munich-quantum-toolkit/scpd/pull/198
 [#187]: https://github.com/munich-quantum-toolkit/scpd/pull/187
 [#178]: https://github.com/munich-quantum-toolkit/scpd/pull/178
 [#168]: https://github.com/munich-quantum-toolkit/scpd/pull/168
