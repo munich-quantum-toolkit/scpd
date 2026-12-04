@@ -59,7 +59,8 @@ source_suffix = [".rst", ".md"]
 
 exclude_patterns = [
     "_build",
-    "**.ipynb_checkpoints",
+    ".ipynb_checkpoints",
+    "**/.ipynb_checkpoints",
     "**.jupyter_cache",
     "**jupyter_execute",
     "Thumbs.db",
@@ -128,7 +129,6 @@ autoapi_python_use_implicit_namespaces = True
 autoapi_root = "api"
 autoapi_add_toctree_entry = False
 autoapi_ignore = [
-    "*/**/_version.py",
     "*/flatbuffers/*",
 ]
 autoapi_options = [

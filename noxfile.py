@@ -50,16 +50,29 @@ def lint(session: nox.Session) -> None:
 @nox.session(python=PYTHON_ALL_VERSIONS, reuse_venv=True, default=True)
 def tests(session: nox.Session) -> None:
     """Run the test suite."""
-    if os.environ.get("GITHUB_ACTIONS") != "true" or session.python != "3.14":
-        mqt.nox.tests(session, build_isolation=False)
-        return
+    mqt.nox.tests(session, build_isolation=False)
 
-    workflow = Path(".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
-    pin = re.search(r"(?m)^ +repository: cda-tum/planar-superconducting-pd\n +ref: ([0-9a-f]{40})$", workflow)
-    if pin is None:
-        session.error("Expected a pinned benchmark checkout in benchmarks.yml")
 
-    with tempfile.TemporaryDirectory(prefix="mqt-scpd-benchmarks-") as data:
+@nox.session(python=PYTHON_ALL_VERSIONS, reuse_venv=True, default=True)
+def minimums(session: nox.Session) -> None:
+    """Test the minimum versions of dependencies."""
+    mqt.nox.minimums(session, build_isolation=False)
+
+
+@nox.session(python="3.14", reuse_venv=True)
+def benchmarks(session: nox.Session) -> None:
+    """Check the benchmark chips of planar-superconducting-pd.
+
+    Set ``MQT_SCPD_BENCHMARKS`` to use an existing checkout.
+    Otherwise, use the commit pinned in the benchmark workflow.
+    """
+    if not os.environ.get("MQT_SCPD_BENCHMARKS"):
+        workflow = Path(".github/workflows/benchmarks.yml").read_text(encoding="utf-8")
+        pin = re.search(r"(?m)^ +repository: cda-tum/planar-superconducting-pd\n +ref: ([0-9a-f]{40})$", workflow)
+        if pin is None:
+            session.error("Expected a pinned benchmark checkout in benchmarks.yml")
+
+        data = session.create_tmp()
         session.run("git", "-C", data, "init", external=True)
         session.run(
             "git",
@@ -73,55 +86,8 @@ def tests(session: nox.Session) -> None:
         )
         session.run("git", "-C", data, "checkout", "--detach", "FETCH_HEAD", external=True)
         session.env["MQT_SCPD_BENCHMARKS"] = data
-        mqt.nox.tests(session, build_isolation=False)
 
-
-@nox.session(python=PYTHON_ALL_VERSIONS, reuse_venv=True, default=True)
-def minimums(session: nox.Session) -> None:
-    """Test the minimum versions of dependencies."""
-    mqt.nox.minimums(session, build_isolation=False)
-
-
-@nox.session(python="3.14", reuse_venv=True)
-def benchmarks(session: nox.Session) -> None:
-    """Check the benchmark chips of planar-superconducting-pd.
-
-    Set ``MQT_SCPD_BENCHMARKS`` to a clone of https://github.com/cda-tum/planar-superconducting-pd.
-    CI checks out the commit that ``.github/workflows/benchmarks.yml`` pins.
-    """
-    if not os.environ.get("MQT_SCPD_BENCHMARKS"):
-        session.error("set MQT_SCPD_BENCHMARKS to a clone of https://github.com/cda-tum/planar-superconducting-pd")
     mqt.nox.tests(session, build_isolation=False, pytest_args=["test/python/benchmarks"])
-
-
-@nox.session(python="3.14", reuse_venv=True)
-def docs(session: nox.Session) -> None:
-    """Build the docs.
-
-    Use "--non-interactive" to avoid serving. Pass "-b linkcheck" to check links.
-    """
-    utils.install(session, build_isolation=False, groups=["docs"])
-    # build the C++ API docs using doxygen
-    with session.chdir("docs"):
-        if shutil.which("doxygen") is None:
-            session.error("doxygen is required to build the C++ API docs")
-
-        Path("_build/doxygen").mkdir(parents=True, exist_ok=True)
-        session.run("doxygen", "Doxyfile", external=True)
-        Path("api/cpp").mkdir(parents=True, exist_ok=True)
-        session.run(
-            "breathe-apidoc",
-            "-o",
-            "api/cpp",
-            "-m",
-            "-f",
-            "-g",
-            "namespace",
-            "_build/doxygen/xml/",
-            external=True,
-        )
-
-    utils.run_sphinx(session)
 
 
 def _find_flatc(build_dir: Path) -> Path:
@@ -144,7 +110,7 @@ def _find_flatc(build_dir: Path) -> Path:
     return candidates[0].resolve()
 
 
-@nox.session(reuse_venv=True, venv_backend="uv")
+@nox.session(reuse_venv=True)
 def schemas(session: nox.Session) -> None:
     """Regenerate the C++ and Python code from the FlatBuffers schemas.
 
@@ -152,10 +118,7 @@ def schemas(session: nox.Session) -> None:
     generator always matches the runtime. Pass ``--check`` to fail when the committed code is stale.
     """
     check = "--check" in session.posargs
-    if shutil.which("cmake") is None:
-        session.install("cmake")
-    if shutil.which("ninja") is None:
-        session.install("ninja")
+    utils.prepare_build_env(session)
 
     build_dir = Path("build") / "schemas"
     session.run(
@@ -247,6 +210,15 @@ def schemas(session: nox.Session) -> None:
         if status and status.strip():
             session.log(status)
             session.error("The committed schema-generated code is stale. Run `uvx nox -s schemas` and commit it.")
+
+
+@nox.session(python="3.14", reuse_venv=True)
+def docs(session: nox.Session) -> None:
+    """Build the docs.
+
+    Use "--non-interactive" to avoid serving. Pass "-b linkcheck" to check links.
+    """
+    mqt.nox.docs(session, build_isolation=False)
 
 
 @nox.session(reuse_venv=True)

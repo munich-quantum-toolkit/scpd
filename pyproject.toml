@@ -89,7 +89,6 @@ test = [
   "pytest-xdist>=3.8",
 ]
 docs = [
-  "breathe>=4.36",
   "furo>=2025.12.19",
   "ipywidgets>=8.1.7",
   "myst-nb>=1.4",
@@ -318,8 +317,6 @@ testpaths = [ "test/python" ]
 usefixtures = [ "default_solver", "plain_terminal" ]
 
 
-[tool.coverage]
-
 [tool.coverage.run]
 source = [ "mqt.scpd" ]
 omit = [
@@ -338,10 +335,10 @@ precision = 1
 exclude_also = [
   "@overload",
   '\.\.\.',
-  "def __dir__()",             # Supports IDE completion.
+  "def __dir__()",             # Ignore __dir__ method that exists mainly for better IDE support
   "if TYPE_CHECKING:",
   "raise AssertionError",
-  "raise NotImplementedError"
+  "raise NotImplementedError",
 ]
 skip_empty = true
 show_missing = true
