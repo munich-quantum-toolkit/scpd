@@ -241,10 +241,10 @@ how many wires are `bad`. A bad wire has no way of its own, comes within
 `min_wire_spacing` of another wire, or meets itself; Final counts the bad wires
 as its fails. A short resonator is no fail. With `-v`, Final reports every pass,
 such as `inner routing`, `outer routing` and `outer recovery`, with one entry
-per round and one closing entry with `unrouted`, `open` and `short`. In a round,
-an open wire is one that a neighbor released and the round has not drawn again;
-the closing entry counts the wires that come within the wire spacing of another
-wire.
+per round and one closing entry with `unrouted`, `open`, `short` and `bad`, and
+with `meeting itself` when a wire meets itself. In a round, an open wire is one
+that a neighbor released and the round has not drawn again; the closing entry
+counts the wires that come within the wire spacing of another wire.
 
 ### Stage Marks
 

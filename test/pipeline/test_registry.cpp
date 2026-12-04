@@ -388,19 +388,33 @@ TEST(PlanProblems, RefuseWhatTheFinalStepCannotDraw) {
       problems, "[stages.final] static_proximity_penalty_norm 0.01 comes to "));
 
   // The wire spacing of the fixture spans 19 router cells. The relaxation
-  // prices one more spacing around a released wire at each level: 31 discs
-  // of up to 589 cells hold 12 million cells, 41 discs of up to 779 cells
-  // hold 27 million.
+  // prices one more spacing around a released wire at each level: 34 discs
+  // of up to 646 cells hold 15.5 million cells, 35 discs of up to 665 cells
+  // hold 16.9 million.
   config = test::miniConfig();
   config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
-  config.stages->final->max_relaxation = 30;
+  config.stages->final->max_relaxation = 33;
   EXPECT_TRUE(planProblems(test::miniChip(), config, {"final"}).empty());
-  config.stages->final->max_relaxation = 40;
+  config.stages->final->max_relaxation = 34;
   EXPECT_EQ(planProblems(test::miniChip(), config, {"final"}),
             std::vector<std::string>{
-                "[stages.final] max_relaxation 40 and length_point_clearance "
-                "400 price discs of 27 million cells on the router grid; the "
+                "[stages.final] max_relaxation 34 and length_point_clearance "
+                "400 price discs of 17 million cells on the router grid; the "
                 "limit is 16 million"});
+
+  // The router grid of the fixture spans 261 + 221 cells of ten layout units.
+  config = test::miniConfig();
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  config.stages->final->obstacle_penalty_reach = 4820.0;
+  EXPECT_TRUE(planProblems(test::miniChip(), config, {"final"}).empty());
+  config.stages->final->obstacle_penalty_reach = 4830.0;
+  config.stages->final->coupler_length = 1e12;
+  EXPECT_EQ(planProblems(test::miniChip(), config, {"final"}),
+            (std::vector<std::string>{
+                "[stages.final] obstacle_penalty_reach 4830 spans more than "
+                "the 261 × 221 cells of the router grid",
+                "[stages.final] coupler_length 1e+12 spans more than the 261 "
+                "× 221 cells of the router grid"}));
 }
 
 TEST(PlanProblems, RecommendsFinerCapacityCellsWhenHeightIsDerived) {

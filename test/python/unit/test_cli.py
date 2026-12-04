@@ -1086,7 +1086,7 @@ def test_plot_draws_a_planning_stage_of_a_run(tmp_path: Path, capsys: pytest.Cap
     assert '<g class="l-feedline">' in output.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("stage", ["global", "assign", "corridor", "detail"])
+@pytest.mark.parametrize("stage", ["global", "assign", "corridor", "detail", "final"])
 def test_plot_draws_a_stage_with_the_artifacts_it_lies_over(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
@@ -1127,8 +1127,8 @@ def test_plot_draws_a_stage_with_the_artifacts_it_lies_over(
     assert handed == [
         (
             read_bytes(run / "01-capacity.fb"),
-            read_bytes(run / "02-global.fb") if stage in {"assign", "corridor", "detail"} else None,
-            read_bytes(run / "03-assign.fb") if stage in {"corridor", "detail"} else None,
+            read_bytes(run / "02-global.fb") if stage in {"assign", "corridor", "detail", "final"} else None,
+            read_bytes(run / "03-assign.fb") if stage in {"corridor", "detail", "final"} else None,
         )
     ]
     if stage == "global":

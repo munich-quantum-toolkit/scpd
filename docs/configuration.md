@@ -96,10 +96,6 @@ The longer detail cell step may exceed the shorter one by up to 10%. Use
 `capacity_cells_y = 0` to derive the height from the chip aspect ratio. Increase
 `capacity_cells_x` if rounding still puts the grid outside this limit.
 
-The limit of the router grid is 64,000,000 cells. Final uses about 85 bytes per
-router cell, or about 5 GB at the limit. The 69q benchmark routes on about
-29,000,000 cells.
-
 ## `[stages.capacity]`
 
 | Key                    | Default | Meaning                                                                                                                                                 |
@@ -288,7 +284,7 @@ a Corridor failure.
 | `inner_corridor_spacings`       | `11`      | How far a wire of the inner circuit may move to either side of its way, in wire spacings                                            |
 | `rounds`                        | `30`      | Maximum number of sweeps over the wires of the ring; at least one                                                                   |
 | `inner_rounds`                  | `4`       | Maximum number of sweeps over the wires of the inner circuit; at least one                                                          |
-| `max_relaxation`                | `6`       | Maximum number of levels of the relaxation in each direction; `0` turns it off; at most 1000                                        |
+| `max_relaxation`                | `6`       | Maximum number of levels of the relaxation in each direction; `0` turns it off; at most 1000, and the disc limit below may set less |
 | `bend_penalty_norm`             | `2.5`     | The price of one eighth turn, as a share of the width plus the height of the router grid; at most 65535 after scaling; not negative |
 | `wire_proximity_penalty_norm`   | `0.00125` | The price of a cell outside the lane of a wire, as the same share, at most 127 after scaling; not negative                          |
 | `static_proximity_penalty_norm` | `0.00033` | The price of a cell next to the artwork, as the same share, at most 127 after scaling; not negative                                 |
@@ -311,14 +307,23 @@ move set, so a chip whose `min_bend_radius` is larger than five router cells
 needs a larger `router_cell_size`. `plan` and `doctor` reject such a chip. They
 also reject a penalty that comes to more than its limit on the router grid of
 the chip, and a `max_relaxation` and `length_point_clearance` whose priced discs
-hold more than 16 million cells together. The router grid holds the obstacle
-spacing as a closed band around the artwork, and an approach band one wire
-spacing wide in front of every routable port, as long as `min_straight_length`.
-A wire leaves its source on a straight run of that length, except a resonator,
-which is fed on the segment between two launchers. Behind a conventional port
-that stands on an island of artwork in front of its component, the router grid
-closes the gap between island and component, so that no wire runs around the
-island.
+hold more than 16 million cells together. With `min_wire_spacing = 185.0` on
+cells of 10 layout units, this limit allows a `max_relaxation` of at most 33.
+They also reject an `obstacle_penalty_reach`, `length_point_clearance`,
+`coupler_length` or `coupler_height` that spans more router cells than the width
+plus the height of the router grid.
+
+The router grid holds the obstacle spacing as a closed band around the artwork,
+and an approach band one wire spacing wide in front of every routable port, as
+long as `min_straight_length`. A wire leaves its source on a straight run of
+that length, except a resonator, which is fed on the segment between two
+launchers. Behind a conventional port that stands on an island of artwork in
+front of its component, the router grid closes the gap between island and
+component, so that no wire runs around the island.
+
+The limit of the router grid is 64,000,000 cells. Final uses about 85 bytes per
+router cell, or about 5 GB at the limit. The 69q benchmark routes on about
+29,000,000 cells.
 
 Every wire starts on the path that Detail drew. Final runs in phases and keeps a
 snapshot of each phase in its artifact. The first phase, `pre-feedline-routing`,

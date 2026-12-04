@@ -279,11 +279,13 @@ TEST(FinalRouter, KeepsTheWireSpacingBetweenWiresThatDoNotMeet) {
 
 TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
   const auto planned = planMini();
-  const auto routing = routeMini(planned);
+  Spoken spoken;
+  const auto routing = routeMini(planned, spoken.report());
   const auto config = test::miniConfig();
   const auto router = gridOf(routing);
   std::size_t resonators = 0;
   std::size_t meandered = 0;
+  std::size_t shortOnes = 0;
   for (std::size_t index = 0; index < routing.wires.size(); ++index) {
     const auto& connection = *planned.assignment.connections[index];
     if (connection.target_role != AssignedRole::ResonatorTarget) {
@@ -299,9 +301,12 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
         router.toLayout(wire.path.back().x(), wire.path.back().y());
     const auto total = wire.length + std::hypot(end.x() - port.center.x(),
                                                 end.y() - port.center.y());
+    // A resonator is short when it is shorter than the stage requires. The
+    // coupler box can require more than the target length, so a short
+    // resonator may still reach the target length, but a resonator that is not
+    // short always reaches it.
     if (holds(wire, FinalVerdict::Short)) {
-      EXPECT_LT(total, config.rules->target_resonator_length)
-          << "wire " << index;
+      ++shortOnes;
     } else {
       EXPECT_GE(total, config.rules->target_resonator_length - 1e-6)
           << "wire " << index;
@@ -311,6 +316,14 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
   // The fixture has room for the meander of one of its two resonators.
   EXPECT_EQ(resonators, 2U);
   EXPECT_EQ(meandered, 1U);
+  // The report line of a resonator measures it as its verdict does.
+  EXPECT_EQ(std::ranges::count_if(spoken.lines,
+                                  [](const std::string& line) {
+                                    return line.starts_with("resonator ") &&
+                                           line.find(", short of ") !=
+                                               std::string::npos;
+                                  }),
+            static_cast<std::ptrdiff_t>(shortOnes));
 }
 
 TEST(FinalRouter, CountsAShortResonatorAsAVerdictAndNotAsAFail) {

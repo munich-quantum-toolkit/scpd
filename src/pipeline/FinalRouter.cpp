@@ -224,10 +224,10 @@ struct Tuning {
 /// The parameters of the Final stage, or their defaults when the
 /// configuration carries none.
 [[nodiscard]] const fbc::FinalParamsT& finalParamsOf(const ConfigT& config) {
-  static const fbc::FinalParamsT defaults;
+  static const fbc::FinalParamsT DEFAULTS;
   return (config.stages != nullptr && config.stages->final != nullptr)
              ? *config.stages->final
-             : defaults;
+             : DEFAULTS;
 }
 
 [[nodiscard]] Tuning tuningOf(const ConfigT& config,
@@ -245,9 +245,15 @@ struct Tuning {
   tuning.straightStart = grid::cellsFor(rules.min_straight_length, router);
   tuning.launcherStraight =
       grid::cellsFor(rules.min_straight_length + LAUNCHER_LEAD, router);
-  tuning.reach = std::max(1U, params.corridor_spacings * tuning.clearance);
-  tuning.innerReach =
-      std::max(1U, params.inner_corridor_spacings * tuning.clearance);
+  // A band as wide as the router grid is long and high covers every cell, so
+  // a wider one changes nothing, and the limit keeps the product in 32 bits.
+  const auto bandOf = [&](const std::uint32_t spacings) {
+    return static_cast<std::uint32_t>(std::clamp<std::uint64_t>(
+        static_cast<std::uint64_t>(spacings) * tuning.clearance, 1,
+        static_cast<std::uint64_t>(router.width) + router.height));
+  };
+  tuning.reach = bandOf(params.corridor_spacings);
+  tuning.innerReach = bandOf(params.inner_corridor_spacings);
   tuning.rounds = params.rounds;
   tuning.innerRounds = params.inner_rounds;
   tuning.maxRelaxation = params.max_relaxation;
@@ -2992,8 +2998,29 @@ snapshotOf(const std::string_view name, const std::vector<Wire>& wires,
 /// Checks that the detail routing fits the run: drawn on the detail grid of
 /// the configuration, with one wire per connection of the assignment and of
 /// the Global stage.
+/// The capacity grid and the detail grid that the earlier steps planned on,
+/// without the masks of their scene. The stage refuses what buildScene()
+/// refuses about the chip and the grids.
+[[nodiscard]] std::pair<grid::GridMetrics, grid::GridMetrics>
+plannedGridsOf(const ChipT& chip, const ConfigT& config) {
+  if (config.rules == nullptr) {
+    throw std::invalid_argument("the configuration carries no design rules");
+  }
+  if (auto problem = orientationProblem(chip)) {
+    throw std::invalid_argument(*std::move(problem));
+  }
+  const auto capacity = capacityGridOf(chip, config);
+  if (auto problem = launcherProblem(chip)) {
+    throw std::invalid_argument(*std::move(problem));
+  }
+  static const fbc::GridParamsT DEFAULTS;
+  const auto factor = config.grid != nullptr ? config.grid->detail_factor
+                                             : DEFAULTS.detail_factor;
+  return {capacity, capacity.refined(factor)};
+}
+
 void requireFittingDetail(const CapacityPlanT& capacity,
-                          const CapacityScene& planned,
+                          const grid::GridMetrics& planned,
                           const GlobalRoutingT& global,
                           const AssignmentT& assignment,
                           const DetailRoutingT& detail) {
@@ -3001,12 +3028,12 @@ void requireFittingDetail(const CapacityPlanT& capacity,
   if (extent == nullptr) {
     throw std::invalid_argument("the capacity plan has no detail grid");
   }
-  if (metricsOf(*extent) != planned.detail) {
+  if (metricsOf(*extent) != planned) {
     throw std::invalid_argument(
         "the capacity plan was made on another detail grid than the "
         "configuration gives; run the capacity step again");
   }
-  if (detail.grid == nullptr || metricsOf(*detail.grid) != planned.detail) {
+  if (detail.grid == nullptr || metricsOf(*detail.grid) != planned) {
     throw std::invalid_argument(
         "the detail routing was drawn on another grid than the capacity "
         "plan; run the detail step again");
@@ -3053,12 +3080,12 @@ public:
       const DetailRoutingT& detail, const ConfigT& config,
       const Report& report) const override {
     report.progress("rasterizing the chip", "", 0, 0);
-    const auto planned = buildScene(chip, config);
-    requireFittingDetail(capacity, planned, global, assignment, detail);
+    const auto planned = plannedGridsOf(chip, config);
+    requireFittingDetail(capacity, planned.second, global, assignment, detail);
     if (const auto problems = finalProblems(chip, config); !problems.empty()) {
       throw std::invalid_argument(problems.front());
     }
-    const auto scene = sceneOf(chip, config, planned.capacity);
+    const auto scene = sceneOf(chip, config, planned.first);
     const auto tuning = tuningOf(config, scene.router);
 
     auto wires = wiresOf(chip, global, assignment, detail, scene);
@@ -3180,9 +3207,24 @@ std::vector<std::string> finalProblems(const ChipT& chip,
           key, norm, price, router.width, TIMES, router.height, limit));
     }
   }
+  const auto unit = std::min(router.cellWidth, router.cellHeight);
+  // A length that spans more cells than the router grid is long and high
+  // reaches past every cell, and the stage sizes its stencils by it.
+  const auto extent = static_cast<double>(router.width) + router.height;
+  for (const auto& [key, length] :
+       {std::pair{"obstacle_penalty_reach", params.obstacle_penalty_reach},
+        std::pair{"length_point_clearance", params.length_point_clearance},
+        std::pair{"coupler_length", params.coupler_length},
+        std::pair{"coupler_height", params.coupler_height}}) {
+    if (std::isfinite(length) && length / unit > extent) {
+      problems.push_back(std::format(
+          "[stages.final] {} {:g} spans more than the {} {} {} cells of the "
+          "router grid",
+          key, length, router.width, TIMES, router.height));
+    }
+  }
   // The discs that the relaxation and the length points stamp, as the stage
   // sizes them in tuningOf().
-  const auto unit = std::min(router.cellWidth, router.cellHeight);
   const auto disc = [](const double radius) {
     return std::numbers::pi * radius * radius;
   };
