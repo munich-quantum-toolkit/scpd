@@ -12,7 +12,18 @@ cmake_minimum_required(VERSION 3.28...4.4)
 project(
   mqt-scpd
   LANGUAGES C CXX
+  VERSION 0.1.0
   DESCRIPTION "MQT SCPD: A Physical Design Tool for Superconducting Quantum Chips")
+
+set(PROJECT_VERSION_PRERELEASE ".dev0")
+set(PROJECT_VERSION_FULL "${PROJECT_VERSION}${PROJECT_VERSION_PRERELEASE}")
+
+if(SKBUILD AND NOT PROJECT_VERSION_FULL STREQUAL SKBUILD_PROJECT_VERSION_FULL)
+  message(
+    FATAL_ERROR
+      "CMake version ${PROJECT_VERSION_FULL} differs from Python version ${SKBUILD_PROJECT_VERSION_FULL}"
+  )
+endif()
 
 set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 

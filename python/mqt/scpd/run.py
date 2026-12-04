@@ -38,8 +38,9 @@ if os.name == "nt":
 else:
     import fcntl
 
+from importlib.metadata import version
+
 from . import pyscpd
-from ._version import version as __version__
 from .chip import RUN_CHIP, chip_input_path, load_chip, read_chip_text
 from .config import load_config, parse_config, read_config_text, write_config
 from .console import Figure
@@ -674,7 +675,7 @@ class RunDirectory:
                 raise RunError(msg)
             inputs.append(verified[earlier])
         packed = write_config(config)
-        producer = f"mqt-scpd {__version__}"
+        producer = f"mqt-scpd {version('mqt-scpd')}"
         level = min(max(verbosity, 0), 3)
         calls: dict[str, Callable[[], bytes]] = {
             "capacity": lambda: pyscpd.plan_capacity(chip, packed, producer, reporter, level),
