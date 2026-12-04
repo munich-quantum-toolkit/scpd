@@ -93,7 +93,7 @@ def test_a_run_takes_the_steps_up_to_its_stop(stop_after: str | None, expected: 
 
 def test_a_stop_that_is_no_step_is_refused() -> None:
     """A step name the release does not know names the ones it does."""
-    with pytest.raises(RunError, match="capacity, global, assign, corridor"):
+    with pytest.raises(RunError, match=r"capacity, global, assign, corridor, detail$"):
         steps_until("outer")
 
 
