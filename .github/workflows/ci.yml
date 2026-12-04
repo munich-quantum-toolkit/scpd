@@ -21,8 +21,6 @@ jobs:
     with:
       additional-python-files: >-
         [".github/workflows/benchmarks.yml"]
-      additional-docs-files: >-
-        ["{CHANGELOG,UPGRADING}.md", ".github/SUPPORT.md"]
     permissions:
       pull-requests: read
 
