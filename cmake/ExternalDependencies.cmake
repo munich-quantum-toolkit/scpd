@@ -46,16 +46,11 @@ set(JSON_BuildTests
 set(JSON_Install
     OFF
     CACHE INTERNAL "")
-# cmake-format: off
 # renovate: datasource=github-releases depName=nlohmann/json
 set(JSON_TAG v3.12.0)
-FetchContent_Declare(
-  nlohmann_json
-  URL https://github.com/nlohmann/json/releases/download/${JSON_TAG}/json.tar.xz)
+FetchContent_Declare(nlohmann_json
+                     URL https://github.com/nlohmann/json/releases/download/${JSON_TAG}/json.tar.xz)
 list(APPEND FETCH_PACKAGES nlohmann_json)
-# cmake-format: on
-
-# HiGHS versions can choose different layouts with the same objective.
 
 # renovate: datasource=github-releases depName=ERGO-Code/HiGHS
 set(HIGHS_TAG v1.16.0)
