@@ -119,6 +119,25 @@ public:
   }
 
   /**
+   * @brief Clears up to 64 consecutive cells at once.
+   * @param first The row-major index of the cell that bit 0 of @p mask
+   * stands for.
+   * @param mask The cells to clear: bit i clears the cell @p first + i.
+   * @pre Every cell that @p mask names is less than size().
+   */
+  void clearMasked(const std::size_t first, const uint64_t mask) {
+    if (mask == 0) {
+      return;
+    }
+    const std::size_t word = first >> 6U;
+    const auto shift = static_cast<unsigned>(first & 63U);
+    packedWords[word] &= ~(mask << shift);
+    if (shift != 0 && (mask >> (64U - shift)) != 0) {
+      packedWords[word + 1] &= ~(mask >> (64U - shift));
+    }
+  }
+
+  /**
    * @brief Sets every cell to one value.
    * @param value The new value of every cell.
    * @post Every cell holds @p value. The bits past the last cell stay clear,

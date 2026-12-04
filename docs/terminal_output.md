@@ -151,8 +151,15 @@ mqt-scpd plan 17q → runs/17q  ·  HiGHS 1.16.0
    round 2 backward   routed 58/58 · fails 0                       0.09s
    routed 58/58 · 2 rounds                                         0.09s
    ✓ 04-corridor.fb  58.7 kB · fails 0
+🧵 detail
+   drawn 72/72 · 7 rounds · unrouted 0 · too close 0               0.33s
+   ✓ 05-detail.fb  76.8 kB · fails 0
+🧷 final
+   pre-feedline-routing drawn 72/72 · short 0 · bad 0              1.28s
+   drawn 72/72 · short 0 · bad 0                                   1.28s
+   ✓ 06-final.fb  469.6 kB · fails 0
 
-✓ 4 stages · 3.47s · stopped after corridor · fails 0
+✓ 6 stages · 5.08s · stopped after final · fails 0
 ```
 
 With `--stage`, the header shows the run directory in place of the chip name.
@@ -224,18 +231,33 @@ Global counts unreachable inner ports, ring ports without gate capacity, and
 non-bridge ring ports cut off from a launcher. The {doc}`configuration`
 reference explains the gate checks. Assignment either assigns every ring port
 and shows `fails 0`, or stops with an error. Corridor counts connections it
-could not route through the partitions.
+could not route through the partitions. Detail counts connections with a
+corridor and inner connections that have no path, and wires that come within the
+wire clearance of another wire. The result of Detail shows the two counts as
+`unrouted` and `too close`. Final reports one entry per phase it ran, labeled
+with the name of the phase, such as `pre-feedline-routing`. Its result and each
+phase entry show how many wires have a way, how many resonators are `short` and
+how many wires are `bad`. A bad wire has no way of its own, comes within
+`min_wire_spacing` of another wire, or meets itself; Final counts the bad wires
+as its fails. A short resonator is no fail. With `-v`, Final reports every pass,
+such as `inner routing`, `outer routing` and `outer recovery`, with one entry
+per round and one closing entry with `unrouted`, `open`, `short` and `bad`, and
+with `meeting itself` when a wire meets itself. In a round, an open wire is one
+that a neighbor released and the round has not drawn again; the closing entry
+counts the wires that come within the wire spacing of another wire.
 
 ### Stage Marks
 
 Each step has a mark, a plain form and a color.
 
-| Step     | Mark | Plain form | Color   |
-| -------- | ---- | ---------- | ------- |
-| capacity | 🧩   | `[#]`      | cyan    |
-| global   | 🔳   | `[+]`      | blue    |
-| assign   | 📌   | `[>]`      | magenta |
-| corridor | 🧭   | `[~]`      | yellow  |
+| Step     | Mark | Plain form | Color       |
+| -------- | ---- | ---------- | ----------- |
+| capacity | 🧩   | `[#]`      | cyan        |
+| global   | 🔳   | `[+]`      | blue        |
+| assign   | 📌   | `[>]`      | magenta     |
+| corridor | 🧭   | `[~]`      | yellow      |
+| detail   | 🧵   | `[-]`      | green       |
+| final    | 🧷   | `[=]`      | bright blue |
 
 A mark is one emoji with the Unicode property `Emoji_Presentation=Yes` and
 without a variation selector, so that every terminal draws it two cells wide. A

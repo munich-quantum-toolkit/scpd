@@ -8,6 +8,8 @@ from typing import Any
 from mqt.scpd.flatbuffers.config.AssignmentParams import AssignmentParams
 from mqt.scpd.flatbuffers.config.CapacityParams import CapacityParams
 from mqt.scpd.flatbuffers.config.CorridorParams import CorridorParams
+from mqt.scpd.flatbuffers.config.DetailParams import DetailParams
+from mqt.scpd.flatbuffers.config.FinalParams import FinalParams
 from mqt.scpd.flatbuffers.config.GlobalParams import GlobalParams
 from mqt.scpd.flatbuffers.config.SolverParams import SolverParams
 from typing import Optional
@@ -82,8 +84,28 @@ class StageParams(object):
             return obj
         return None
 
+    # StageParams
+    def Detail(self) -> Optional[DetailParams]:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(14))
+        if o != 0:
+            x = self._tab.Indirect(o + self._tab.Pos)
+            obj = DetailParams()
+            obj.Init(self._tab.Bytes, x)
+            return obj
+        return None
+
+    # StageParams
+    def Final(self) -> Optional[FinalParams]:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(16))
+        if o != 0:
+            x = self._tab.Indirect(o + self._tab.Pos)
+            obj = FinalParams()
+            obj.Init(self._tab.Bytes, x)
+            return obj
+        return None
+
 def StageParamsStart(builder: flatbuffers.Builder):
-    builder.StartObject(5)
+    builder.StartObject(7)
 
 def Start(builder: flatbuffers.Builder):
     StageParamsStart(builder)
@@ -118,6 +140,18 @@ def StageParamsAddCorridor(builder: flatbuffers.Builder, corridor: int):
 def AddCorridor(builder: flatbuffers.Builder, corridor: int):
     StageParamsAddCorridor(builder, corridor)
 
+def StageParamsAddDetail(builder: flatbuffers.Builder, detail: int):
+    builder.PrependUOffsetTRelativeSlot(5, flatbuffers.number_types.UOffsetTFlags.py_type(detail), 0)
+
+def AddDetail(builder: flatbuffers.Builder, detail: int):
+    StageParamsAddDetail(builder, detail)
+
+def StageParamsAddFinal(builder: flatbuffers.Builder, final: int):
+    builder.PrependUOffsetTRelativeSlot(6, flatbuffers.number_types.UOffsetTFlags.py_type(final), 0)
+
+def AddFinal(builder: flatbuffers.Builder, final: int):
+    StageParamsAddFinal(builder, final)
+
 def StageParamsEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()
 
@@ -127,6 +161,8 @@ def End(builder: flatbuffers.Builder) -> int:
 import mqt.scpd.flatbuffers.config.AssignmentParams
 import mqt.scpd.flatbuffers.config.CapacityParams
 import mqt.scpd.flatbuffers.config.CorridorParams
+import mqt.scpd.flatbuffers.config.DetailParams
+import mqt.scpd.flatbuffers.config.FinalParams
 import mqt.scpd.flatbuffers.config.GlobalParams
 import mqt.scpd.flatbuffers.config.SolverParams
 try:
@@ -144,12 +180,16 @@ class StageParamsT(object):
         assignment = None,
         solver = None,
         corridor = None,
+        detail = None,
+        final = None,
     ):
         self.capacity = capacity  # type: Optional[mqt.scpd.flatbuffers.config.CapacityParams.CapacityParamsT]
         self.global_ = global_  # type: Optional[mqt.scpd.flatbuffers.config.GlobalParams.GlobalParamsT]
         self.assignment = assignment  # type: Optional[mqt.scpd.flatbuffers.config.AssignmentParams.AssignmentParamsT]
         self.solver = solver  # type: Optional[mqt.scpd.flatbuffers.config.SolverParams.SolverParamsT]
         self.corridor = corridor  # type: Optional[mqt.scpd.flatbuffers.config.CorridorParams.CorridorParamsT]
+        self.detail = detail  # type: Optional[mqt.scpd.flatbuffers.config.DetailParams.DetailParamsT]
+        self.final = final  # type: Optional[mqt.scpd.flatbuffers.config.FinalParams.FinalParamsT]
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -182,6 +222,10 @@ class StageParamsT(object):
             self.solver = mqt.scpd.flatbuffers.config.SolverParams.SolverParamsT.InitFromObj(stageParams.Solver())
         if stageParams.Corridor() is not None:
             self.corridor = mqt.scpd.flatbuffers.config.CorridorParams.CorridorParamsT.InitFromObj(stageParams.Corridor())
+        if stageParams.Detail() is not None:
+            self.detail = mqt.scpd.flatbuffers.config.DetailParams.DetailParamsT.InitFromObj(stageParams.Detail())
+        if stageParams.Final() is not None:
+            self.final = mqt.scpd.flatbuffers.config.FinalParams.FinalParamsT.InitFromObj(stageParams.Final())
 
     # StageParamsT
     def Pack(self, builder):
@@ -195,6 +239,10 @@ class StageParamsT(object):
             solver = self.solver.Pack(builder)
         if self.corridor is not None:
             corridor = self.corridor.Pack(builder)
+        if self.detail is not None:
+            detail = self.detail.Pack(builder)
+        if self.final is not None:
+            final = self.final.Pack(builder)
         StageParamsStart(builder)
         if self.capacity is not None:
             StageParamsAddCapacity(builder, capacity)
@@ -206,5 +254,9 @@ class StageParamsT(object):
             StageParamsAddSolver(builder, solver)
         if self.corridor is not None:
             StageParamsAddCorridor(builder, corridor)
+        if self.detail is not None:
+            StageParamsAddDetail(builder, detail)
+        if self.final is not None:
+            StageParamsAddFinal(builder, final)
         stageParams = StageParamsEnd(builder)
         return stageParams

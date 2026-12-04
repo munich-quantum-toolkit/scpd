@@ -32,6 +32,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace mqt::scpd::io {
@@ -111,6 +112,125 @@ void validateWires(
   }
 }
 
+/// Checks the layout coordinates of a nonempty grid.
+void validateGridExtent(const flatbuffers::artifacts::GridExtentT& grid,
+                        Problems& problems) {
+  if (grid.width != 0 && grid.height != 0 &&
+      (!(grid.cell_width > 0.0) || !(grid.cell_height > 0.0) ||
+       !std::isfinite(grid.cell_width) || !std::isfinite(grid.cell_height) ||
+       !std::isfinite(grid.origin.x()) || !std::isfinite(grid.origin.y()))) {
+    problems.emplace_back("grid: origin and cell steps must be finite, with "
+                          "positive steps");
+  }
+}
+
+/// A wire runs over the cells of its path, so two consecutive cells differ by
+/// at most one along each axis. A wire that runs twice over one cell touches
+/// itself, so every cell of a path is distinct.
+void validateDetailWires(
+    const std::vector<std::unique_ptr<flatbuffers::artifacts::DetailWireT>>&
+        wires,
+    const flatbuffers::artifacts::GridExtentT* grid,
+    const std::string_view what, Problems& problems) {
+  for (std::size_t index = 0; index < wires.size(); ++index) {
+    if (wires[index] == nullptr) {
+      problems.push_back(std::format("{} {}: missing", what, index));
+      continue;
+    }
+    const auto& path = wires[index]->path;
+    if (grid != nullptr && std::ranges::any_of(path, [grid](const auto& cell) {
+          return cell.x() >= grid->width || cell.y() >= grid->height;
+        })) {
+      problems.push_back(
+          std::format("{} {} leaves the detail grid", what, index));
+    }
+    for (std::size_t step = 1; step < path.size(); ++step) {
+      const auto& before = path[step - 1];
+      const auto& after = path[step];
+      const auto dx =
+          std::max(before.x(), after.x()) - std::min(before.x(), after.x());
+      const auto dy =
+          std::max(before.y(), after.y()) - std::min(before.y(), after.y());
+      if (std::max(dx, dy) != 1) {
+        problems.push_back(std::format("{} {} jumps from ({}, {}) to ({}, {})",
+                                       what, index, before.x(), before.y(),
+                                       after.x(), after.y()));
+      }
+    }
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> cells;
+    cells.reserve(path.size());
+    for (const auto& cell : path) {
+      cells.emplace_back(cell.x(), cell.y());
+    }
+    std::ranges::sort(cells);
+    const auto twice = std::ranges::adjacent_find(cells);
+    if (twice != cells.end()) {
+      problems.push_back(std::format("{} {} runs twice over ({}, {})", what,
+                                     index, twice->first, twice->second));
+    }
+  }
+}
+
+/// A wire of the Final stage runs over the cells of its path, so two
+/// consecutive cells lie at most one apart along each axis, and each cell
+/// carries one of the eight headings.
+void validateFinalWires(
+    const std::vector<std::unique_ptr<flatbuffers::artifacts::FinalWireT>>&
+        wires,
+    const flatbuffers::artifacts::GridExtentT* grid,
+    const std::string_view what, Problems& problems) {
+  constexpr std::uint8_t headings = 8;
+  for (std::size_t index = 0; index < wires.size(); ++index) {
+    if (wires[index] == nullptr) {
+      problems.push_back(std::format("{} {}: missing", what, index));
+      continue;
+    }
+    const auto& wire = *wires[index];
+    const auto& path = wire.path;
+    if (grid != nullptr && std::ranges::any_of(path, [grid](const auto& cell) {
+          return cell.x() >= grid->width || cell.y() >= grid->height;
+        })) {
+      problems.push_back(
+          std::format("{} {} leaves the router grid", what, index));
+    }
+    if (std::ranges::any_of(path, [](const auto& cell) {
+          return cell.heading() >= headings;
+        })) {
+      problems.push_back(std::format("{} {} has a cell without one of the "
+                                     "eight headings",
+                                     what, index));
+    }
+    for (std::size_t step = 1; step < path.size(); ++step) {
+      const auto& before = path[step - 1];
+      const auto& after = path[step];
+      const auto dx =
+          std::max(before.x(), after.x()) - std::min(before.x(), after.x());
+      const auto dy =
+          std::max(before.y(), after.y()) - std::min(before.y(), after.y());
+      if (std::max(dx, dy) > 1) {
+        problems.push_back(std::format("{} {} jumps from ({}, {}) to ({}, {})",
+                                       what, index, before.x(), before.y(),
+                                       after.x(), after.y()));
+        break;
+      }
+    }
+    if (!std::isfinite(wire.length) || wire.length < 0.0) {
+      problems.push_back(std::format(
+          "{} {}: the length must be finite and not negative", what, index));
+    } else if (path.empty() && wire.length != 0.0) {
+      problems.push_back(std::format(
+          "{} {}: a wire without cells must have length zero", what, index));
+    }
+    const auto verdict = static_cast<std::uint8_t>(wire.verdict);
+    if ((verdict & ~static_cast<std::uint8_t>(
+                       flatbuffers::artifacts::FinalVerdict::ANY)) != 0) {
+      problems.push_back(
+          std::format("{} {}: the verdict {} sets a bit that names no verdict",
+                      what, index, verdict));
+    }
+  }
+}
+
 /// The capacity chains are trees stored flat, and the later stages walk them
 /// by index. Every index has to name a node, and no walk may come back to a
 /// node it left, or the walk would not end. A target lies on one chain only,
@@ -126,13 +246,7 @@ void validateCapacityPlan(const flatbuffers::artifacts::CapacityPlanT& plan,
     constexpr std::uint64_t wordBits = 64;
     const auto& grid = *plan.detail_grid;
     const auto cells = static_cast<std::uint64_t>(grid.width) * grid.height;
-    if (cells != 0 &&
-        (grid.cell_width <= 0.0 || grid.cell_height <= 0.0 ||
-         !std::isfinite(grid.cell_width) || !std::isfinite(grid.cell_height) ||
-         !std::isfinite(grid.origin.x()) || !std::isfinite(grid.origin.y()))) {
-      problems.emplace_back("detail grid: origin and cell steps must be "
-                            "finite, with positive steps");
-    }
+    validateGridExtent(grid, problems);
     const auto words = (cells + wordBits - 1) / wordBits;
     const auto tail = cells % wordBits;
     if (plan.blocked_words.size() != words) {
@@ -357,6 +471,28 @@ Problems validate(const ArtifactT& artifact) {
   }
   case StageOutput::FinalRouting: {
     const auto& routing = *artifact.output.AsFinalRouting();
+    if (routing.grid != nullptr) {
+      validateGridExtent(*routing.grid, problems);
+    } else {
+      problems.emplace_back("grid: missing");
+    }
+    validateFinalWires(routing.wires, routing.grid.get(), "wire", problems);
+    validateFinalWires(routing.inner, routing.grid.get(), "inner wire",
+                       problems);
+    for (std::size_t index = 0; index < routing.phases.size(); ++index) {
+      const auto* phase = routing.phases[index].get();
+      if (phase == nullptr) {
+        problems.push_back(std::format("phase {}: missing", index));
+        continue;
+      }
+      if (phase->name.empty()) {
+        problems.push_back(std::format("phase {}: the name is empty", index));
+      }
+      validateFinalWires(phase->wires, routing.grid.get(),
+                         std::format("phase {} wire", index), problems);
+      validateFinalWires(phase->inner, routing.grid.get(),
+                         std::format("phase {} inner wire", index), problems);
+    }
     validateEach(routing.couplers, "coupler", problems);
     validateEach(routing.bridges, "bridge", problems);
     break;
@@ -437,8 +573,18 @@ Problems validate(const ArtifactT& artifact) {
     }
     break;
   }
-  case StageOutput::DetailRouting:
+  case StageOutput::DetailRouting: {
+    const auto& routing = *artifact.output.AsDetailRouting();
+    if (routing.grid != nullptr) {
+      validateGridExtent(*routing.grid, problems);
+    } else {
+      problems.emplace_back("grid: missing");
+    }
+    validateDetailWires(routing.wires, routing.grid.get(), "wire", problems);
+    validateDetailWires(routing.inner, routing.grid.get(), "inner wire",
+                        problems);
     break;
+  }
   }
   return problems;
 }

@@ -275,6 +275,10 @@ std::vector<grid::Point> crossingSlots(const grid::PartitionBorder& border,
   return grid::borderSlots(inside, scene.detail, pitch);
 }
 
+grid::GridMetrics capacityGridOf(const ChipT& chip, const ConfigT& config) {
+  return gridsOf(chip, config).first;
+}
+
 CapacityScene buildScene(const ChipT& chip, const ConfigT& config) {
   if (config.rules == nullptr) {
     throw std::invalid_argument("the configuration carries no design rules");
@@ -290,12 +294,12 @@ CapacityScene buildScene(const ChipT& chip, const ConfigT& config) {
     throw std::invalid_argument(*std::move(problem));
   }
 
-  // The mask carries no obstacle keepout. The keepout makes the clearance a
-  // hard constraint on a search, and nothing searches on this grid: the stage
-  // partitions the free space and counts what fits through it. A keepout
-  // would narrow every corridor by a fraction of a cell and move the medial
-  // axis, which is what this grid exists to find. The routing grids of the
-  // later stages carry it.
+  // The mask carries no obstacle keepout. The Capacity stage partitions the
+  // free space and counts what fits through it. A keepout would narrow every
+  // corridor by a fraction of a cell and move the medial axis, which is what
+  // this grid exists to find. The Detail stage searches on this mask too. It
+  // keeps wires off the artwork with a cost, because on a grid this coarse a
+  // keepout closes narrow passages that a wire needs.
   //
   // No border of the grid stays blocked: the launchers sit on the edge of the
   // grid, and a blocked border would wall them in.

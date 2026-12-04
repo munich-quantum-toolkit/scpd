@@ -202,6 +202,28 @@ samplePathFromSecond(const MovePrimitives& primitives, Path path,
   return render(primitives, path, start, segments, segmentBounds);
 }
 
+std::vector<std::vector<std::size_t>>
+segmentCellIndices(const Path& path,
+                   const std::span<const PathSegment> segments) {
+  std::vector<std::vector<std::size_t>> indices;
+  indices.reserve(segments.size());
+  std::size_t cursor = 0;
+  for (const PathSegment& segment : segments) {
+    auto& found = indices.emplace_back();
+    found.reserve(segment.cells.size());
+    for (const PathPoint& cell : segment.cells) {
+      while (cursor < path.size() && !path[cursor].samePlace(cell)) {
+        ++cursor;
+      }
+      while (cursor + 1 < path.size() && path[cursor + 1].samePlace(cell)) {
+        ++cursor;
+      }
+      found.push_back(cursor);
+    }
+  }
+  return indices;
+}
+
 double polylineLength(const std::span<const Point> points) {
   double total = 0.0;
   for (std::size_t i = 1; i < points.size(); ++i) {
