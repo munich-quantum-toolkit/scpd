@@ -74,7 +74,7 @@ downloaded and installed.
 Verify the installation:
 
 ```console
-python -c "import mqt.scpd; print(mqt.scpd.__version__)"
+python -c "from importlib.metadata import version; print(version('mqt.scpd'))"
 ```
 
 This prints the installed package version.
