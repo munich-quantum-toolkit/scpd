@@ -10,6 +10,7 @@
 
 #include "mqt-scpd/pipeline/CorridorRouter.hpp"
 
+#include "CapacityGrid.hpp"
 #include "mqt-scpd/flatbuffers/artifacts.hpp"
 #include "mqt-scpd/flatbuffers/config.hpp"
 #include "mqt-scpd/flatbuffers/design.hpp"
@@ -125,32 +126,6 @@ struct SearchProgress {
   return std::round(value * 2.0) / 2.0;
 }
 
-/// Checks a capacity label before the router uses it.
-[[nodiscard]] PartitionLabel checkedLabel(const std::uint32_t label) {
-  if (label < grid::FIRST_PARTITION_LABEL ||
-      label >= std::numeric_limits<PartitionLabel>::max()) {
-    throw std::invalid_argument(
-        std::format("partition label {} of the capacity plan is outside the "
-                    "supported range",
-                    label));
-  }
-  return static_cast<PartitionLabel>(label);
-}
-
-/// Converts a point from a capacity artifact before it can reach a grid index.
-[[nodiscard]] grid::Point checkedCorner(const grid::GridMetrics& grid,
-                                        const fbg::Point& point,
-                                        const std::string_view kind) {
-  const auto corner = grid::layoutToCorner(grid, point);
-  // Leave room for round-off at the grid edges.
-  if (corner.x() > -0.5 && corner.x() < grid.width + 0.5 && corner.y() > -0.5 &&
-      corner.y() < grid.height + 0.5) {
-    return corner;
-  }
-  throw std::invalid_argument(
-      std::format("the capacity plan has a {} outside the detail grid", kind));
-}
-
 /// Which side of the line through `a` and `b` the point `c` lies on.
 ///
 /// Every coordinate is a whole number or a half, so the determinant is exact
@@ -234,8 +209,9 @@ slotsOf(const CapacityPlanT& plan, const CapacityScene& scene,
           std::format("the capacity plan has no border {}", index));
     }
     const auto& border = *entry;
-    grid::PartitionBorder geometry{.first = checkedLabel(border.first),
-                                   .second = checkedLabel(border.second),
+    grid::PartitionBorder geometry{.first = checkedPartitionLabel(border.first),
+                                   .second =
+                                       checkedPartitionLabel(border.second),
                                    .samples = {}};
     const auto borderError = [&] {
       return std::invalid_argument(
@@ -793,32 +769,6 @@ void requirePortsOfChip(const AssignmentT& assignment, const ChipT& chip) {
   }
 }
 
-/// Checks that a plan was made on the detail grid that the stage rebuilds from
-/// the chip and the configuration.
-///
-/// The plan carries its geometry in layout units, so a plan from another grid
-/// still reads, but its outlines and borders no longer fall on cell edges.
-///
-/// @throws std::invalid_argument When the two grids differ.
-void requireSameGrid(const CapacityPlanT& plan,
-                     const grid::GridMetrics& detail) {
-  const auto* extent = plan.detail_grid.get();
-  if (extent == nullptr) {
-    throw std::invalid_argument("the capacity plan has no detail grid");
-  }
-  if (extent->width != detail.width || extent->height != detail.height ||
-      extent->origin != detail.origin ||
-      extent->cell_width != detail.cellWidth ||
-      extent->cell_height != detail.cellHeight) {
-    throw std::invalid_argument(std::format(
-        "the capacity plan was made on a detail grid of {}x{} cells of "
-        "{:.6g}x{:.6g} and the configuration asks for {}x{} cells of "
-        "{:.6g}x{:.6g}",
-        extent->width, extent->height, extent->cell_width, extent->cell_height,
-        detail.width, detail.height, detail.cellWidth, detail.cellHeight));
-  }
-}
-
 /// Checks that each partition is four-connected and avoids blocked and
 /// reserved cells.
 void requireConnectedLabels(const std::span<const PartitionLabel> labels,
@@ -883,42 +833,6 @@ void requireConnectedLabels(const std::span<const PartitionLabel> labels,
       }
     }
   }
-}
-
-/// Rebuilds and validates the Capacity partition labels on the detail grid.
-[[nodiscard]] std::vector<PartitionLabel> labelsOf(const CapacityPlanT& plan,
-                                                   const CapacityScene& scene,
-                                                   const Report& report) {
-  const auto& detail = scene.detail;
-  const auto progress = [&] {
-    report.progress("rasterizing the partitions", "", 0, 0);
-  };
-  std::vector<grid::PartitionOutline> outlines;
-  for (const auto& partition : plan.partitions) {
-    if (partition == nullptr) {
-      throw std::invalid_argument("the capacity plan has a missing partition");
-    }
-    const auto label = checkedLabel(partition->label);
-    for (const auto& ring : partition->outlines) {
-      if (ring == nullptr) {
-        throw std::invalid_argument(
-            std::format("partition {} has a missing outline", label));
-      }
-      grid::PartitionOutline outline{.label = label, .ring = {}};
-      outline.ring.reserve(ring->vertices.size());
-      for (const auto& vertex : ring->vertices) {
-        if (outline.ring.size() % 1024 == 0) {
-          progress();
-        }
-        outline.ring.push_back(
-            checkedCorner(detail, vertex, "partition outline"));
-      }
-      outlines.push_back(std::move(outline));
-    }
-  }
-  auto labels = grid::rasterizePartitions(outlines, detail, progress);
-  requireConnectedLabels(labels, scene, report);
-  return labels;
 }
 
 /// The partition a cell lies in, or the nearest one when the cell itself
@@ -993,14 +907,10 @@ public:
     report.progress("rasterizing the chip", "", 0, 0);
     const auto scene = buildScene(chip, config);
     report.progress("rasterizing the partitions", "", 0, 0);
-    requireSameGrid(capacity, scene.detail);
-    if (capacity.blocked_words != scene.blocked.words()) {
-      throw std::invalid_argument(
-          "the blocked cells of the capacity plan do not match the chip and "
-          "configuration; run the capacity step again");
-    }
+    requireCapacityGrid(capacity, scene);
     requirePortsOfChip(assignment, chip);
-    const auto labels = labelsOf(capacity, scene, report);
+    const auto labels = partitionLabelsOf(capacity, scene.detail, report);
+    requireConnectedLabels(labels, scene, report);
 
     const auto requests = requestsOf(scene, assignment, labels);
     const auto missingEndpoints = static_cast<std::size_t>(
