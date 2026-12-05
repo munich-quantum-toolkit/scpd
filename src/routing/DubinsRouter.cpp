@@ -118,12 +118,14 @@ std::size_t DubinsRouter::heldBytes() const {
   const auto capacityBytes = [](const auto& container) {
     return container.capacity() * sizeof(container[0]);
   };
-  std::size_t bytes = sizeof(DubinsRouter) + capacityBytes(staticPenalties) +
-                      capacityBytes(packedGrid) + capacityBytes(crossingRules) +
-                      capacityBytes(exemptCells) +
-                      capacityBytes(crossingSideCells) +
-                      capacityBytes(distanceField) + loopScratch.heldBytes() +
-                      open.heldBytes() + constraints.heldBytes();
+  std::size_t bytes =
+      sizeof(DubinsRouter) + capacityBytes(staticPenalties) +
+      capacityBytes(packedGrid) + capacityBytes(crossingRules) +
+      capacityBytes(exemptCells) + capacityBytes(crossingSideCells) +
+      capacityBytes(distanceField) + loopScratch.heldBytes() +
+      open.heldBytes() + constraints.heldBytes() +
+      wideCosts.size() * sizeof(decltype(wideCosts)::value_type) +
+      wideCosts.bucket_count() * sizeof(void*);
   for (uint32_t heading = 0; heading < NUM_HEADINGS; ++heading) {
     bytes +=
         capacityBytes(trie[heading]) + capacityBytes(triePrimitives[heading]);

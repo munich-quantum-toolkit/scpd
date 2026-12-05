@@ -171,7 +171,8 @@ public:
    * The count is the size of the router object, plus every container the
    * router owns by its capacity, plus the bytes the crossing constraints and
    * the working set of the self-intersection test hold. It leaves out the
-   * scratch, which belongs to the caller.
+   * scratch, which belongs to the caller. For the sparse cost table the count
+   * includes bucket pointers and stored entries, excluding allocator overhead.
    *
    * @return The number of bytes.
    */

@@ -793,7 +793,7 @@ def _final(
         points = [(point.x, point.y) for point in _entries(wire.samples)]
         if not points:
             points = _bends(_entries(wire.path), to_layout)
-        if connection is not None and len(points) >= 2:
+        if connection is not None and points:
             if connection.source is not None:
                 points[:0] = reversed(_stub(chip, int(connection.source.index), points[0])[1:])
             if connection.target is not None:
@@ -804,12 +804,12 @@ def _final(
     ring = _entries(assignment.connections) if assignment is not None else []
     for index, wire in enumerate(_entries(routing.wires)):
         points = drawn(wire, ring[index] if index < len(ring) else None)
-        if len(points) >= 2:
+        if points:
             (geometry.resonators if index in resonators else geometry.wires).append(points)
     circuit = _entries(inner.connections) if inner is not None else []
     for index, wire in enumerate(_entries(routing.inner)):
         points = drawn(wire, circuit[index] if index < len(circuit) else None)
-        if len(points) >= 2:
+        if points:
             geometry.inner_wires.append(points)
 
 

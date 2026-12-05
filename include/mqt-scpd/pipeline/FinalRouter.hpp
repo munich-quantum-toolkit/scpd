@@ -44,9 +44,9 @@ inline constexpr std::uint64_t MAX_ROUTER_CELLS = 64'000'000;
  *
  * The check reads only the chip and the configuration:
  *
- * - the router grid has at most MAX_ROUTER_CELLS cells;
- * - `[design_rules] min_bend_radius` is at most FINAL_BEND_RADIUS times
- *   `router_cell_size`, the bend radius of every wire the stage draws;
+ * - the router grid has at most MAX_ROUTER_CELLS cells and 65535 per axis;
+ * - `[design_rules] min_bend_radius` fits the tightest physical turn on the
+ *   resolved grid, including rectangular cells when snapping is disabled;
  * - `wire_proximity_penalty_norm` and `static_proximity_penalty_norm` come to
  *   at most 127 on the router grid, and `bend_penalty_norm` to at most 65535;
  * - the discs that `max_relaxation` and `length_point_clearance` price hold

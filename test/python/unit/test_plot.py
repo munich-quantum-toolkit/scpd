@@ -313,7 +313,8 @@ def test_corridors_that_share_an_endpoint_keep_their_own_approaches() -> None:
     assert second.count("Q") == 2
 
 
-def test_the_detail_wires_are_waveguides_over_their_clearance() -> None:
+@pytest.mark.parametrize(("stage", "curves"), [("detail", 1), ("final", 0)])
+def test_the_wires_are_waveguides_over_their_clearance(stage: str, curves: int) -> None:
     """A detail wire is three strokes with rounded corners, over a band one clearance wide.
 
     Plain wires, resonators and the inner circuit are groups of their own, and the detail picture
@@ -327,7 +328,7 @@ def test_the_detail_wires_are_waveguides_over_their_clearance() -> None:
         clearance=160.0,
     )
 
-    svg = layout_svg(_mini(), stage="detail", planning=geometry)
+    svg = layout_svg(_mini(), stage=stage, planning=geometry)
 
     root = ET.fromstring(svg)  # ruff: ignore[suspicious-xml-element-tree-usage]
     groups = {group.get("class"): group for group in root.iter(f"{SVG}g")}
@@ -335,7 +336,7 @@ def test_the_detail_wires_are_waveguides_over_their_clearance() -> None:
         paths = groups[name].findall(f"{SVG}path")
         assert [path.get("class") for path in paths] == ["edge", "gap", "core"]
     signal = groups["l-wire-signal cpw"].findall(f"{SVG}path")[0].get("d") or ""
-    assert signal.count("Q") == 1
+    assert signal.count("Q") == curves
     assert len(groups["l-clearance"].findall(f"{SVG}path")) == 3
     style = root.find(f"{SVG}style")
     assert style is not None

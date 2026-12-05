@@ -487,7 +487,7 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
     return result;
   }
   const std::size_t step = std::max<std::size_t>(1, count / 100);
-  std::size_t start = count > options.startMargin ? options.startMargin : 0;
+  std::size_t start = std::min<std::size_t>(count, options.startMargin);
   while (start < count && straights[start].index < options.keepBefore) {
     ++start;
   }
@@ -793,8 +793,8 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
     }
     std::ranges::stable_sort(fits, {}, &Fit::score);
     for (const auto& fit : fits) {
-      const Chain head = headsOf(fit.from, fit.key, fit.target)[fit.head];
-      const Chain tail = tailsOf(fit.to, fit.key, fit.target)[fit.tail];
+      const Chain& head = headsOf(fit.from, fit.key, fit.target)[fit.head];
+      const Chain& tail = tailsOf(fit.to, fit.key, fit.target)[fit.tail];
       if (take(straights[fit.from], straights[fit.to], head, tail,
                fit.loopLength, fit.fingers)) {
         return true;

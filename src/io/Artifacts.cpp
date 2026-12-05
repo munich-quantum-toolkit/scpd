@@ -214,10 +214,14 @@ void validateFinalWires(
         break;
       }
     }
-    if (std::ranges::any_of(wire.samples, [](const auto& point) {
-          return !std::isfinite(point.x()) || !std::isfinite(point.y());
-        }) || (path.empty() && !wire.samples.empty())) {
-      problems.push_back(std::format("{} {} has invalid centerline samples", what, index));
+    if (std::ranges::any_of(wire.samples,
+                            [](const auto& point) {
+                              return !std::isfinite(point.x()) ||
+                                     !std::isfinite(point.y());
+                            }) ||
+        (path.empty() && !wire.samples.empty())) {
+      problems.push_back(
+          std::format("{} {} has invalid centerline samples", what, index));
     }
     if (!std::isfinite(wire.length) || wire.length < 0.0) {
       problems.push_back(std::format(

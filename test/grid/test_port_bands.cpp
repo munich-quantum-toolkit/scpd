@@ -316,6 +316,10 @@ TEST(PortBands, TheGapBehindAnIslandRunsFromTheIslandIntoTheBody) {
   }
   EXPECT_EQ(gapBehindIsland(artwork, gap), expected);
 
+  auto freePort = gap;
+  freePort.center = DCoord(15, 14);
+  EXPECT_TRUE(gapBehindIsland(artwork, freePort).empty());
+
   // A body beyond the reach leaves no gap.
   gap.reach = 7;
   EXPECT_TRUE(gapBehindIsland(artwork, gap).empty());

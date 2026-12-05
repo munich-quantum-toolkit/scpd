@@ -101,6 +101,12 @@ TEST(MeanderInsertion, LeavesTheCellsBeforeKeepBeforeAlone) {
   for (std::size_t at = 0; at < 150; ++at) {
     EXPECT_EQ(way[at], original[at]) << at;
   }
+  way = original;
+  options.startMargin = static_cast<uint32_t>(way.size());
+  const auto reserved =
+      insertMeander(primitives(), way, 320.0, everywhere, options, freePrice);
+  EXPECT_FALSE(reserved.inserted);
+  EXPECT_EQ(way, original);
 }
 
 TEST(MeanderInsertion, SaysWhyAWayWithoutRoomStaysShort) {
