@@ -14,6 +14,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -354,6 +355,40 @@ TEST(GridMetrics, ChipBoundsSkipMissingObstaclesAndPorts) {
   chip.ports.push_back(std::move(port));
   EXPECT_EQ(chipBounds(chip),
             (BoundingBox{.minX = 5.0, .minY = 7.0, .maxX = 5.0, .maxY = 7.0}));
+}
+
+TEST(GridMetrics, TheSnappedRouterGridPutsEveryLatticePointOnACell) {
+  const BoundingBox chip{
+      .minX = -1237.0, .minY = -60.0, .maxX = 29910.0, .maxY = 14975.0};
+  const GridMetrics capacity = GridMetrics::fit(chip, 50, 25);
+  const GridMetrics router = routerGridSnapped(capacity, 10.0, 50.0);
+  EXPECT_EQ(router.cellWidth, 10.0);
+  EXPECT_EQ(router.cellHeight, 10.0);
+  // The origin is the multiple of the pitch at or below the box.
+  EXPECT_EQ(router.origin.x(), -1250.0);
+  EXPECT_EQ(router.origin.y(), -100.0);
+  // The grid reaches the far corner of the box, and not one cell more.
+  const auto box = capacity.box();
+  const auto last = router.toLayout(router.width - 1, router.height - 1);
+  EXPECT_GE(last.x(), box.maxX);
+  EXPECT_LT(last.x() - router.cellWidth, box.maxX);
+  EXPECT_GE(last.y(), box.maxY);
+  EXPECT_LT(last.y() - router.cellHeight, box.maxY);
+  // A lattice point inside the box is the center of a cell.
+  const auto cell = router.toCell(Point(1000.0, 2050.0));
+  EXPECT_EQ(cell.x(), std::round(cell.x()));
+  EXPECT_EQ(cell.y(), std::round(cell.y()));
+}
+
+TEST(GridMetrics, TheSnappedRouterGridRefusesAPitchThatIsNoMultipleOfTheCell) {
+  const GridMetrics capacity = GridMetrics::fit(BOX, 50, 25);
+  EXPECT_THROW(static_cast<void>(routerGridSnapped(capacity, 10.0, 25.0)),
+               std::invalid_argument);
+  EXPECT_THROW(static_cast<void>(routerGridSnapped(capacity, 0.0, 50.0)),
+               std::invalid_argument);
+  EXPECT_THROW(static_cast<void>(routerGridSnapped(capacity, 10.0, -50.0)),
+               std::invalid_argument);
+  EXPECT_NO_THROW(static_cast<void>(routerGridSnapped(capacity, 10.0, 10.0)));
 }
 
 } // namespace

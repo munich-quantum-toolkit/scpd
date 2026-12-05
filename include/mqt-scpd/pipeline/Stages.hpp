@@ -22,6 +22,7 @@ using flatbuffers::artifacts::AssignmentT;
 using flatbuffers::artifacts::CapacityPlanT;
 using flatbuffers::artifacts::CorridorRoutingT;
 using flatbuffers::artifacts::DetailRoutingT;
+using flatbuffers::artifacts::FinalRoutingT;
 using flatbuffers::artifacts::GlobalRoutingT;
 using flatbuffers::config::ConfigT;
 using flatbuffers::design::ChipT;
@@ -254,6 +255,54 @@ public:
   run(const ChipT& chip, const CapacityPlanT& capacity,
       const GlobalRoutingT& global, const AssignmentT& assignment,
       const CorridorRoutingT& corridor, const ConfigT& config,
+      const Report& report) const = 0;
+};
+
+/**
+ * @brief Draws every wire as curvature-constrained copper on the router grid.
+ *
+ * The router grid is finer than the detail grid, and a wire on it is a
+ * sequence of moves with a minimum bend radius. The stage starts every wire
+ * on the path that the Detail stage drew and runs in phases. Each phase
+ * leaves a snapshot of the wires in the artifact. The first phase routes the
+ * wires before any feedline stands: the inner circuit, then the ring, with a
+ * meander in every resonator that is shorter than the target length.
+ */
+class MQT_SCPD_PIPELINE_EXPORT IFinalRouter {
+public:
+  /**
+   * @brief Creates a router.
+   */
+  IFinalRouter() = default;
+  IFinalRouter(const IFinalRouter&) = delete;
+  IFinalRouter& operator=(const IFinalRouter&) = delete;
+  IFinalRouter(IFinalRouter&&) = delete;
+  IFinalRouter& operator=(IFinalRouter&&) = delete;
+  virtual ~IFinalRouter() = default;
+
+  /**
+   * @brief Draws the wires of a run on the router grid.
+   * @param chip The classified chip.
+   * @param capacity The capacity plan of the run.
+   * @param global The global routing of the run.
+   * @param assignment The assignment of the run.
+   * @param detail The detail routing of the run.
+   * @param config The run configuration. The stage expects a configuration
+   * that design::validate() accepts.
+   * @param report Where the stage reports what it does.
+   * @return One wire per connection of the assignment, one per connection of
+   * the global routing, and a snapshot of both per phase.
+   * @throws std::invalid_argument When the capacity plan has no detail grid
+   * or was made on another detail grid than the configuration gives, when the
+   * detail routing was drawn on another grid, or when the detail routing or
+   * the assignment does not hold one entry per connection.
+   * @throws std::length_error When the router grid has more than 2^32 - 1
+   * cells along an axis.
+   */
+  [[nodiscard]] virtual FinalRoutingT
+  run(const ChipT& chip, const CapacityPlanT& capacity,
+      const GlobalRoutingT& global, const AssignmentT& assignment,
+      const DetailRoutingT& detail, const ConfigT& config,
       const Report& report) const = 0;
 };
 

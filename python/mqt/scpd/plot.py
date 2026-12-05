@@ -110,6 +110,7 @@ _HIDDEN: dict[str, frozenset[str]] = {
     "assign": frozenset({"bottlenecks", "partitions", "ring"}),
     "corridor": frozenset({"bottlenecks", "partitions"}),
     "detail": frozenset({"bottlenecks", "partitions"}),
+    "final": frozenset({"bottlenecks", "partitions"}),
 }
 
 #: The stages whose picture shades every partition in the gray of its tone.
@@ -293,6 +294,7 @@ def _planning_layers(
     font: float,
     center: tuple[float, float],
     hidden: frozenset[str],
+    stage: str,
 ) -> str:
     """Draw the shapes of one planning stage over the chip.
 
@@ -306,6 +308,7 @@ def _planning_layers(
         font: The size of a gate label, in layout units.
         center: The center of the chip in the picture, which the feedlines keep away from.
         hidden: The layers the stage leaves out.
+        stage: The planning stage being drawn.
 
     Returns:
         The SVG elements of the overlay.
@@ -404,7 +407,7 @@ def _planning_layers(
                 f"{terminals}{terminations}</g>"
             )
         parts.append(f'<g class="l-feedline">{"".join(chains)}</g>')
-    _wire_layers(planning, parts, polyline, to_view)
+    _wire_layers(planning, parts, polyline, to_view, stage)
     return "".join(parts)
 
 
@@ -433,8 +436,9 @@ def _wire_layers(
     parts: list[str],
     polyline: Callable[..., str],
     to_view: Callable[[float, float], tuple[float, float]],
+    stage: str,
 ) -> None:
-    """Draw the wires of the Detail stage as coplanar waveguides, over the clearance they keep."""
+    """Draw the routed wires as coplanar waveguides, over the clearance they keep."""
     kinds = (
         ("wire-signal", planning.wires),
         ("wire-resonator", planning.resonators),
@@ -452,7 +456,10 @@ def _wire_layers(
         # A coplanar waveguide is three strokes: the ground edges, the gaps in the color of the
         # substrate and the center conductor. Within one group every edge is drawn before every gap
         # and every gap before every center, so that wires which meet merge as metal would.
-        data = [_smooth_data(list(starmap(to_view, wire)), _BEND_ROUNDING) for wire in wires]
+        data = [
+            polyline(wire) if stage == "final" else _smooth_data(list(starmap(to_view, wire)), _BEND_ROUNDING)
+            for wire in wires
+        ]
         parts.append(
             f'<g class="l-{name} cpw">'
             + "".join(f'<path class="edge" d="{d}"/>' for d in data)
@@ -806,7 +813,9 @@ def layout_svg(
         # The grid as the stage saw it: the cells it blocked, under the artwork.
         cells = "".join(_path_data(list(starmap(to_view, ring))) for ring in planning.blocked)
         raster = f'<g class="l-raster"><path d="{cells}"/></g>'
-    overlay = _planning_layers(planning, to_view, radius, 0.8 * font, center, hidden) if planning is not None else ""
+    overlay = (
+        _planning_layers(planning, to_view, radius, 0.8 * font, center, hidden, stage) if planning is not None else ""
+    )
     style = (
         f"text{{font:{_number(font)}px {_FONT};fill:{MUTED}}}"
         f".o{{fill:{METAL_FILL};stroke:{METAL_EDGE};stroke-width:{_number(0.9 * pixel)}}}"

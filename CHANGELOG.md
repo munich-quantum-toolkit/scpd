@@ -12,6 +12,11 @@ releases may include breaking changes.
 
 ### Added
 
+- ✨ Add pre-feedline routing as the Final stage of MQT SCPD. The stage checks
+  wire clearance, adds meanders to short resonators, and writes the paths to
+  `06-final.fb` for `plot` and `render` ([#197]) ([**@FeldmeierMichael**],
+  [**@marcelwa**])
+
 ### Changed
 
 ### Fixed
@@ -22,7 +27,12 @@ releases may include breaking changes.
 
 <!-- PR links -->
 
+[#197]: https://github.com/munich-quantum-toolkit/scpd/pull/197
+
 <!-- Contributor -->
+
+[**@FeldmeierMichael**]: https://github.com/FeldmeierMichael
+[**@marcelwa**]: https://github.com/marcelwa
 
 <!-- General links -->
 

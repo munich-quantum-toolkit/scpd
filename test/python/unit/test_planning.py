@@ -30,6 +30,7 @@ from mqt.scpd.flatbuffers.artifacts.CorridorRouting import CorridorRoutingT
 from mqt.scpd.flatbuffers.artifacts.DetailRouting import DetailRoutingT
 from mqt.scpd.flatbuffers.artifacts.DetailWire import DetailWireT
 from mqt.scpd.flatbuffers.artifacts.FeedlineChain import FeedlineChainT
+from mqt.scpd.flatbuffers.artifacts.FinalRouting import FinalRoutingT
 from mqt.scpd.flatbuffers.artifacts.GlobalRouting import GlobalRoutingT
 from mqt.scpd.flatbuffers.artifacts.GridExtent import GridExtentT
 from mqt.scpd.flatbuffers.artifacts.Lattice import LatticeT
@@ -526,8 +527,10 @@ def test_an_artifact_of_another_stage_is_refused(run: RunDirectory) -> None:
         planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "global")
     with pytest.raises(PlanningError, match="not a detail routing"):
         planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "detail")
-    with pytest.raises(PlanningError, match="not a planning stage"):
+    with pytest.raises(PlanningError, match="not a final routing"):
         planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "final")
+    with pytest.raises(PlanningError, match="not a planning stage"):
+        planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "aligned")
 
 
 def capacity_plan(*, cyclic: bool = False, chains: list[int] | None = None) -> bytes:
@@ -660,6 +663,7 @@ def test_the_assign_and_corridor_pictures_draw_the_selected_edges_of_the_inner_c
         ("assign", "capacity", "not an assignment"),
         ("corridor", "capacity", "not a corridor routing"),
         ("detail", "corridor", "not a detail routing"),
+        ("final", "detail", "not a final routing"),
     ],
 )
 def test_every_stage_refuses_the_artifact_of_another(run: RunDirectory, stage: str, drawn: str, expected: str) -> None:
@@ -708,6 +712,66 @@ def test_the_detail_picture_without_an_assignment_draws_plain_wires(run: RunDire
     assert geometry.wires
     assert not geometry.resonators
     assert not geometry.clearance
+
+
+def test_the_final_picture_draws_every_wire_into_its_ports(run: RunDirectory) -> None:
+    """Every wire of the end state runs into the ports of its connection, told apart by its role."""
+    chip = chip_of(run)
+    ports = chip.ports or []
+    assignment = read_artifact(run.artifact("assign").read_bytes()).output
+    assert isinstance(assignment, AssignmentT)
+    inner = read_artifact(run.artifact("global").read_bytes()).output
+    assert isinstance(inner, GlobalRoutingT)
+    routing = read_artifact(run.artifact("final").read_bytes()).output
+    assert isinstance(routing, FinalRoutingT)
+    assert all(wire is not None and len(wire.path) for wire in [*(routing.wires or []), *(routing.inner or [])])
+
+    geometry = planning_geometry(
+        run.artifact("final").read_bytes(),
+        chip,
+        "final",
+        global_routing=run.artifact("global").read_bytes(),
+        assignment=run.artifact("assign").read_bytes(),
+        clearance=185.0,
+    )
+
+    connections = assignment.connections or []
+    resonators = [
+        connection for connection in connections if int(connection.sourceRole or 0) == AssignedRole.ResonatorSource
+    ]
+    plain = [connection for connection in connections if connection not in resonators]
+    assert len(geometry.resonators) == len(resonators)
+    assert len(geometry.wires) == len(plain)
+    assert len(geometry.inner_wires) == len(inner.connections or [])
+    # Final judges two wires by the rule itself, so the band is the rule.
+    assert geometry.clearance == pytest.approx(185.0)
+    assert not geometry.partitions
+    assert not geometry.corridors
+
+    def center(index: int) -> tuple[float, float]:
+        port = ports[index]
+        assert port is not None
+        assert port.center is not None
+        return (port.center.x, port.center.y)
+
+    # A wire ends in the center of its target port, and its last leg runs along the direction of
+    # the port.
+    drawn = [
+        *zip(geometry.resonators, resonators, strict=True),
+        *zip(geometry.wires, plain, strict=True),
+        *zip(geometry.inner_wires, inner.connections or [], strict=True),
+    ]
+    for points, connection in drawn:
+        target = center(connection.target.index)
+        before, end = points[-2:]
+        assert end == target
+        if connection.source is not None:
+            assert points[0] == center(connection.source.index)
+        port = ports[connection.target.index]
+        assert port is not None
+        angle = math.radians(port.orientation)
+        dx, dy = before[0] - end[0], before[1] - end[1]
+        assert abs(dx * math.sin(angle) - dy * math.cos(angle)) < 1e-6
 
 
 @pytest.mark.parametrize(("rule", "kept"), [(25.0, 2), (30.0, 2), (31.0, 3)])

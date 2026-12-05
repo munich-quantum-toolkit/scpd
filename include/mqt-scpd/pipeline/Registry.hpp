@@ -181,6 +181,22 @@ detailRouters();
 selectedDetailRouter(const ConfigT& config);
 
 /**
+ * @brief Returns the final routers this build ships.
+ * @return The registry.
+ */
+[[nodiscard]] MQT_SCPD_PIPELINE_EXPORT const Registry<IFinalRouter>&
+finalRouters();
+
+/**
+ * @brief Returns the final router a configuration selects.
+ * @param config The run configuration.
+ * @return The configured name, or the default when the configuration names
+ * none.
+ */
+[[nodiscard]] MQT_SCPD_PIPELINE_EXPORT std::string_view
+selectedFinalRouter(const ConfigT& config);
+
+/**
  * @brief Lists what would stop a run of the planning stages, before any stage
  * runs.
  *
@@ -188,9 +204,12 @@ selectedDetailRouter(const ConfigT& config);
  * it have run. The check reads only the chip and the configuration:
  *
  * - every step names an implementation this build registers;
- * - Capacity, Assignment, Corridor, and Detail require a near-square detail
- *   grid of at most MAX_DETAIL_CELLS cells, as detailGridProblem() checks;
+ * - Capacity, Assignment, Corridor, Detail, and Final require a near-square
+ *   detail grid of at most MAX_DETAIL_CELLS cells, as detailGridProblem()
+ *   checks;
  * - every routable port faces a step of that grid, as orientationProblem()
+ *   checks;
+ * - Final has a router grid and prices it accepts, as finalProblems()
  *   checks;
  * - the chip has at least one port with a launcher slot;
  * - a run through the global step has a ring that innerCircuitOf() accepts;
@@ -207,7 +226,7 @@ selectedDetailRouter(const ConfigT& config);
  * @param chip The classified chip.
  * @param config The run configuration.
  * @param steps The steps the run takes: `capacity`, `global`, `assign`,
- * `corridor` or `detail`. The check skips any other name.
+ * `corridor`, `detail` or `final`. The check skips any other name.
  * @return The problems, empty when there are none.
  */
 [[nodiscard]] MQT_SCPD_PIPELINE_EXPORT std::vector<std::string>

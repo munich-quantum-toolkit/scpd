@@ -45,7 +45,7 @@ mqt-scpd render -c inputs/33q/config.toml -o 33q.gds    # write it as GDSII
 ## Planning a Chip
 
 The benchmark configurations already include the launcher target, component
-pattern, and coupler bridge rules needed to run through Detail.
+pattern, and coupler bridge rules needed to run through Final.
 
 ```console
 mqt-scpd plan -c inputs/33q/config.toml -o runs/33q
@@ -60,6 +60,7 @@ A run writes one artifact per step into its directory, in this order:
 | assign   | `03-assign.fb`   | Assigns the ring ports to launchers and feedline chains                                    |
 | corridor | `04-corridor.fb` | Routes every connection through the partitions                                             |
 | detail   | `05-detail.fb`   | Draws every wire on the detail grid and checks clearance between routed cells              |
+| final    | `06-final.fb`    | Draws every wire with its bends on the router grid, with a meander in every resonator      |
 
 Global determines which bridge ports join the outer ring. Assignment uses that
 ring. The run saves its inputs as `config.toml` and `00-chip.json`. Check those
@@ -87,6 +88,7 @@ Use `plot` for SVG or `render` for GDSII or OASIS.
 ```console
 mqt-scpd plot --run-dir runs/33q --stage corridor -o 33q-corridor.svg
 mqt-scpd plot --run-dir runs/33q --stage detail -o 33q-detail.svg
+mqt-scpd plot --run-dir runs/33q --stage final -o 33q-final.svg
 mqt-scpd render --run-dir runs/33q --stage capacity -o 33q-capacity.gds
 ```
 
@@ -99,8 +101,9 @@ also shows the available crossing slots. Detail draws every wire as a coplanar
 waveguide over a band that illustrates spacing along the wire. The band follows
 the continuous path. Detail checks distances between discrete cell centers, so
 bands can overlap even when both wires pass. On rectangular cells the band width
-uses the smaller grid step. In a browser, use the SVG's **Layers** panel to show
-or hide individual layers.
+uses the smaller grid step. Final draws each sampled bend and connects the path
+to its ports over a band as wide as `min_wire_spacing`. In a browser, use the
+SVG's **Layers** panel to show or hide individual layers.
 
 SVGs omit gates. The Capacity, Assignment, Corridor, and Detail views also omit
 the borders of fully enclosed partitions.
@@ -116,8 +119,8 @@ role as the datatype. Planning layers start at 20. Key layers include
 `plan.partition` (21), `plan.assignment` (28), `plan.corridor` (30), `plan.slot`
 (31), `plan.feedline` (32), `plan.blocked` (33), and `plan.budget` (34). Layer
 30 contains the coarse routes and separate paths that illustrate the approaches
-to their target ports. Detail writes `route.wire` (40), `route.resonator` (41),
-`route.inner-wire` (42), and `route.clearance` (44).
+to their target ports. Detail and Final write `route.wire` (40),
+`route.resonator` (41), `route.inner-wire` (42), and `route.clearance` (44).
 
 The published routed layouts and Table I metrics come from the research
 prototype.

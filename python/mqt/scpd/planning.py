@@ -28,6 +28,7 @@ from .flatbuffers.artifacts.CapacityElement import CapacityElement
 from .flatbuffers.artifacts.CapacityPlan import CapacityPlanT
 from .flatbuffers.artifacts.CorridorRouting import CorridorRoutingT
 from .flatbuffers.artifacts.DetailRouting import DetailRoutingT
+from .flatbuffers.artifacts.FinalRouting import FinalRoutingT
 from .flatbuffers.artifacts.GlobalRouting import GlobalRoutingT
 from .flatbuffers.design.AssignedRole import AssignedRole
 from .run import STAGE_FILES
@@ -35,8 +36,10 @@ from .run import STAGE_FILES
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
+    from .flatbuffers.artifacts.FinalWire import FinalWireT
     from .flatbuffers.artifacts.GridExtent import GridExtentT
     from .flatbuffers.design.Chip import ChipT
+    from .flatbuffers.design.Connection import ConnectionT
 
 __all__ = ["PLANNING_STAGES", "CorridorPath", "Feedline", "PlanningError", "PlanningGeometry", "planning_geometry"]
 
@@ -759,6 +762,57 @@ def _detail(routing: DetailRoutingT, geometry: PlanningGeometry, wire_spacing: f
             geometry.inner_wires.append(points)
 
 
+def _final(
+    routing: FinalRoutingT,
+    chip: ChipT,
+    assignment: AssignmentT | None,
+    inner: GlobalRoutingT | None,
+    geometry: PlanningGeometry,
+    wire_spacing: float,
+) -> None:
+    """Fill the layers the end state of a final routing carries.
+
+    The assignment tells a resonator from a plain wire and names the ports of every wire of the
+    ring; the global routing names the ports of every wire of the inner circuit. Each wire is drawn
+    into the ports its connection names.
+    """
+    grid = routing.grid
+    if grid is None or grid.origin is None or not grid.width or not grid.height:
+        return
+    # The Final stage judges two wires by the rule itself, so the band is the rule.
+    geometry.clearance = max(wire_spacing, 0.0)
+
+    def to_layout(x: int, y: int) -> Point:
+        # The origin of the grid is the center of cell (0, 0).
+        return (
+            float(grid.origin.x) + x * float(grid.cellWidth),
+            float(grid.origin.y) + y * float(grid.cellHeight),
+        )
+
+    def drawn(wire: FinalWireT, connection: ConnectionT | None) -> list[Point]:
+        points = [(point.x, point.y) for point in _entries(wire.samples)]
+        if not points:
+            points = _bends(_entries(wire.path), to_layout)
+        if connection is not None and points:
+            if connection.source is not None:
+                points[:0] = reversed(_stub(chip, int(connection.source.index), points[0])[1:])
+            if connection.target is not None:
+                points.extend(_stub(chip, int(connection.target.index), points[-1])[1:])
+        return points
+
+    resonators = _resonator_slots(assignment)
+    ring = _entries(assignment.connections) if assignment is not None else []
+    for index, wire in enumerate(_entries(routing.wires)):
+        points = drawn(wire, ring[index] if index < len(ring) else None)
+        if points:
+            (geometry.resonators if index in resonators else geometry.wires).append(points)
+    circuit = _entries(inner.connections) if inner is not None else []
+    for index, wire in enumerate(_entries(routing.inner)):
+        points = drawn(wire, circuit[index] if index < len(circuit) else None)
+        if points:
+            geometry.inner_wires.append(points)
+
+
 def _plan_of(capacity: bytes) -> CapacityPlanT:
     """The capacity plan of a run, for a stage that is drawn over it.
 
@@ -861,6 +915,19 @@ def planning_geometry(
         # The inner circuit decided which ports joined the ring, so its wires belong in the picture.
         if global_routing is not None:
             _global(_routing_of(global_routing), geometry, lattice=False)
+    elif stage == "final":
+        if not isinstance(output, FinalRoutingT):
+            msg = "the artifact is not a final routing"
+            raise PlanningError(msg)
+        chosen = _assignment_of(assignment) if assignment is not None else None
+        _final(
+            output,
+            chip,
+            chosen,
+            _routing_of(global_routing) if global_routing is not None else None,
+            geometry,
+            clearance,
+        )
     elif stage == "detail":
         if not isinstance(output, DetailRoutingT):
             msg = "the artifact is not a detail routing"

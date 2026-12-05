@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace mqt::scpd::routing {
@@ -170,7 +171,8 @@ public:
    * The count is the size of the router object, plus every container the
    * router owns by its capacity, plus the bytes the crossing constraints and
    * the working set of the self-intersection test hold. It leaves out the
-   * scratch, which belongs to the caller.
+   * scratch, which belongs to the caller. For the sparse cost table the count
+   * includes bucket pointers and stored entries, excluding allocator overhead.
    *
    * @return The number of bytes.
    */
@@ -397,7 +399,10 @@ public:
   /**
    * @brief Attaches the wire proximity penalty of every cell.
    *
-   * The router reads the penalties through a view and does not copy them.
+   * The router reads the penalties through a view and does not copy them. A
+   * move adds 100 times the penalty of its end cell times one plus the cells
+   * it sweeps to the cost of a path, in 32 bits, so the caller keeps the
+   * penalties low enough for the cost of every path to fit.
    *
    * @param penalty One penalty per cell in row-major order, or @c nullptr to
    * detach the wire proximity.
@@ -405,7 +410,7 @@ public:
    * @throws std::invalid_argument If @p penalty does not have one entry per
    * cell.
    */
-  void attachWireProximity(const std::vector<uint8_t>* penalty);
+  void attachWireProximity(const std::vector<uint16_t>* penalty);
 
   /**
    * @brief Returns the static proximity penalty of one cell.
@@ -423,7 +428,7 @@ public:
    * @pre @p index is less than cells().
    * @return The penalty, or @c 0 when no wire proximity is attached.
    */
-  [[nodiscard]] uint8_t wirePenalty(std::size_t index) const;
+  [[nodiscard]] uint16_t wirePenalty(std::size_t index) const;
 
   // --- Crossing constraints ---------------------------------------------
 
@@ -747,9 +752,9 @@ private:
     /// The heading of the state.
     uint8_t heading = 0;
     /// The cost so far plus the heuristic, the priority in the open list.
-    uint32_t f = 0;
+    uint64_t f = 0;
     /// The cost so far.
-    uint32_t g = 0;
+    uint64_t g = 0;
   };
 
   /**
@@ -1042,7 +1047,7 @@ private:
   void expandFree(const QueueEntry& current, const RoutingObjective& objective,
                   bool onlyStraight, std::span<const uint8_t> blockMap,
                   std::span<const uint8_t> penaltyMap, uint8_t blockMask,
-                  uint8_t penaltyMask, std::span<const uint8_t> wireMap,
+                  uint8_t penaltyMask, std::span<const uint16_t> wireMap,
                   bool useField);
 
   /**
@@ -1097,7 +1102,7 @@ private:
   /// The static proximity penalty of every cell, from 0 to 127.
   std::vector<uint8_t> staticPenalties;
   /// The attached wire proximity, or null.
-  const std::vector<uint8_t>* wireProximity = nullptr;
+  const std::vector<uint16_t>* wireProximity = nullptr;
   /// The working grid: per cell, the corridor mask in the high bit and the
   /// static proximity in the low seven bits.
   std::vector<uint8_t> packedGrid;
@@ -1162,6 +1167,23 @@ private:
   /// longer lower an entry with the current stamp and a distance at or below
   /// it.
   uint32_t fieldSettled = 0;
+
+  /// Costs too large for the eight-byte state record, keyed by state index.
+  std::unordered_map<uint32_t, uint64_t> wideCosts;
+
+  [[nodiscard]] uint64_t pathCost(uint32_t index,
+                                  const SearchNode& node) const {
+    return node.g == SearchNode::UNSEEN ? wideCosts.at(index) : node.g;
+  }
+
+  void setPathCost(uint32_t index, SearchNode& node, uint64_t cost) {
+    if (cost < SearchNode::UNSEEN) {
+      node.g = static_cast<uint32_t>(cost);
+    } else {
+      wideCosts[index] = cost;
+      node.g = SearchNode::UNSEEN;
+    }
+  }
 
   /// The open list of the search.
   BucketQueue<QueueEntry> open;

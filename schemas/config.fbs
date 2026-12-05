@@ -187,6 +187,77 @@ table DetailParams {
   orderings: uint32 = 16;
 }
 
+/// What the Final stage may do.
+///
+/// The clearance between two wires is not a parameter. The stage derives it
+/// from `[design_rules] min_wire_spacing` on the router grid. Every distance
+/// here is a length in layout units or a count of wire spacings, never a cell
+/// count, so that it means the same on every grid.
+table FinalParams {
+  /// The implementation, by the name it is registered under. Empty selects
+  /// the default.
+  router: string;
+  /// How far a wire of the ring may move to either side of its way when the
+  /// stage routes it again, in wire spacings.
+  corridor_spacings: uint32 = 11;
+  /// The same for a wire of the inner circuit.
+  inner_corridor_spacings: uint32 = 11;
+  /// Sweeps over the wires of the ring, alternating forward and backward. At
+  /// least one.
+  rounds: uint32 = 30;
+  /// Sweeps over the wires of the inner circuit. At least one.
+  inner_rounds: uint32 = 4;
+  /// How many neighbors in the ring a wire without a way may release, one more
+  /// at each level, first along the sweep and then against it.
+  max_relaxation: uint32 = 6;
+  /// The price of one eighth turn, as a share of the width plus the height of
+  /// the router grid in cells, so that it weighs the same against the length
+  /// of a way on every chip.
+  bend_penalty_norm: double = 2.5;
+  /// The price of a cell outside the lane between the two ring neighbors of a
+  /// wire, as the same share. At most 127 after the scaling.
+  wire_proximity_penalty_norm: double = 0.00125;
+  /// The price of a cell next to the chip artwork, as the same share. At most
+  /// 127 after the scaling.
+  static_proximity_penalty_norm: double = 0.00033;
+  /// How far the price of running next to the artwork reaches, in layout
+  /// units. Zero switches it off.
+  obstacle_penalty_reach: double = 100.0;
+  /// How far a ring neighbor keeps away from the length point of a resonator,
+  /// in layout units: the place where the way left to the qubit is the target
+  /// resonator length, around which the coupler goes in. Zero switches the
+  /// clearance off.
+  length_point_clearance: double = 400.0;
+  /// How far the length point reaches along the resonator to either side, as
+  /// a share of `[design_rules] target_resonator_length`. From 0 to 1.
+  length_point_band: double = 0.1;
+  /// The price of a cell next to a length point, in the units of the wire
+  /// proximity, for the wires that find no way while the clearance is closed.
+  /// At most 4000. Zero leaves those wires as they are.
+  length_point_price: uint32 = 48;
+  /// How many ring neighbors to each side see the priced length points of a
+  /// wire. At least one.
+  length_point_pairs: uint32 = 2;
+  /// The length of the coupler body along the feedline, in layout units. The
+  /// stage lays the meander of a resonator where the coupler leaves room for
+  /// it.
+  coupler_length: double = 200.0;
+  /// The height of the coupler body across the feedline, in layout units.
+  coupler_height: double = 26.0;
+  /// The share of `[design_rules] target_resonator_length` that the coupler
+  /// leaves between itself and the qubit. From 0.5 to 1.
+  coupler_bias: double = 0.98;
+  /// The cell size of the router grid of the stage, in layout units.
+  /// The default makes the wire spacing of the benchmark chips 19 cells.
+  router_cell_size: double = 10.0;
+  /// The pitch of the lattice that the router grid lies on, in layout units: a
+  /// whole multiple of `router_cell_size`. The grid then starts on a multiple
+  /// of the pitch and steps by exactly `router_cell_size`, so that every point
+  /// of the lattice is the center of a cell. Zero fits the cells over the box
+  /// of the capacity grid instead, which makes them up to a hundredth larger.
+  router_grid_snap: double = 50.0;
+}
+
 /// Algorithm and solver parameters for the planning stages.
 table StageParams {
   capacity: CapacityParams;
@@ -195,6 +266,7 @@ table StageParams {
   solver: SolverParams;
   corridor: CorridorParams;
   detail: DetailParams;
+  final: FinalParams;
 }
 
 /// How far a run goes.

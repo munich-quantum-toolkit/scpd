@@ -177,6 +177,19 @@ inline constexpr std::uint64_t MAX_DETAIL_CELLS = 25'000'000;
 detailGridProblem(const ChipT& chip, const ConfigT& config);
 
 /**
+ * @brief Returns the capacity grid of a run, as buildScene() lays it, without
+ * building the masks.
+ *
+ * @param chip The classified chip, whose box the grid covers.
+ * @param config The run configuration.
+ * @return The capacity grid.
+ * @throws std::invalid_argument When `detail_factor` is zero or
+ * detailGridProblem() reports a problem.
+ */
+[[nodiscard]] MQT_SCPD_PIPELINE_EXPORT grid::GridMetrics
+capacityGridOf(const ChipT& chip, const ConfigT& config);
+
+/**
  * @brief Checks that the approach of every routable port runs along the grid.
  *
  * The band and the target of a port follow one of the eight steps of the

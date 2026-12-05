@@ -93,7 +93,7 @@ def test_a_run_takes_the_steps_up_to_its_stop(stop_after: str | None, expected: 
 
 def test_a_stop_that_is_no_step_is_refused() -> None:
     """An unknown step reports the supported planning steps."""
-    with pytest.raises(RunError, match=r"capacity, global, assign, corridor, detail$"):
+    with pytest.raises(RunError, match=r"capacity, global, assign, corridor, detail, final$"):
         steps_until("outer")
 
 
@@ -333,7 +333,7 @@ def test_a_resumed_run_equals_an_uninterrupted_one(tmp_path: Path) -> None:
     resumed = RunDirectory(tmp_path / "resumed")
     resumed.prepare(CONFIG)
     run_through(resumed, ["capacity", "global"])
-    for step in ("assign", "corridor", "detail"):
+    for step in ("assign", "corridor", "detail", "final"):
         run_through(RunDirectory(tmp_path / "resumed"), [step])
 
     for stage, name in STAGE_FILES.items():

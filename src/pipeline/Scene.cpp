@@ -275,6 +275,10 @@ std::vector<grid::Point> crossingSlots(const grid::PartitionBorder& border,
   return grid::borderSlots(inside, scene.detail, pitch);
 }
 
+grid::GridMetrics capacityGridOf(const ChipT& chip, const ConfigT& config) {
+  return gridsOf(chip, config).first;
+}
+
 CapacityScene buildScene(const ChipT& chip, const ConfigT& config) {
   if (config.rules == nullptr) {
     throw std::invalid_argument("the configuration carries no design rules");

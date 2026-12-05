@@ -31,6 +31,11 @@ namespace {
 /// the tolerance stays below a hundredth of a cell.
 constexpr double CEIL_TOLERANCE = 1e-12;
 
+/// How far a ratio may lie from a whole number, relative to itself, and still
+/// count as that whole number. It absorbs the rounding of a decimal pitch
+/// such as 50 / 10.
+constexpr double MULTIPLE_TOLERANCE = 1e-9;
+
 /// Rounds a positive ratio up to a whole number, less CEIL_TOLERANCE.
 double ceilWithTolerance(const double ratio) {
   return std::ceil(ratio - (ratio * CEIL_TOLERANCE));
@@ -169,6 +174,30 @@ GridMetrics routerGrid(const GridMetrics& capacity, const double unitDivision) {
       std::max(ceilWithTolerance(capacityCellHeight / unitDivision), 1.0);
   return GridMetrics::fit(box, cellCount(capacity.width * perCellX),
                           cellCount(capacity.height * perCellY));
+}
+
+GridMetrics routerGridSnapped(const GridMetrics& capacity, const double cell,
+                              const double snap) {
+  if (!isPositiveAndFinite(cell) || !isPositiveAndFinite(snap)) {
+    throw std::invalid_argument(
+        "the router cell size and the lattice pitch must be positive");
+  }
+  const double steps = snap / cell;
+  if (std::abs(steps - std::round(steps)) > MULTIPLE_TOLERANCE * steps) {
+    throw std::invalid_argument(
+        "the lattice pitch must be a whole multiple of the router cell size");
+  }
+  const BoundingBox box = capacity.box();
+  requireFiniteBounds(box);
+  const double x0 = std::floor(box.minX / snap) * snap;
+  const double y0 = std::floor(box.minY / snap) * snap;
+  GridMetrics grid;
+  grid.origin = Point{x0, y0};
+  grid.cellWidth = cell;
+  grid.cellHeight = cell;
+  grid.width = cellCount(ceilWithTolerance((box.maxX - x0) / cell) + 1.0);
+  grid.height = cellCount(ceilWithTolerance((box.maxY - y0) / cell) + 1.0);
+  return grid;
 }
 
 uint32_t cellsFor(const double distance, const GridMetrics& grid) {
