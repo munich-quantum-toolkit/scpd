@@ -508,6 +508,39 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
 
 // ------------------------------------------------------------ The clearance
 
+/// Visits the cells covered by a disc moving along a path. Adjacent steps
+/// need only its leading edge. A jump starts a new full disc. A path that
+/// turns back can visit a cell more than once.
+template <typename Apply>
+void alongDisc(const grid::GridMetrics& grid, const Path& way,
+               const Stencil& stencil, const Apply& apply) {
+  if (way.empty()) {
+    return;
+  }
+  const auto stamp = [&](const PathPoint& center,
+                         const Stencil::Offsets& offsets) {
+    for (const auto& [dx, dy] : offsets) {
+      const auto x = static_cast<std::int64_t>(center.x) + dx;
+      const auto y = static_cast<std::int64_t>(center.y) + dy;
+      if (grid.contains(x, y)) {
+        apply(x, y);
+      }
+    }
+  };
+  stamp(way.front(), stencil.full);
+  for (std::size_t i = 1; i < way.size(); ++i) {
+    const auto& point = way[i];
+    const auto dx = static_cast<std::int64_t>(point.x) - way[i - 1].x;
+    const auto dy = static_cast<std::int64_t>(point.y) - way[i - 1].y;
+    if (std::abs(dx) <= 1 && std::abs(dy) <= 1) {
+      stamp(point, stencil.edge.at(static_cast<std::size_t>(dy + 1))
+                       .at(static_cast<std::size_t>(dx + 1)));
+    } else {
+      stamp(point, stencil.full);
+    }
+  }
+}
+
 /// The copper of the chip, and the room every wire keeps around it.
 ///
 /// `owner` says which wire holds a cell. `guard` counts how many wires keep
@@ -517,10 +550,13 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
 class Field {
 public:
   Field(const grid::GridMetrics& router, const Tuning& tuning)
-      : stencil(grid::stencilOf(tuning.clearance,
+      : grid(router),
+        stencil(grid::stencilOf(tuning.clearance,
                                 static_cast<double>(tuning.clearance))),
-        width(router.width), height(router.height), guard(router.cells(), 0),
-        owners(router.cells(), NO_OWNER), stamps(router.cells(), 0) {}
+        guard(router.cells(), 0), owners(router.cells(), NO_OWNER),
+        stamps(router.cells(), 0) {}
+
+  [[nodiscard]] const Stencil& clearanceStencil() const { return stencil; }
 
   [[nodiscard]] bool guarded(const std::size_t cell) const {
     return guard[cell] != 0;
@@ -546,8 +582,8 @@ public:
   /// Records each wire once, including where paths share a cell.
   void occupy(const Path& path, const std::uint32_t wire) {
     for (const auto& point : path) {
-      if (std::cmp_less(point.x, width) && std::cmp_less(point.y, height)) {
-        const auto cell = index(point.x, point.y);
+      if (grid.contains(point.x, point.y)) {
+        const auto cell = grid.index(point.x, point.y);
         if (owners[cell] == NO_OWNER) {
           owners[cell] = wire;
         } else if (!holds(cell, wire)) {
@@ -560,8 +596,8 @@ public:
   /// Removes the wire while preserving all other owners.
   void vacate(const Path& path, const std::uint32_t wire) {
     for (const auto& point : path) {
-      if (std::cmp_less(point.x, width) && std::cmp_less(point.y, height)) {
-        const auto cell = index(point.x, point.y);
+      if (grid.contains(point.x, point.y)) {
+        const auto cell = grid.index(point.x, point.y);
         const auto found = extraOwners.find(cell);
         if (owners[cell] == wire) {
           if (found == extraOwners.end()) {
@@ -585,11 +621,6 @@ public:
   void discharge(const Path& path) { walk(path, -1); }
 
 private:
-  [[nodiscard]] std::size_t index(const std::uint32_t x,
-                                  const std::uint32_t y) const {
-    return (static_cast<std::size_t>(y) * static_cast<std::size_t>(width)) + x;
-  }
-
   /// Applies a change to every cell within the clearance of the path, once
   /// each. The disc of each step overlaps the disc of the step before
   /// wherever a path turns, and a cell charged twice for one wire would stay
@@ -602,54 +633,19 @@ private:
       std::ranges::fill(stamps, 0);
       pass = 1;
     }
-    bool started = false;
-    std::int64_t lastX = 0;
-    std::int64_t lastY = 0;
-    for (const auto& point : path) {
-      const auto x = static_cast<std::int64_t>(point.x);
-      const auto y = static_cast<std::int64_t>(point.y);
-      if (started) {
-        const auto sx = x - lastX;
-        const auto sy = y - lastY;
-        if (sx == 0 && sy == 0) {
-          continue;
-        }
-        if (sx >= -1 && sx <= 1 && sy >= -1 && sy <= 1) {
-          stamp(stencil.edge.at(static_cast<std::size_t>(sy + 1))
-                    .at(static_cast<std::size_t>(sx + 1)),
-                x, y, by);
-          lastX = x;
-          lastY = y;
-          continue;
-        }
-      }
-      stamp(stencil.full, x, y, by);
-      started = true;
-      lastX = x;
-      lastY = y;
-    }
+    alongDisc(grid, path, stencil,
+              [&](const std::int64_t x, const std::int64_t y) {
+                const auto cell = grid.index(static_cast<std::uint32_t>(x),
+                                             static_cast<std::uint32_t>(y));
+                if (stamps[cell] != pass) {
+                  stamps[cell] = pass;
+                  guard[cell] = static_cast<std::uint16_t>(guard[cell] + by);
+                }
+              });
   }
 
-  void stamp(const Stencil::Offsets& offsets, const std::int64_t cx,
-             const std::int64_t cy, const int by) {
-    for (const auto& [dx, dy] : offsets) {
-      const auto x = cx + dx;
-      const auto y = cy + dy;
-      if (x < 0 || y < 0 || x >= width || y >= height) {
-        continue;
-      }
-      const auto cell = static_cast<std::size_t>((y * width) + x);
-      if (stamps[cell] == pass) {
-        continue;
-      }
-      stamps[cell] = pass;
-      guard[cell] = static_cast<std::uint16_t>(guard[cell] + by);
-    }
-  }
-
+  grid::GridMetrics grid;
   Stencil stencil;
-  std::int64_t width = 0;
-  std::int64_t height = 0;
   std::vector<std::uint16_t> guard;
   std::vector<std::uint32_t> owners;
   std::unordered_map<std::size_t, std::vector<std::uint32_t>> extraOwners;
@@ -829,8 +825,6 @@ public:
                 .minRadius = BEND_RADIUS,
                 .bendPenalty = tuning.bendPenalty}),
         field(scene.router, tuning),
-        clearanceStencil(grid::stencilOf(
-            tuning.clearance, static_cast<double>(tuning.clearance))),
         corridor(scene.router.width, scene.router.height),
         proximity(scene.router.cells(), 0),
         haloSeen((scene.router.cells() + 63) / 64, 0) {
@@ -2164,7 +2158,7 @@ private:
     const auto width = static_cast<std::int64_t>(scene.router.width);
     const auto height = static_cast<std::int64_t>(scene.router.height);
     if (!couldMeet(wire, other)) {
-      alongDisc(cells, clearanceStencil,
+      alongDisc(scene.router, cells, field.clearanceStencil(),
                 [&](const std::int64_t x, const std::int64_t y) {
                   corridor.set(static_cast<std::size_t>((y * width) + x), true);
                 });
@@ -2174,7 +2168,7 @@ private:
     // with a cell of the other wire within the rule meets, judged at the
     // middle of the pair as conflictsIn() judges a laid way.
     for (const auto& point : cells) {
-      for (const auto& [dx, dy] : clearanceStencil.full) {
+      for (const auto& [dx, dy] : field.clearanceStencil().full) {
         const auto x = static_cast<std::int64_t>(point.x) + dx;
         const auto y = static_cast<std::int64_t>(point.y) + dy;
         if (x < 0 || y < 0 || x >= width || y >= height) {
@@ -2255,7 +2249,7 @@ private:
       if (!field.guarded(cell)) {
         continue;
       }
-      for (const auto& [dx, dy] : clearanceStencil.full) {
+      for (const auto& [dx, dy] : field.clearanceStencil().full) {
         if (static_cast<double>((dx * dx) + (dy * dy)) > limit) {
           continue;
         }
@@ -2277,52 +2271,6 @@ private:
       }
     }
     return found;
-  }
-
-  /// Applies something to every cell of a disc around every cell of a way,
-  /// once per step: the full disc at the first cell and the leading edge of
-  /// the disc at each step after it. Cells off the grid are skipped.
-  template <typename Apply>
-  void alongDisc(const Path& way, const Stencil& stencil,
-                 const Apply& apply) const {
-    const auto width = static_cast<std::int64_t>(scene.router.width);
-    const auto height = static_cast<std::int64_t>(scene.router.height);
-    const auto stamp = [&](const Stencil::Offsets& offsets,
-                           const std::int64_t cx, const std::int64_t cy) {
-      for (const auto& [dx, dy] : offsets) {
-        const auto x = cx + dx;
-        const auto y = cy + dy;
-        if (x >= 0 && y >= 0 && x < width && y < height) {
-          apply(x, y);
-        }
-      }
-    };
-    bool started = false;
-    std::int64_t lastX = 0;
-    std::int64_t lastY = 0;
-    for (const auto& point : way) {
-      const auto x = static_cast<std::int64_t>(point.x);
-      const auto y = static_cast<std::int64_t>(point.y);
-      if (started) {
-        const auto sx = x - lastX;
-        const auto sy = y - lastY;
-        if (sx == 0 && sy == 0) {
-          continue;
-        }
-        if (sx >= -1 && sx <= 1 && sy >= -1 && sy <= 1) {
-          stamp(stencil.edge.at(static_cast<std::size_t>(sy + 1))
-                    .at(static_cast<std::size_t>(sx + 1)),
-                x, y);
-          lastX = x;
-          lastY = y;
-          continue;
-        }
-      }
-      stamp(stencil.full, x, y);
-      started = true;
-      lastX = x;
-      lastY = y;
-    }
   }
 
   /// The disc of a whole number of cells, built once per radius.
@@ -2532,14 +2480,16 @@ private:
     const auto& stencil = stencilFor(k);
     const auto width = static_cast<std::int64_t>(scene.router.width);
     const bool meeting = couldMeet(wire, other);
-    alongDisc(kept, stencil, [&](const std::int64_t x, const std::int64_t y) {
-      const auto cell = static_cast<std::size_t>((y * width) + x);
-      if (meeting && !field.holds(cell, other.key) &&
-          meetAt(wire, other, static_cast<double>(x), static_cast<double>(y))) {
-        return;
-      }
-      corridor.set(cell, true);
-    });
+    alongDisc(scene.router, kept, stencil,
+              [&](const std::int64_t x, const std::int64_t y) {
+                const auto cell = static_cast<std::size_t>((y * width) + x);
+                if (meeting && !field.holds(cell, other.key) &&
+                    meetAt(wire, other, static_cast<double>(x),
+                           static_cast<double>(y))) {
+                  return;
+                }
+                corridor.set(cell, true);
+              });
   }
 
   /// The length-point clearance of one search: the band of every neighbor in
@@ -2628,7 +2578,7 @@ private:
       const auto radius = std::max<std::uint32_t>(
           1U, (k * (LENGTH_POINT_PRICE_STEPS - step + 1U)) /
                   LENGTH_POINT_PRICE_STEPS);
-      alongDisc(kept, stencilFor(radius),
+      alongDisc(scene.router, kept, stencilFor(radius),
                 [&](const std::int64_t x, const std::int64_t y) {
                   if (x < minX || y < minY || x > maxX || y > maxY) {
                     return;
@@ -2804,7 +2754,7 @@ private:
     }
     const auto width = static_cast<std::int64_t>(scene.router.width);
     haloCells.clear();
-    alongDisc(way, stencilFor(radius),
+    alongDisc(scene.router, way, stencilFor(radius),
               [&](const std::int64_t x, const std::int64_t y) {
                 const auto at = static_cast<std::size_t>((y * width) + x);
                 auto& word = haloSeen[at >> 6U];
@@ -2899,7 +2849,6 @@ private:
   routing::SearchScratch scratch;
   routing::DubinsRouter router;
   Field field;
-  Stencil clearanceStencil;
   std::map<std::uint32_t, Stencil> stencils;
   /// The cells closed to the search being laid.
   grid::BitGrid corridor;
@@ -3065,8 +3014,8 @@ void measureAnchorGap(Wire& wire, const ChipT& chip, const Scene& scene,
 // ------------------------------------------------------------- The artifact
 
 /// One wire as the artifact carries it.
-[[nodiscard]] std::unique_ptr<fba::FinalWireT>
-wireOf(const Wire& wire, const Driver& driver, const std::uint8_t verdict) {
+[[nodiscard]] std::unique_ptr<fba::FinalWireT> wireOf(const Wire& wire,
+                                                      const Driver& driver) {
   auto drawn = std::make_unique<fba::FinalWireT>();
   if (wire.drawn) {
     drawn->path.reserve(wire.way.size());
@@ -3076,36 +3025,9 @@ wireOf(const Wire& wire, const Driver& driver, const std::uint8_t verdict) {
     drawn->samples = driver.centerline(wire.way);
     drawn->length = routing::polylineLength(drawn->samples);
   }
-  drawn->verdict = static_cast<fba::FinalVerdict>(verdict);
   return drawn;
 }
 
-/// The wires of the ring and of the inner circuit, each in the order of its
-/// connections, with the verdicts against them.
-void wiresInto(std::vector<std::unique_ptr<fba::FinalWireT>>& ring,
-               std::vector<std::unique_ptr<fba::FinalWireT>>& inner,
-               const std::vector<Wire>& wires, const Driver& driver,
-               const std::vector<std::uint8_t>& verdicts) {
-  for (const auto& wire : wires) {
-    (wire.inner ? inner : ring)
-        .push_back(wireOf(wire, driver, verdicts[wire.key]));
-  }
-}
-
-/// What the stage had drawn at the end of a phase.
-[[nodiscard]] std::unique_ptr<fba::FinalPhaseT>
-snapshotOf(const std::string_view name, const std::vector<Wire>& wires,
-           const Driver& driver) {
-  auto phase = std::make_unique<fba::FinalPhaseT>();
-  phase->name = name;
-  wiresInto(phase->wires, phase->inner, wires, driver,
-            std::vector<std::uint8_t>(wires.size(), 0));
-  return phase;
-}
-
-/// Checks that the detail routing fits the run: drawn on the detail grid of
-/// the configuration, with one wire per connection of the assignment and of
-/// the Global stage.
 /// The capacity grid and the detail grid that the earlier steps planned on,
 /// without the masks of their scene. The stage refuses what buildScene()
 /// refuses about the chip and the grids.
@@ -3127,6 +3049,7 @@ plannedGridsOf(const ChipT& chip, const ConfigT& config) {
   return {capacity, capacity.refined(factor)};
 }
 
+/// Checks the Detail grid and wire counts against the earlier stages.
 void requireFittingDetail(const CapacityPlanT& capacity,
                           const grid::GridMetrics& planned,
                           const GlobalRoutingT& global,
@@ -3241,24 +3164,30 @@ public:
     extent->cell_width = scene.router.cellWidth;
     extent->cell_height = scene.router.cellHeight;
     routing.grid = std::move(extent);
-    routing.phases.push_back(snapshotOf(PRE_FEEDLINE_ROUTING, wires, driver));
 
     // What the stage came to, counted with every wire down, so that the
     // result says what the design-rule check finds.
     driver.sayResonatorLengths(wires);
     const auto fails = driver.failsOf(wires, every);
     const auto total = static_cast<std::uint32_t>(wires.size());
-    report.entry(Detail::Summary, PRE_FEEDLINE_ROUTING,
-                 Driver::phaseFigures(fails, total));
-    report.result(Driver::phaseFigures(fails, total), fails.broken);
+    const auto figures = Driver::phaseFigures(fails, total);
+    report.entry(Detail::Summary, PRE_FEEDLINE_ROUTING, figures);
+    report.result(figures, fails.broken);
     driver.tellFails("final routing", fails);
 
-    wiresInto(routing.wires, routing.inner, wires, driver, fails.verdicts);
+    auto phase = std::make_unique<fba::FinalPhaseT>();
+    phase->name = PRE_FEEDLINE_ROUTING;
     for (const auto& wire : wires) {
+      auto drawn = wireOf(wire, driver);
+      (wire.inner ? phase->inner : phase->wires)
+          .push_back(std::make_unique<fba::FinalWireT>(*drawn));
+      drawn->verdict = static_cast<fba::FinalVerdict>(fails.verdicts[wire.key]);
+      (wire.inner ? routing.inner : routing.wires).push_back(std::move(drawn));
       if (!wire.drawn && !wire.inner) {
         routing.unresolved.emplace_back(wire.slot);
       }
     }
+    routing.phases.push_back(std::move(phase));
     return routing;
   }
 };
