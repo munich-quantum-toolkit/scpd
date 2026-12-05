@@ -892,6 +892,23 @@ public:
     }
     std::vector<routing::PathSegment> segments;
     auto points = routing::samplePath(*primitives, way, way.front(), segments);
+    // Interior samples on a straight run add no geometry to the artifact.
+    std::size_t kept = 0;
+    for (const auto point : points) {
+      if (kept >= 2) {
+        const auto& a = points[kept - 2];
+        const auto& b = points[kept - 1];
+        const auto dx = b.x() - a.x();
+        const auto dy = b.y() - a.y();
+        const auto ex = point.x() - b.x();
+        const auto ey = point.y() - b.y();
+        if (dx * ey == dy * ex && dx * ex + dy * ey >= 0.0) {
+          --kept;
+        }
+      }
+      points[kept++] = point;
+    }
+    points.resize(kept);
     for (auto& point : points) {
       point = scene.router.toLayout(point.x(), point.y());
     }
@@ -1035,7 +1052,8 @@ public:
   /// Finds opposite diagonals through the same unit square. At subcell
   /// spacing the four corner cells can be far enough apart even though the
   /// two segments cross.
-  [[nodiscard]] std::vector<bool> crossingWires(const std::vector<Wire>& wires) const {
+  [[nodiscard]] std::vector<bool>
+  crossingWires(const std::vector<Wire>& wires) const {
     std::vector<bool> crossed(wires.size(), false);
     if (tuning.spacing >= 1.0) {
       return crossed;
@@ -1053,12 +1071,15 @@ public:
         }
         const auto x = std::min(a.x, b.x);
         const auto y = std::min(a.y, b.y);
-        const auto cell = static_cast<std::uint64_t>(y) * scene.router.width + x;
-        const auto key = 2 * cell + static_cast<unsigned>((a.x < b.x) == (a.y < b.y));
+        const auto cell =
+            static_cast<std::uint64_t>(y) * scene.router.width + x;
+        const auto key =
+            2 * cell + static_cast<unsigned>((a.x < b.x) == (a.y < b.y));
         const auto [first, last] = diagonals.equal_range(key ^ 1U);
         for (auto it = first; it != last; ++it) {
           const auto other = it->second;
-          if (other != wire.key && !meetAt(wire, wires[other], x + 0.5, y + 0.5)) {
+          if (other != wire.key &&
+              !meetAt(wire, wires[other], x + 0.5, y + 0.5)) {
             crossed[wire.key] = crossed[other] = true;
           }
         }
@@ -1092,7 +1113,8 @@ public:
       }
       ++fails.drawn;
       lift(wire);
-      const bool open = crossed[wire.key] || conflictsIn(wire.way, wire, wires) != 0;
+      const bool open =
+          crossed[wire.key] || conflictsIn(wire.way, wire, wires) != 0;
       place(wire);
       const auto length = needsLength(wire) ? lengthOf(wire.way) : 0.0;
       wire.tooShort =
@@ -1260,7 +1282,8 @@ private:
   [[nodiscard]] double leadLength() const {
     if (lead < 0.0) {
       const auto straight =
-          static_cast<double>(std::max(tuning.couplerLeadStraight, tuning.straightStart)) +
+          static_cast<double>(
+              std::max(tuning.couplerLeadStraight, tuning.straightStart)) +
           tuning.couplerLeadMargin;
       try {
         lead = routing::buildDogleg(*primitives, 0, 1, 0).cost + straight;
@@ -1852,7 +1875,8 @@ private:
   void resetPrices(const std::uint16_t price) {
     for (auto y = searchBox.minY; y <= searchBox.maxY; ++y) {
       const auto first = (y * scene.router.width) + searchBox.minX;
-      std::fill_n(proximity.begin() + first, searchBox.maxX - searchBox.minX + 1, price);
+      std::fill_n(proximity.begin() + first,
+                  searchBox.maxX - searchBox.minX + 1, price);
     }
   }
 
@@ -2738,15 +2762,20 @@ private:
         std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(minY)));
     const auto lastRow = std::min<std::int64_t>(
         height - 1, static_cast<std::int64_t>(std::ceil(maxY)));
-    std::vector<std::vector<double>> byRow(static_cast<std::size_t>(lastRow - firstRow + 1));
-    for (std::size_t i = 0, j = polygon.size() - 1; i < polygon.size(); j = i++) {
+    std::vector<std::vector<double>> byRow(
+        static_cast<std::size_t>(lastRow - firstRow + 1));
+    for (std::size_t i = 0, j = polygon.size() - 1; i < polygon.size();
+         j = i++) {
       const auto [xi, yi] = polygon[i];
       const auto [xj, yj] = polygon[j];
-      const auto first = std::max(firstRow, static_cast<std::int64_t>(std::min(yi, yj) - 0.5));
-      const auto end = std::min(lastRow + 1, static_cast<std::int64_t>(std::max(yi, yj) - 0.5));
+      const auto first =
+          std::max(firstRow, static_cast<std::int64_t>(std::min(yi, yj) - 0.5));
+      const auto end = std::min(
+          lastRow + 1, static_cast<std::int64_t>(std::max(yi, yj) - 0.5));
       for (auto y = first; y < end; ++y) {
         const auto scan = static_cast<double>(y) + 0.5;
-        byRow[static_cast<std::size_t>(y - firstRow)].push_back(xi + ((scan - yi) * (xj - xi) / (yj - yi)));
+        byRow[static_cast<std::size_t>(y - firstRow)].push_back(
+            xi + ((scan - yi) * (xj - xi) / (yj - yi)));
       }
     }
     for (auto y = firstRow; y <= lastRow; ++y) {
@@ -3271,12 +3300,12 @@ std::vector<std::string> finalProblems(const ChipT& chip,
   // Scaling a circular turn to rectangular cells gives an ellipse. Its
   // smallest radius of curvature is the minor semiaxis squared over the major.
   const auto [minor, major] = std::minmax(router.cellWidth, router.cellHeight);
-  const auto radius = FINAL_BEND_RADIUS * (minor / major) * minor;
-  if (config.rules->min_bend_radius > radius) {
+  const auto bendRadius = FINAL_BEND_RADIUS * (minor / major) * minor;
+  if (config.rules->min_bend_radius > bendRadius) {
     problems.push_back(std::format(
         "[design_rules] min_bend_radius {:g} is larger than the bend radius of "
         "the final step ({:g} layout units on {:g} {} {:g} cells)",
-        config.rules->min_bend_radius, radius, router.cellWidth, TIMES,
+        config.rules->min_bend_radius, bendRadius, router.cellWidth, TIMES,
         router.cellHeight));
   }
   for (const auto& [key, norm, limit] :

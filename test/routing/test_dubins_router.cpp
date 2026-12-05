@@ -619,6 +619,29 @@ TEST(DubinsRouter, WireProximitySteersThePathAway) {
   EXPECT_TRUE(leavesTheRidge(f.router.route(ACROSS, true)));
 }
 
+TEST(DubinsRouter, RoutesWithCostsAboveThe32BitRange) {
+  constexpr uint32_t width = 900;
+  SearchScratch scratch(width, 1);
+  auto primitives = std::make_shared<const MovePrimitives>(5);
+  DubinsRouter router(primitives, scratch, {.minRadius = 5});
+  grid::BitGrid free(width, 1);
+  const std::vector<uint16_t> prices(width,
+                                     std::numeric_limits<uint16_t>::max());
+  router.attachObstacles(&free);
+  router.attachCorridor(&free);
+  router.attachWireProximity(&prices);
+  const RoutingObjective across{
+      .source = {.x = 0, .y = 0, .heading = 6},
+      .target = {.x = width - 1, .y = 0, .heading = 6}};
+  for (const auto& path :
+       {router.route(across, true), router.routeOrthogonal(across, true)}) {
+    ASSERT_FALSE(path.empty());
+    EXPECT_TRUE(path.front().samePlace(across.source));
+    EXPECT_TRUE(path.back().samePlace(across.target));
+    EXPECT_EQ(countBends(path), 0U);
+  }
+}
+
 TEST(DubinsRouter, RoutingWithPenaltiesNeedsTheGrids) {
   Fixture f;
   f.router.attachWireProximity(nullptr);

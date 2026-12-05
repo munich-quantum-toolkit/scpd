@@ -357,6 +357,9 @@ std::vector<std::size_t> gapBehindIsland(const BitGrid& artwork,
     return onGrid(width, height, x, y) &&
            artwork.testCell(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
   };
+  if (!artworkAt(gap.center.x(), gap.center.y())) {
+    return {};
+  }
   const auto cellAt = [&](const int64_t k, const int64_t a) {
     return std::pair{static_cast<int64_t>(gap.center.x()) - (gap.step.x * k) +
                          (across.x * a),

@@ -374,7 +374,8 @@ TEST(PlanProblems, RefuseWhatTheFinalStepCannotDraw) {
   config.stages->final->wire_proximity_penalty_norm = 0.01;
   config.stages->final->static_proximity_penalty_norm = 0.01;
   const auto problems = planProblems(test::miniChip(), config, {"final"});
-  EXPECT_TRUE(mentions(problems, "min_bend_radius 0.5 is larger"));
+  EXPECT_TRUE(
+      mentions(problems, "[design_rules] min_bend_radius 0.5 is larger"));
   EXPECT_TRUE(mentions(problems, "[stages.final] router_cell_size 0.1 lays a "
                                  "router grid of "));
   EXPECT_TRUE(mentions(problems, "[stages.final] max_relaxation 6 and "

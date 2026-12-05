@@ -101,9 +101,9 @@ also shows the available crossing slots. Detail draws every wire as a coplanar
 waveguide over a band that illustrates spacing along the wire. The band follows
 the continuous path. Detail checks distances between discrete cell centers, so
 bands can overlap even when both wires pass. On rectangular cells the band width
-uses the smaller grid step. Final draws each sampled bend and connects the path to its ports over a band as
-wide as `min_wire_spacing`. In a browser, use the SVG's **Layers** panel to show
-or hide individual layers.
+uses the smaller grid step. Final draws each sampled bend and connects the path
+to its ports over a band as wide as `min_wire_spacing`. In a browser, use the
+SVG's **Layers** panel to show or hide individual layers.
 
 SVGs omit gates. The Capacity, Assignment, Corridor, and Detail views also omit
 the borders of fully enclosed partitions.
