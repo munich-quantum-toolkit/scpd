@@ -70,8 +70,8 @@ Planning through Detail does not use `min_bend_radius`,
 `target_resonator_length` and `resonator_length_tolerance`. Final uses
 `target_resonator_length` for the meander of a resonator. Final draws every bend
 with a radius of five router cells, and `plan` and `doctor` reject a
-`min_bend_radius` larger than five times `router_cell_size`. Final does not use
-`resonator_length_tolerance`.
+`min_bend_radius` larger than the smallest bend radius on the resolved grid.
+Final does not use `resonator_length_tolerance`.
 
 ## `[grid]`
 
@@ -84,9 +84,6 @@ over the same box, set in `[stages.final]`.
 | `capacity_cells_x` | `50`    | The cells of the capacity grid across the width of the chip; at least two                                                 |
 | `capacity_cells_y` | `0`     | The cells of the capacity grid across the height of the chip; `0` takes the aspect ratio, any other value is at least two |
 | `detail_factor`    | `30`    | The detail cells per capacity cell along each axis; at least one                                                          |
-
-Remove the deprecated `launcher_offset_x` and `launcher_offset_y` keys. `doctor`
-and `plan` warn when these keys are present.
 
 Multiply each capacity grid dimension by `detail_factor` to get the detail grid.
 The limit is 25,000,000 detail cells. Capacity uses about 120 bytes per cell, or
@@ -300,18 +297,20 @@ a Corridor failure.
 | `router_grid_snap`              | `50.0`    | The pitch of the lattice that the router grid lies on, in layout units; `0` or a whole multiple of `router_cell_size`               |
 
 Final draws every wire as a sequence of moves with a bend radius of five router
-cells, on the router grid of `router_cell_size` layout units. With
-`router_cell_size = 10.0`, a bend radius is 50 layout units and
+cells, on the router grid of `router_cell_size` layout units. With snapping
+enabled and `router_cell_size = 10.0`, a bend radius is 50 layout units and
 `min_wire_spacing = 185.0` spans 19 cells. The bend radius is a property of the
 move set, so a chip whose `min_bend_radius` is larger than five router cells
-needs a larger `router_cell_size`. `plan` and `doctor` reject such a chip. They
-also reject a penalty that comes to more than its limit on the router grid of
-the chip, and a `max_relaxation` and `length_point_clearance` whose priced discs
-hold more than 16 million cells together. With `min_wire_spacing = 185.0` on
-cells of 10 layout units, this limit allows a `max_relaxation` of at most 33.
-They also reject an `obstacle_penalty_reach`, `length_point_clearance`,
-`coupler_length` or `coupler_height` that spans more router cells than the width
-plus the height of the router grid.
+needs a larger `router_cell_size`. `plan` and `doctor` reject such a chip. With
+snapping disabled, rectangular cells scale a turn into an ellipse. For cell
+sides `a <= b`, its smallest radius is `5 * a * a / b`. They also reject a
+penalty that comes to more than its limit on the router grid of the chip, and a
+`max_relaxation` and `length_point_clearance` whose priced discs hold more than
+16 million cells together. With `min_wire_spacing = 185.0` on cells of 10 layout
+units, this limit allows a `max_relaxation` of at most 33. They also reject an
+`obstacle_penalty_reach`, `length_point_clearance`, `coupler_length` or
+`coupler_height` that spans more router cells than the width plus the height of
+the router grid.
 
 The router grid holds the obstacle spacing as a closed band around the artwork,
 and an approach band one wire spacing wide in front of every routable port, as

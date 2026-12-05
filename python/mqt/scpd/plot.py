@@ -37,18 +37,6 @@ if TYPE_CHECKING:
     from .flatbuffers.design.Chip import ChipT
     from .planning import PlanningGeometry
 
-#: The stages the command knows, and the phase in which each arrives.
-STAGES: dict[str, str] = {
-    "layout": "phase 1",
-    "capacity": "phase 3",
-    "global": "phase 3",
-    "assign": "phase 3",
-    "corridor": "phase 3",
-    "detail": "phase 4",
-    "final": "phase 4",
-    "aligned": "phase 4",
-}
-
 #: The substrate, as the two ends of a faint diagonal gradient.
 SUBSTRATE: tuple[str, str] = ("#f7f7f6", "#efeeeb")
 #: The blocked cells of the grid a plan was cut on, under the artwork.
@@ -456,9 +444,7 @@ def _wire_layers(
     # A zero-length segment gives a one-cell wire a visible round cap.
     kinds = tuple((name, [wire * 2 if len(wire) == 1 else wire for wire in wires]) for name, wires in kinds)
     if planning.clearance > 0 and any(wires for _, wires in kinds):
-        # A band one clearance wide around every wire, under the wires. The width is in layout
-        # units, because a clearance is a length on the chip. Two wires closer than the clearance
-        # are two bands that overlap, and the overlap reads darker.
+        # Overlapping bands shade the distance between continuous paths.
         bands = "".join(f'<path d="{polyline(wire)}"/>' for _, wires in kinds for wire in wires)
         parts.append(f'<g class="l-clearance">{bands}</g>')
     for name, wires in kinds:

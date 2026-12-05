@@ -360,8 +360,7 @@ TEST(PlanProblems, RefuseWhatTheFinalStepCannotDraw) {
   EXPECT_EQ(planProblems(test::miniChip(), config, allSteps()),
             std::vector<std::string>{
                 "[design_rules] min_bend_radius 60 is larger than the bend "
-                "radius of the final step, 5 router cells of 10 layout units "
-                "= 50; set [stages.final] router_cell_size to at least 12"});
+                "radius of the final step (50 layout units on 10 × 10 cells)"});
   // Only the final step draws bends.
   EXPECT_TRUE(planProblems(test::miniChip(), config, {"detail"}).empty());
 
@@ -375,7 +374,7 @@ TEST(PlanProblems, RefuseWhatTheFinalStepCannotDraw) {
   config.stages->final->wire_proximity_penalty_norm = 0.01;
   config.stages->final->static_proximity_penalty_norm = 0.01;
   const auto problems = planProblems(test::miniChip(), config, {"final"});
-  EXPECT_EQ(problems.size(), 5U);
+  EXPECT_TRUE(mentions(problems, "min_bend_radius 0.5 is larger"));
   EXPECT_TRUE(mentions(problems, "[stages.final] router_cell_size 0.1 lays a "
                                  "router grid of "));
   EXPECT_TRUE(mentions(problems, "[stages.final] max_relaxation 6 and "

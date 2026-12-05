@@ -55,6 +55,18 @@ TEST(BucketQueue, PopsInAscendingOrder) {
   }
   std::ranges::sort(pushed);
   EXPECT_EQ(popped, pushed);
+
+  struct WideEntry {
+    uint64_t f;
+  };
+  BucketQueue<WideEntry> wide;
+  constexpr uint64_t high = uint64_t{1} << 36U;
+  for (const auto offset : {2048U, 1024U, 0U, 1U}) {
+    wide.push({high + offset});
+  }
+  for (const auto offset : {0U, 1U, 1024U, 2048U}) {
+    EXPECT_EQ(wide.pop().f, high + offset);
+  }
 }
 
 TEST(BucketQueue, TwoPrioritiesOneFineBlockApartNeverShareABucket) {

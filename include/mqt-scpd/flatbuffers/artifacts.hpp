@@ -2483,13 +2483,14 @@ struct FinalWireT : public ::flatbuffers::NativeTable {
   std::vector<mqt::scpd::flatbuffers::geometry::RCoord> path{};
   double length = 0.0;
   mqt::scpd::flatbuffers::artifacts::FinalVerdict verdict = static_cast<mqt::scpd::flatbuffers::artifacts::FinalVerdict>(0);
+  std::vector<mqt::scpd::flatbuffers::geometry::Point> samples{};
 };
 
 /// One wire of the Final stage, cell by cell on the router grid.
 ///
 /// The cells are eight-connected and run from the cell the wire is fed at to
 /// the cell its target port is reached at. Each cell carries the heading of
-/// the move that leaves it, so that a reader can render the exact curves. A
+/// the move that leaves it. A
 /// wire that the stage could not draw carries no cells.
 struct FinalWire FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   typedef FinalWireT NativeTableType;
@@ -2501,7 +2502,8 @@ struct FinalWire FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
     VT_PATH = 4,
     VT_LENGTH = 6,
-    VT_VERDICT = 8
+    VT_VERDICT = 8,
+    VT_SAMPLES = 10
   };
   const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::geometry::RCoord *> *path() const {
     return GetPointer<const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::geometry::RCoord *> *>(VT_PATH);
@@ -2517,6 +2519,10 @@ struct FinalWire FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   mqt::scpd::flatbuffers::artifacts::FinalVerdict verdict() const {
     return static_cast<mqt::scpd::flatbuffers::artifacts::FinalVerdict>(GetField<uint8_t>(VT_VERDICT, 0));
   }
+  /// Samples of the routed centerline in layout coordinates, from source to target.
+  const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::geometry::Point *> *samples() const {
+    return GetPointer<const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::geometry::Point *> *>(VT_SAMPLES);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -2524,6 +2530,8 @@ struct FinalWire FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            verifier.VerifyVector(path()) &&
            VerifyField<double>(verifier, VT_LENGTH, 8) &&
            VerifyField<uint8_t>(verifier, VT_VERDICT, 1) &&
+           VerifyOffset(verifier, VT_SAMPLES) &&
+           verifier.VerifyVector(samples()) &&
            verifier.EndTable();
   }
   FinalWireT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -2544,6 +2552,9 @@ struct FinalWireBuilder {
   void add_verdict(mqt::scpd::flatbuffers::artifacts::FinalVerdict verdict) {
     fbb_.AddElement<uint8_t>(FinalWire::VT_VERDICT, static_cast<uint8_t>(verdict), 0);
   }
+  void add_samples(::flatbuffers::Offset<::flatbuffers::Vector<const mqt::scpd::flatbuffers::geometry::Point *>> samples) {
+    fbb_.AddOffset(FinalWire::VT_SAMPLES, samples);
+  }
   explicit FinalWireBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -2560,9 +2571,11 @@ inline ::flatbuffers::Offset<FinalWire> CreateFinalWire(
     ::flatbuffers::FlatBufferBuilder &_fbb,
     ::flatbuffers::Offset<::flatbuffers::Vector<const mqt::scpd::flatbuffers::geometry::RCoord *>> path = 0,
     double length = 0.0,
-    mqt::scpd::flatbuffers::artifacts::FinalVerdict verdict = static_cast<mqt::scpd::flatbuffers::artifacts::FinalVerdict>(0)) {
+    mqt::scpd::flatbuffers::artifacts::FinalVerdict verdict = static_cast<mqt::scpd::flatbuffers::artifacts::FinalVerdict>(0),
+    ::flatbuffers::Offset<::flatbuffers::Vector<const mqt::scpd::flatbuffers::geometry::Point *>> samples = 0) {
   FinalWireBuilder builder_(_fbb);
   builder_.add_length(length);
+  builder_.add_samples(samples);
   builder_.add_path(path);
   builder_.add_verdict(verdict);
   return builder_.Finish();
@@ -2577,13 +2590,16 @@ inline ::flatbuffers::Offset<FinalWire> CreateFinalWireDirect(
     ::flatbuffers::FlatBufferBuilder &_fbb,
     const std::vector<mqt::scpd::flatbuffers::geometry::RCoord> *path = nullptr,
     double length = 0.0,
-    mqt::scpd::flatbuffers::artifacts::FinalVerdict verdict = static_cast<mqt::scpd::flatbuffers::artifacts::FinalVerdict>(0)) {
+    mqt::scpd::flatbuffers::artifacts::FinalVerdict verdict = static_cast<mqt::scpd::flatbuffers::artifacts::FinalVerdict>(0),
+    const std::vector<mqt::scpd::flatbuffers::geometry::Point> *samples = nullptr) {
   auto path__ = path ? _fbb.CreateVectorOfStructs<mqt::scpd::flatbuffers::geometry::RCoord>(*path) : 0;
+  auto samples__ = samples ? _fbb.CreateVectorOfStructs<mqt::scpd::flatbuffers::geometry::Point>(*samples) : 0;
   return mqt::scpd::flatbuffers::artifacts::CreateFinalWire(
       _fbb,
       path__,
       length,
-      verdict);
+      verdict,
+      samples__);
 }
 
 ::flatbuffers::Offset<FinalWire> CreateFinalWire(::flatbuffers::FlatBufferBuilder &_fbb, const FinalWireT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -4157,7 +4173,8 @@ inline bool operator==(const FinalWireT &lhs, const FinalWireT &rhs) {
   return
       (lhs.path == rhs.path) &&
       (lhs.length == rhs.length) &&
-      (lhs.verdict == rhs.verdict);
+      (lhs.verdict == rhs.verdict) &&
+      (lhs.samples == rhs.samples);
 }
 
 inline bool operator!=(const FinalWireT &lhs, const FinalWireT &rhs) {
@@ -4177,6 +4194,7 @@ inline void FinalWire::UnPackTo(FinalWireT *_o, const ::flatbuffers::resolver_fu
   { auto _e = path(); if (_e) { _o->path.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->path[_i] = *_e->Get(_i); } } else { _o->path.resize(0); } }
   { auto _e = length(); _o->length = _e; }
   { auto _e = verdict(); _o->verdict = _e; }
+  { auto _e = samples(); if (_e) { _o->samples.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->samples[_i] = *_e->Get(_i); } } else { _o->samples.resize(0); } }
 }
 
 inline ::flatbuffers::Offset<FinalWire> CreateFinalWire(::flatbuffers::FlatBufferBuilder &_fbb, const FinalWireT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -4190,11 +4208,13 @@ inline ::flatbuffers::Offset<FinalWire> FinalWire::Pack(::flatbuffers::FlatBuffe
   auto _path = _fbb.CreateVectorOfStructs(_o->path);
   auto _length = _o->length;
   auto _verdict = _o->verdict;
+  auto _samples = _o->samples.size() ? _fbb.CreateVectorOfStructs(_o->samples) : 0;
   return mqt::scpd::flatbuffers::artifacts::CreateFinalWire(
       _fbb,
       _path,
       _length,
-      _verdict);
+      _verdict,
+      _samples);
 }
 
 
@@ -5143,19 +5163,22 @@ inline const ::flatbuffers::TypeTable *FinalWireTypeTable() {
   static const ::flatbuffers::TypeCode type_codes[] = {
     { ::flatbuffers::ET_SEQUENCE, 1, 0 },
     { ::flatbuffers::ET_DOUBLE, 0, -1 },
-    { ::flatbuffers::ET_UCHAR, 0, 1 }
+    { ::flatbuffers::ET_UCHAR, 0, 1 },
+    { ::flatbuffers::ET_SEQUENCE, 1, 2 }
   };
   static const ::flatbuffers::TypeFunction type_refs[] = {
     mqt::scpd::flatbuffers::geometry::RCoordTypeTable,
-    mqt::scpd::flatbuffers::artifacts::FinalVerdictTypeTable
+    mqt::scpd::flatbuffers::artifacts::FinalVerdictTypeTable,
+    mqt::scpd::flatbuffers::geometry::PointTypeTable
   };
   static const char * const names[] = {
     "path",
     "length",
-    "verdict"
+    "verdict",
+    "samples"
   };
   static const ::flatbuffers::TypeTable tt = {
-    ::flatbuffers::ST_TABLE, 3, type_codes, type_refs, nullptr, nullptr, names
+    ::flatbuffers::ST_TABLE, 4, type_codes, type_refs, nullptr, nullptr, names
   };
   return &tt;
 }

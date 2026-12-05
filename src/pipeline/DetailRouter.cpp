@@ -10,6 +10,7 @@
 
 #include "mqt-scpd/pipeline/DetailRouter.hpp"
 
+#include "CapacityGrid.hpp"
 #include "mqt-scpd/flatbuffers/artifacts.hpp"
 #include "mqt-scpd/flatbuffers/config.hpp"
 #include "mqt-scpd/flatbuffers/design.hpp"
@@ -84,29 +85,14 @@ constexpr std::uint32_t PENALTY_WEIGHT = 10;
 /// wire through a passage does not take its middle.
 constexpr std::uint32_t CROWDING_WEIGHT = 10;
 
-/// The parameters of the stage, with the defaults of the schema.
-struct Tuning {
-  /// How far a wire may move to either side of its path, in wire spacings.
-  std::uint32_t corridorSpacings = 4;
-  std::uint32_t rounds = 30;
-  std::uint32_t maxRelaxation = 30;
-  /// How far the obstacle penalty reaches, in layout units.
-  double penaltyReach = 185.0;
-  std::uint32_t penalty = 10;
-  std::uint32_t orderings = 16;
-};
+using flatbuffers::config::DetailParamsT;
 
-[[nodiscard]] Tuning tuningOf(const ConfigT& config) {
-  if (config.stages != nullptr && config.stages->detail != nullptr) {
-    const auto& params = *config.stages->detail;
-    return {.corridorSpacings = params.corridor_spacings,
-            .rounds = params.rounds,
-            .maxRelaxation = params.max_relaxation,
-            .penaltyReach = params.obstacle_penalty_reach,
-            .penalty = params.obstacle_penalty,
-            .orderings = params.orderings};
-  }
-  return {};
+/// The Detail parameters, with schema defaults when the section is absent.
+[[nodiscard]] const DetailParamsT& tuningOf(const ConfigT& config) {
+  static const DetailParamsT DEFAULTS;
+  return config.stages != nullptr && config.stages->detail != nullptr
+             ? *config.stages->detail
+             : DEFAULTS;
 }
 
 /// The reach of the obstacle cost in cells.
@@ -204,13 +190,15 @@ struct Query {
 class Canvas {
 public:
   Canvas(const grid::GridMetrics& metrics, grid::BitGrid blocked,
-         std::vector<PartitionLabel> labels, const Tuning& tuning)
+         std::vector<PartitionLabel> labels, const DetailParamsT& tuning)
       : gridMetrics(metrics), blockedCells(std::move(blocked)),
         cellLabels(std::move(labels)),
-        proximity(proximityOf(blockedCells,
-                              reachInCells(tuning.penaltyReach, metrics),
-                              tuning.penalty)),
+        proximity(proximityOf(
+            blockedCells, reachInCells(tuning.obstacle_penalty_reach, metrics),
+            tuning.obstacle_penalty)),
         cellOwners(blockedCells.size(), NO_OWNER),
+        downRight(metrics.width, metrics.height),
+        downLeft(metrics.width, metrics.height),
         crowding(blockedCells.size(), 0), guardedCells(blockedCells.size(), 0),
         guardCount(blockedCells.size(), 0), searchCost(blockedCells.size(), 0),
         searchState(blockedCells.size(), 0) {}
@@ -241,23 +229,51 @@ public:
     return !blockedCells.test(cell) && cellOwners[cell] == NO_OWNER;
   }
 
-  /// The wire whose diagonal a step from one cell to another crosses, or
-  /// none. Only a diagonal step crosses a wire, and only when that wire owns
-  /// both cells beside the step.
+  /// The wire that uses a diagonal between two neighboring rows.
+  [[nodiscard]] std::uint32_t diagonalOwner(const std::uint32_t a,
+                                            const std::uint32_t b) const {
+    const auto [upper, lower] = std::minmax(a, b);
+    const auto& edges = lower - upper > width() ? downRight : downLeft;
+    return edges.test(upper) ? owner(upper) : NO_OWNER;
+  }
+
+  /// The wire whose diagonal crosses a step of a blocker search.
   [[nodiscard]] std::uint32_t crossedBy(const std::uint32_t from,
                                         const std::uint32_t to) const {
-    const auto x = columnOf(to);
-    const auto y = rowOf(to);
-    const auto px = columnOf(from);
-    const auto py = rowOf(from);
-    if (x == px || y == py) {
+    const auto x = columnOf(from);
+    const auto nx = columnOf(to);
+    if (x == nx || rowOf(from) == rowOf(to)) {
       return NO_OWNER;
     }
-    const auto width = static_cast<std::int64_t>(gridMetrics.width);
-    const auto first = static_cast<std::uint32_t>((py * width) + x);
-    const auto second = static_cast<std::uint32_t>((y * width) + px);
-    return cellOwners[first] == cellOwners[second] ? cellOwners[first]
-                                                   : NO_OWNER;
+    return diagonalOwner(static_cast<std::uint32_t>(from - x + nx),
+                         static_cast<std::uint32_t>(to - nx + x));
+  }
+
+  /// Records or removes the diagonal edges of a path. Each bit belongs to
+  /// the upper endpoint, whose cell owner identifies the wire.
+  void markDiagonals(const std::span<const std::uint32_t> path,
+                     const bool present) {
+    for (std::size_t i = 1; i < path.size(); ++i) {
+      const auto [upper, lower] = std::minmax(path[i - 1], path[i]);
+      const auto delta = lower - upper;
+      if (delta != width() && rowOf(upper) != rowOf(lower)) {
+        auto& edges = delta > width() ? downRight : downLeft;
+        edges.set(upper, present);
+      }
+    }
+  }
+
+  /// Changes ownership of a piece while keeping its two reserved terminals.
+  void setPiece(const std::span<const std::uint32_t> path,
+                const std::uint32_t wire) {
+    markDiagonals(path, wire != NO_OWNER);
+    for (std::size_t i = 1; i + 1 < path.size(); ++i) {
+      if (wire == NO_OWNER) {
+        release(path[i]);
+      } else {
+        take(path[i], wire);
+      }
+    }
   }
 
   /// Gives a cell to a wire.
@@ -362,12 +378,6 @@ public:
         if (state >= (generation | CLOSED_BIT) || !admits(query, next)) {
           continue;
         }
-        // A diagonal step between two cells of one wire crosses that wire in
-        // copper. It is the only way two eight-connected paths cross without
-        // a shared cell, because the other wire then owns the opposite
-        // diagonal of the same two-by-two block. Two different wires on the
-        // two cells only pass close, which the clearance rule covers. A
-        // diagonal step past a blocked cell cuts the obstacle.
         auto charge =
             query.avoidObstacles
                 ? PENALTY_WEIGHT * static_cast<std::uint32_t>(proximity[next])
@@ -386,9 +396,7 @@ public:
           if (blockedCells.test(first) || blockedCells.test(second)) {
             continue;
           }
-          const auto crossed = cellOwners[first] == cellOwners[second]
-                                   ? cellOwners[first]
-                                   : NO_OWNER;
+          const auto crossed = diagonalOwner(first, second);
           if (crossed != NO_OWNER) {
             // A wire never crosses its own diagonal, at any cost: that is a
             // short in one wire. Nor does it cross a wire that is pinned.
@@ -410,6 +418,8 @@ public:
     }
     return std::nullopt;
   }
+
+  [[nodiscard]] bool hasClearance() const { return activeRule.pixels != 0; }
 
   /// Puts the clearance rule into force.
   ///
@@ -608,6 +618,8 @@ private:
   std::vector<PartitionLabel> cellLabels;
   std::vector<std::uint8_t> proximity;
   std::vector<std::uint32_t> cellOwners;
+  grid::BitGrid downRight;
+  grid::BitGrid downLeft;
   std::vector<std::uint8_t> crowding;
   /// The clearance rule in force, the cells whose clearance is guarded, and
   /// for each cell how many guarded wire cells lie within the clearance.
@@ -647,12 +659,6 @@ struct Wire {
   bool planned = false;
   /// Whether the wire has a path.
   bool drawn = false;
-  /// Whether the wire belongs to the inner circuit. Both kinds of wire share
-  /// one canvas and one clearance rule, so they share one list, and only the
-  /// artifact keeps them apart.
-  bool inner = false;
-  /// The index of the wire in its list of the artifact.
-  std::uint32_t slot = 0;
   /// How many of its cells lay within the clearance of another wire when the
   /// stage last placed it.
   std::uint32_t conflicts = 0;
@@ -673,7 +679,6 @@ struct Piece {
 struct Attempt {
   std::size_t drawn = 0;
   std::vector<std::vector<std::uint32_t>> paths;
-  std::vector<std::uint32_t> taken;
 };
 
 /// What the first pass drew: the pieces of every wire, and the cells of each
@@ -738,56 +743,6 @@ struct Mask {
   return std::abs(value - std::round(value)) < 0.25;
 }
 
-/// Checks that a plan was made on the detail grid that the stage rebuilds from
-/// the chip and the configuration.
-///
-/// @throws std::invalid_argument When the two grids differ.
-void requireSameGrid(const CapacityPlanT& plan,
-                     const grid::GridMetrics& detail) {
-  const auto* extent = plan.detail_grid.get();
-  if (extent == nullptr) {
-    throw std::invalid_argument("the capacity plan has no detail grid");
-  }
-  if (extent->width != detail.width || extent->height != detail.height ||
-      extent->origin != detail.origin ||
-      extent->cell_width != detail.cellWidth ||
-      extent->cell_height != detail.cellHeight) {
-    throw std::invalid_argument(std::format(
-        "the capacity plan was made on a detail grid of {}x{} cells of "
-        "{:.6g}x{:.6g} and the configuration asks for {}x{} cells of "
-        "{:.6g}x{:.6g}",
-        extent->width, extent->height, extent->cell_width, extent->cell_height,
-        detail.width, detail.height, detail.cellWidth, detail.cellHeight));
-  }
-}
-
-/// The partition of every cell of the detail grid.
-///
-/// No artifact stores the labels, but the first pass confines each search to
-/// one partition. The outlines of the plan run along cell edges, and a hole is
-/// a ring of its own, so the even-odd fill of the outlines gives the cells of
-/// each partition back.
-[[nodiscard]] std::vector<PartitionLabel>
-labelsOf(const CapacityPlanT& plan, const grid::GridMetrics& detail,
-         const Report& report) {
-  const auto progress = [&report] {
-    report.progress("rasterizing the partitions", "", 0, 0);
-  };
-  std::vector<grid::PartitionOutline> outlines;
-  for (const auto& partition : plan.partitions) {
-    for (const auto& ring : partition->outlines) {
-      grid::PartitionOutline outline{
-          .label = static_cast<PartitionLabel>(partition->label), .ring = {}};
-      outline.ring.reserve(ring->vertices.size());
-      for (const auto& vertex : ring->vertices) {
-        outline.ring.push_back(grid::layoutToCorner(detail, vertex));
-      }
-      outlines.push_back(std::move(outline));
-    }
-  }
-  return grid::rasterizePartitions(outlines, detail, progress);
-}
-
 /// The pixel A* detail router.
 class PixelAStarRouter final : public IDetailRouter {
 public:
@@ -798,22 +753,17 @@ public:
       const Report& report) const override {
     report.progress("rasterizing the chip", "", 0, 0);
     const auto scene = buildScene(chip, config);
-    requireSameGrid(capacity, scene.detail);
-    if (capacity.blocked_words != scene.blocked.words()) {
-      throw std::invalid_argument(
-          "the blocked cells of the capacity plan do not match the chip and "
-          "configuration; run the capacity step again");
-    }
+    requireCapacityGrid(capacity, scene);
     if (corridor.corridors.size() != assignment.connections.size()) {
       throw std::invalid_argument(
           std::format("the corridor routing holds {} and the assignment {}",
                       counted(corridor.corridors.size(), "corridor"),
                       counted(assignment.connections.size(), "connection")));
     }
-    const auto tuning = tuningOf(config);
+    const auto& tuning = tuningOf(config);
 
     Canvas canvas(scene.detail, scene.blocked,
-                  labelsOf(capacity, scene.detail, report), tuning);
+                  partitionLabelsOf(capacity, scene.detail, report), tuning);
 
     // The seed: each corridor cut into one piece per partition, each piece
     // searched inside its partition, and the pieces joined. A corridor is a
@@ -858,7 +808,7 @@ public:
         rule.spacing));
     // The band is a length in wire spacings, converted to cells on this grid.
     // It is at least one cell wide, also without a rule or with zero spacings.
-    const auto band = static_cast<std::uint64_t>(tuning.corridorSpacings) *
+    const auto band = static_cast<std::uint64_t>(tuning.corridor_spacings) *
                       grid::cellsFor(rule.spacing, scene.detail);
     const auto reach = static_cast<std::uint32_t>(std::clamp<std::uint64_t>(
         band, 1, std::max(canvas.width(), canvas.height())));
@@ -875,7 +825,7 @@ public:
                    verdict("too close", tooClose)},
                   unrouted + tooClose);
 
-    return artifactOf(scene.detail, wires, ring, global.connections.size());
+    return artifactOf(*capacity.detail_grid, wires, ring);
   }
 
 private:
@@ -930,7 +880,6 @@ private:
     const auto connections = corridor.corridors.size();
     std::vector<Wire> wires(connections);
     for (std::uint32_t index = 0; index < connections; ++index) {
-      wires[index].slot = index;
       if (corridor.corridors[index] == nullptr) {
         throw std::invalid_argument("corridor entry is missing");
       }
@@ -965,7 +914,7 @@ private:
       const auto& route = *corridor.corridors[index];
       wire.partitions.reserve(route.partitions.size());
       for (const auto partition : route.partitions) {
-        wire.partitions.push_back(static_cast<PartitionLabel>(partition));
+        wire.partitions.push_back(checkedPartitionLabel(partition));
       }
       wire.crossings.reserve(route.crossings.size());
       for (const auto& crossing : route.crossings) {
@@ -1114,10 +1063,7 @@ private:
       if (!found.has_value()) {
         continue;
       }
-      for (std::size_t cell = 1; cell + 1 < found->size(); ++cell) {
-        canvas.take((*found)[cell], piece.wire);
-        made.taken.push_back((*found)[cell]);
-      }
+      canvas.setPiece(*found, piece.wire);
       made.paths[at] = std::move(*found);
       ++made.drawn;
     }
@@ -1126,8 +1072,8 @@ private:
 
   /// Releases the cells an attempt took.
   static void undo(Canvas& canvas, const Attempt& made) {
-    for (const auto cell : made.taken) {
-      canvas.release(cell);
+    for (const auto& path : made.paths) {
+      canvas.setPiece(path, NO_OWNER);
     }
   }
 
@@ -1140,7 +1086,7 @@ private:
   /// attempt.
   [[nodiscard]] static Drawing
   drawInsidePartitions(Canvas& canvas, const std::vector<Wire>& wires,
-                       const Tuning& tuning, const Report& report) {
+                       const DetailParamsT& tuning, const Report& report) {
     Drawing drawing;
     drawing.pieces.resize(wires.size());
     drawing.paths.resize(wires.size());
@@ -1188,10 +1134,7 @@ private:
         // order back.
         undo(canvas, made);
         for (std::size_t at = 0; at < bestOrder.size(); ++at) {
-          const auto& path = best.paths[at];
-          for (std::size_t cell = 1; cell + 1 < path.size(); ++cell) {
-            canvas.take(path[cell], bestOrder[at].wire);
-          }
+          canvas.setPiece(best.paths[at], bestOrder[at].wire);
         }
       }
       for (std::size_t at = 0; at < bestOrder.size(); ++at) {
@@ -1219,9 +1162,7 @@ private:
       if (!found.has_value()) {
         continue;
       }
-      for (std::size_t cell = 1; cell + 1 < found->size(); ++cell) {
-        canvas.take((*found)[cell], wire);
-      }
+      canvas.setPiece(*found, wire);
       drawing.paths[wire][at] = std::move(*found);
     }
     return drawing.whole(wire);
@@ -1232,9 +1173,7 @@ private:
   static void giveUp(Canvas& canvas, Drawing& drawing,
                      const std::uint32_t wire) {
     for (auto& path : drawing.paths[wire]) {
-      for (std::size_t cell = 1; cell + 1 < path.size(); ++cell) {
-        canvas.release(path[cell]);
-      }
+      canvas.setPiece(path, NO_OWNER);
       path.clear();
     }
   }
@@ -1247,9 +1186,7 @@ private:
     drawing.paths = before.paths;
     for (std::uint32_t wire = 0; wire < drawing.paths.size(); ++wire) {
       for (const auto& path : drawing.paths[wire]) {
-        for (std::size_t cell = 1; cell + 1 < path.size(); ++cell) {
-          canvas.take(path[cell], wire);
-        }
+        canvas.setPiece(path, wire);
       }
     }
   }
@@ -1307,7 +1244,7 @@ private:
   /// so a swap that trades one piece for another is undone. The wires in the
   /// way are found again after each swap, because they change as wires move.
   static void placeWhatIsLeft(Canvas& canvas, Drawing& drawing,
-                              const Tuning& tuning) {
+                              const DetailParamsT& tuning) {
     for (std::uint32_t wire = 0; wire < drawing.pieces.size(); ++wire) {
       if (drawing.pieces[wire].empty() || drawing.whole(wire)) {
         continue;
@@ -1437,7 +1374,7 @@ private:
   /// without its corridor. Where that search fails too, the stage moves the
   /// wires in its way and draws them again after it.
   static void drawWhatIsLeftWhole(Canvas& canvas, std::vector<Wire>& wires,
-                                  const Tuning& tuning) {
+                                  const DetailParamsT& tuning) {
     for (std::uint32_t index = 0; index < wires.size(); ++index) {
       std::vector<std::uint32_t> busy;
       static_cast<void>(
@@ -1461,7 +1398,7 @@ private:
   /// @return Whether this call drew the wire.
   [[nodiscard]] static bool place(Canvas& canvas, std::vector<Wire>& wires,
                                   const std::uint32_t index,
-                                  const Tuning& tuning,
+                                  const DetailParamsT& tuning,
                                   const std::uint32_t chain,
                                   std::vector<std::uint32_t>& busy) {
     if (wires[index].drawn || !wires[index].planned) {
@@ -1475,7 +1412,8 @@ private:
     std::vector<std::uint32_t> out;
     busy.push_back(index);
 
-    for (std::uint32_t attempt = 0; attempt < tuning.maxRelaxation; ++attempt) {
+    for (std::uint32_t attempt = 0; attempt < tuning.max_relaxation;
+         ++attempt) {
       const auto blockers = inTheWayOf(canvas, wires, index);
       std::optional<std::uint32_t> next;
       for (const auto blocker : blockers) {
@@ -1517,6 +1455,7 @@ private:
         if (!saved[i].empty() && !wires[i].drawn) {
           wires[i].path = std::move(saved[i]);
           wires[i].drawn = true;
+          canvas.markDiagonals(wires[i].path, true);
           for (const auto cell : wires[i].path) {
             canvas.take(cell, i);
           }
@@ -1534,12 +1473,11 @@ private:
   /// @return Whether fewer wires than `left` are without a path afterwards.
   /// When not, the wire comes off the canvas again, so that the next attempt
   /// finds the wires in its way and does not follow the path it just took.
-  [[nodiscard]] static bool offer(Canvas& canvas, std::vector<Wire>& wires,
-                                  const std::uint32_t index,
-                                  const std::vector<std::uint32_t>& out,
-                                  const std::size_t left, const Tuning& tuning,
-                                  const std::uint32_t chain,
-                                  std::vector<std::uint32_t>& busy) {
+  [[nodiscard]] static bool
+  offer(Canvas& canvas, std::vector<Wire>& wires, const std::uint32_t index,
+        const std::vector<std::uint32_t>& out, const std::size_t left,
+        const DetailParamsT& tuning, const std::uint32_t chain,
+        std::vector<std::uint32_t>& busy) {
     if (!drawWhole(canvas, wires, index)) {
       return false;
     }
@@ -1579,6 +1517,7 @@ private:
     }
     wire.path = std::move(*found);
     wire.drawn = true;
+    canvas.markDiagonals(wire.path, true);
     for (const auto cell : wire.path) {
       canvas.take(cell, index);
     }
@@ -1588,6 +1527,7 @@ private:
   /// Takes a wire off the canvas. The wire keeps its feed and its target
   /// cell.
   static void vacate(Canvas& canvas, Wire& wire, const std::uint32_t index) {
+    canvas.markDiagonals(wire.path, false);
     for (const auto cell : wire.path) {
       canvas.release(cell);
     }
@@ -1694,7 +1634,7 @@ private:
   /// @return How many rounds ran.
   static std::uint32_t
   crossBoundaryRouting(Canvas& canvas, std::vector<Wire>& wires,
-                       const Tuning& tuning, const std::uint32_t ring,
+                       const DetailParamsT& tuning, const std::uint32_t ring,
                        const std::uint32_t reach, const Report& report) {
     Mask mask(canvas.cells());
     std::vector<std::uint8_t> steering(canvas.cells(), 0);
@@ -1740,7 +1680,8 @@ private:
   /// after releasing neighbors may still need another clearance sweep.
   [[nodiscard]] static bool
   reroute(Canvas& canvas, std::vector<Wire>& wires, const std::uint32_t index,
-          const Tuning& tuning, Mask& mask, std::vector<std::uint8_t>& steering,
+          const DetailParamsT& tuning, Mask& mask,
+          std::vector<std::uint8_t>& steering,
           std::vector<std::uint8_t>& settled, const bool forward,
           const std::uint32_t ring, const std::uint32_t reach) {
     const auto original = wires[index].path;
@@ -1763,12 +1704,12 @@ private:
     // one more each time. Where that is not enough, the wires behind it follow,
     // one at a time.
     std::vector<std::uint32_t> ripped;
-    if (!found.has_value() && tuning.maxRelaxation != 0 && wires.size() > 1) {
+    if (!found.has_value() && tuning.max_relaxation != 0 && wires.size() > 1) {
       steer(canvas, wires, index, original, ring, steering);
       query.steering = &steering;
       const auto count = static_cast<std::int64_t>(wires.size());
       const auto ahead = forward ? 1 : -1;
-      const auto limit = static_cast<std::int64_t>(tuning.maxRelaxation);
+      const auto limit = static_cast<std::int64_t>(tuning.max_relaxation);
       const auto aheadLimit = std::min(limit, count - 1);
       // Both walks wrap around the wire list. Stop before they meet.
       const auto behindLimit = std::min(limit, count - 1 - aheadLimit);
@@ -1781,7 +1722,10 @@ private:
         settled[other] = 0;
         ripped.push_back(other);
         letGo(canvas, wires[other]);
-        found = canvas.search(query);
+        // Releasing a guard can open a path only when the clearance binds.
+        if (canvas.hasClearance()) {
+          found = canvas.search(query);
+        }
       };
       for (std::int64_t step = 1; step <= aheadLimit && !found.has_value();
            ++step) {
@@ -1828,6 +1772,7 @@ private:
   static void lift(Canvas& canvas, std::vector<Wire>& wires,
                    const std::uint32_t index) {
     auto& wire = wires[index];
+    canvas.markDiagonals(wire.path, false);
     for (const auto cell : wire.path) {
       canvas.release(cell);
     }
@@ -1872,6 +1817,7 @@ private:
     }
     wire.path = path;
     wire.drawn = !path.empty();
+    canvas.markDiagonals(wire.path, true);
     for (const auto cell : wire.path) {
       canvas.occupy(cell, index);
     }
@@ -2058,88 +2004,47 @@ private:
                          static_cast<std::uint32_t>(scene.targetCell[at]));
     }
 
-    for (std::uint32_t index = 0; index < global.connections.size(); ++index) {
-      if (global.connections[index] == nullptr) {
+    for (const auto& connection : global.connections) {
+      if (connection == nullptr) {
         throw std::invalid_argument("inner connection is missing");
       }
-      const auto& connection = *global.connections[index];
       const auto at = static_cast<std::uint32_t>(wires.size());
-      auto& added = wires.emplace_back();
-      added.inner = true;
-      added.slot = index;
-      added.required = connection.source != nullptr;
-      if (!added.required) {
+      auto& wire = wires.emplace_back();
+      wire.required = connection->source != nullptr;
+      if (!wire.required) {
         continue;
       }
-      const auto source = cellOfPort.find(connection.source->index());
-      const auto target = cellOfPort.find(connection.target.index());
+      const auto source = cellOfPort.find(connection->source->index());
+      const auto target = cellOfPort.find(connection->target.index());
       if (source == cellOfPort.end() || target == cellOfPort.end() ||
           !canvas.standable(source->second) ||
           !canvas.standable(target->second)) {
         continue;
       }
-      auto& wire = wires[at];
       wire.feed = source->second;
       wire.target = target->second;
       wire.planned = true;
       canvas.take(wire.feed, at);
       canvas.take(wire.target, at);
-      auto found = canvas.search({.start = wire.feed,
-                                  .goal = wire.target,
-                                  .wire = at,
-                                  .avoidObstacles = true});
-      if (!found.has_value()) {
-        continue;
-      }
-      for (const auto cell : *found) {
-        canvas.take(cell, at);
-      }
-      wire.path = std::move(*found);
-      wire.drawn = true;
+      static_cast<void>(drawWhole(canvas, wires, at));
     }
   }
 
-  [[nodiscard]] static DetailRoutingT
-  artifactOf(const grid::GridMetrics& detail, const std::vector<Wire>& wires,
-             const std::uint32_t ring, const std::size_t inner) {
-    const auto wireOf = [&detail](const std::vector<std::uint32_t>& path) {
-      auto drawn = std::make_unique<fba::DetailWireT>();
-      drawn->path.reserve(path.size());
-      for (const auto cell : path) {
-        drawn->path.emplace_back(cell % detail.width, cell / detail.width);
-      }
-      return drawn;
-    };
-
+  [[nodiscard]] static DetailRoutingT artifactOf(const fba::GridExtentT& grid,
+                                                 const std::vector<Wire>& wires,
+                                                 const std::uint32_t ring) {
     DetailRoutingT routing;
-    auto extent = std::make_unique<fba::GridExtentT>();
-    extent->width = detail.width;
-    extent->height = detail.height;
-    extent->origin = detail.origin;
-    extent->cell_width = detail.cellWidth;
-    extent->cell_height = detail.cellHeight;
-    routing.grid = std::move(extent);
-
-    // One wire per connection of the assignment, in its order, and one per
-    // connection of the global routing, so a reader needs no key. A
-    // connection without a path is an empty wire, not a missing one.
-    const std::vector<std::uint32_t> nothing;
+    routing.grid = std::make_unique<fba::GridExtentT>(grid);
     routing.wires.reserve(ring);
-    for (std::uint32_t at = 0; at < ring; ++at) {
-      routing.wires.push_back(wireOf(nothing));
-    }
-    routing.inner.reserve(inner);
-    for (std::size_t at = 0; at < inner; ++at) {
-      routing.inner.push_back(wireOf(nothing));
-    }
-    for (const auto& wire : wires) {
-      if (!wire.drawn) {
-        continue;
+    routing.inner.reserve(wires.size() - ring);
+    for (std::size_t index = 0; index < wires.size(); ++index) {
+      auto wire = std::make_unique<fba::DetailWireT>();
+      wire->path.reserve(wires[index].path.size());
+      for (const auto cell : wires[index].path) {
+        wire->path.emplace_back(cell % grid.width, cell / grid.width);
       }
-      auto& into = wire.inner ? routing.inner : routing.wires;
-      if (wire.slot < into.size()) {
-        into[wire.slot] = wireOf(wire.path);
-      }
+      auto& output = index < ring ? routing.wires : routing.inner;
+      output.push_back(std::move(wire));
     }
     return routing;
   }

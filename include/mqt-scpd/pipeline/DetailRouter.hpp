@@ -46,8 +46,7 @@ namespace mqt::scpd::pipeline {
  * @brief Creates the pixel A* detail router.
  *
  * The router runs an eight-connected A* search on the detail grid. No two
- * wires share a cell, and no diagonal step passes between two cells of one
- * other wire, because in copper that step is a crossing.
+ * wires share a cell or use opposite diagonals of the same grid square.
  *
  * The router first draws a seed for every wire. It cuts the corridor of a
  * wire at its crossings into one piece per partition and searches each piece

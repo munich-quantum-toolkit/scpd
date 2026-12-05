@@ -38,8 +38,9 @@ if os.name == "nt":
 else:
     import fcntl
 
+from importlib.metadata import version
+
 from . import pyscpd
-from ._version import version as __version__
 from .chip import RUN_CHIP, chip_input_path, load_chip, read_chip_text
 from .config import load_config, parse_config, read_config_text, write_config
 from .console import Figure
@@ -167,12 +168,12 @@ def steps_until(stop_after: str | None) -> list[str]:
         The steps, in order.
 
     Raises:
-        RunError: If the name is not a step of this release.
+        RunError: If the name is not a planning step.
     """
     if not stop_after:
         return list(STEPS)
     if stop_after not in STEPS:
-        msg = f"'{stop_after}' is not a step of this release; the steps are {', '.join(STEPS)}"
+        msg = f"'{stop_after}' is not a planning step; the steps are {', '.join(STEPS)}"
         raise RunError(msg)
     return list(STEPS[: STEPS.index(stop_after) + 1])
 
@@ -269,10 +270,10 @@ class RunDirectory:
             The path, whether or not the file exists.
 
         Raises:
-            RunError: If the name is not a step of this release.
+            RunError: If the name is not a planning step.
         """
         if stage not in STAGE_FILES:
-            msg = f"'{stage}' is not a step of this release; the steps are {', '.join(STEPS)}"
+            msg = f"'{stage}' is not a planning step; the steps are {', '.join(STEPS)}"
             raise RunError(msg)
         return self.path / STAGE_FILES[stage]
 
@@ -662,7 +663,7 @@ class RunDirectory:
             What the step wrote.
 
         Raises:
-            RunError: If the name is not a step of this release, if an input of the step is missing, or
+            RunError: If the name is not a planning step, if an input of the step is missing, or
                 if an input of an earlier step has changed since that step wrote its artifact. A
                 refused step leaves the directory as it was.
         """
@@ -682,7 +683,7 @@ class RunDirectory:
                 raise RunError(msg)
             inputs.append(verified[earlier])
         packed = write_config(config)
-        producer = f"mqt-scpd {__version__}"
+        producer = f"mqt-scpd {version('mqt-scpd')}"
         level = min(max(verbosity, 0), 3)
         calls: dict[str, Callable[[], bytes]] = {
             "capacity": lambda: pyscpd.plan_capacity(chip, packed, producer, reporter, level),

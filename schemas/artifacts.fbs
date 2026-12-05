@@ -6,9 +6,8 @@
 //
 // Licensed under the MIT License
 
-// The stage artifacts of a run directory, 01-capacity.fb through
-// 07-geometry.fb. Owned by MQT::ScpdIO. A reader rebuilds any grid or router
-// state that is not part of the stored stage output.
+// MQT::ScpdIO owns the stage artifacts of a run directory. A reader rebuilds
+// grid and router state that the stage outputs omit.
 
 include "design.fbs";
 
@@ -285,7 +284,7 @@ enum FinalVerdict : ubyte (bit_flags) {
 ///
 /// The cells are eight-connected and run from the cell the wire is fed at to
 /// the cell its target port is reached at. Each cell carries the heading of
-/// the move that leaves it, so that a reader can render the exact curves. A
+/// the move that leaves it. A
 /// wire that the stage could not draw carries no cells.
 table FinalWire {
   path: [geometry.RCoord] (required);
@@ -296,6 +295,8 @@ table FinalWire {
   /// The verdicts against the wire, on the end state of the stage only. A
   /// phase snapshot carries none.
   verdict: FinalVerdict;
+  /// Samples of the routed centerline in layout coordinates, from source to target.
+  samples: [geometry.Point];
 }
 
 /// What the Final stage had drawn at the end of one of its phases.

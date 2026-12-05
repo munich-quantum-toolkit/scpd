@@ -91,11 +91,7 @@ constexpr std::uint32_t MAX_BEND_PRICE =
 
 /// The most a cell of the wire proximity holds.
 ///
-/// A move adds 100 times the value of its end cell, times the cells it
-/// sweeps, to a 32-bit cost that also carries the whole way behind it. At
-/// 4000 a way reaches the limit of the cost after about 10,000 such cells.
-/// Only the cells near a length point or a released wire come to such a
-/// price, and the ways of the benchmark chips cross few of them.
+/// Cap the sum of the lane, length-point and relaxation prices per cell.
 constexpr std::uint32_t CEILING = 4000;
 
 /// The most offsets that the discs of the stage may hold together.
@@ -529,26 +525,56 @@ public:
   [[nodiscard]] bool guarded(const std::size_t cell) const {
     return guard[cell] != 0;
   }
-  [[nodiscard]] std::uint32_t owner(const std::size_t cell) const {
-    return owners[cell];
+  template <typename Predicate>
+  [[nodiscard]] bool anyOwner(std::size_t cell,
+                              const Predicate& matches) const {
+    if (owners[cell] == NO_OWNER) {
+      return false;
+    }
+    if (matches(owners[cell])) {
+      return true;
+    }
+    const auto found = extraOwners.find(cell);
+    return found != extraOwners.end() &&
+           std::ranges::any_of(found->second, matches);
   }
 
-  /// Takes the copper of a wire, without its room.
+  [[nodiscard]] bool holds(std::size_t cell, std::uint32_t wire) const {
+    return anyOwner(cell, [wire](const auto owner) { return owner == wire; });
+  }
+
+  /// Records each wire once, including where paths share a cell.
   void occupy(const Path& path, const std::uint32_t wire) {
     for (const auto& point : path) {
       if (std::cmp_less(point.x, width) && std::cmp_less(point.y, height)) {
-        owners[index(point.x, point.y)] = wire;
+        const auto cell = index(point.x, point.y);
+        if (owners[cell] == NO_OWNER) {
+          owners[cell] = wire;
+        } else if (!holds(cell, wire)) {
+          extraOwners[cell].push_back(wire);
+        }
       }
     }
   }
 
-  /// Gives up the copper of a wire. A cell another wire holds stays its.
+  /// Removes the wire while preserving all other owners.
   void vacate(const Path& path, const std::uint32_t wire) {
     for (const auto& point : path) {
       if (std::cmp_less(point.x, width) && std::cmp_less(point.y, height)) {
         const auto cell = index(point.x, point.y);
+        const auto found = extraOwners.find(cell);
         if (owners[cell] == wire) {
-          owners[cell] = NO_OWNER;
+          if (found == extraOwners.end()) {
+            owners[cell] = NO_OWNER;
+          } else {
+            owners[cell] = found->second.back();
+            found->second.pop_back();
+          }
+        } else if (found != extraOwners.end()) {
+          std::erase(found->second, wire);
+        }
+        if (found != extraOwners.end() && found->second.empty()) {
+          extraOwners.erase(found);
         }
       }
     }
@@ -626,6 +652,7 @@ private:
   std::int64_t height = 0;
   std::vector<std::uint16_t> guard;
   std::vector<std::uint32_t> owners;
+  std::unordered_map<std::size_t, std::vector<std::uint32_t>> extraOwners;
   std::vector<std::uint32_t> stamps;
   std::uint32_t pass = 0;
 };
@@ -792,8 +819,8 @@ struct Fails {
 /// direction, and differs from another pass only in its parameters.
 class Driver {
 public:
-  Driver(const Scene& scene, const Tuning& tuning, Report report)
-      : scene(scene), tuning(tuning), report(std::move(report)),
+  Driver(const Scene& routingScene, const Tuning& settings, Report reporter)
+      : scene(routingScene), tuning(settings), report(std::move(reporter)),
         primitives(std::make_shared<const MovePrimitives>(BEND_RADIUS)),
         scratch(scene.router.width, scene.router.height),
         router(primitives, scratch,
@@ -858,22 +885,17 @@ public:
                     tuning.lengthPointPairs == 1 ? "" : "s"));
   }
 
-  /// The length of a way in layout units, as the sampler renders it.
-  [[nodiscard]] double lengthInUnits(const Path& way) const {
+  /// Samples the centerline in layout coordinates, including its bends.
+  [[nodiscard]] std::vector<fbg::Point> centerline(Path way) const {
     if (way.empty()) {
-      return 0.0;
+      return {};
     }
-    Path copy = way;
     std::vector<routing::PathSegment> segments;
-    const auto points =
-        routing::samplePath(*primitives, copy, copy.front(), segments);
-    double total = 0.0;
-    for (std::size_t at = 1; at < points.size(); ++at) {
-      total += std::hypot(
-          (points[at].x() - points[at - 1].x()) * scene.router.cellWidth,
-          (points[at].y() - points[at - 1].y()) * scene.router.cellHeight);
+    auto points = routing::samplePath(*primitives, way, way.front(), segments);
+    for (auto& point : points) {
+      point = scene.router.toLayout(point.x(), point.y());
     }
-    return total;
+    return points;
   }
 
   /// Sweeps the wires of a pass, drawing each one again from the way it has.
@@ -924,8 +946,8 @@ public:
         ++tried;
         won += attempt(wires, members, forward ? at : (total - 1 - at), forward,
                        pass)
-                   ? 1
-                   : 0;
+                   ? 1U
+                   : 0U;
       }
       // Unrouted is a wire without a way of its own; open is a wire whose
       // way is not settled, because a wire released it and it has not been
@@ -1010,12 +1032,49 @@ public:
                     pass.name, counted(failing, "wire"), left));
   }
 
+  /// Finds opposite diagonals through the same unit square. At subcell
+  /// spacing the four corner cells can be far enough apart even though the
+  /// two segments cross.
+  [[nodiscard]] std::vector<bool> crossingWires(const std::vector<Wire>& wires) const {
+    std::vector<bool> crossed(wires.size(), false);
+    if (tuning.spacing >= 1.0) {
+      return crossed;
+    }
+    std::unordered_multimap<std::uint64_t, std::uint32_t> diagonals;
+    for (const auto& wire : wires) {
+      if (!wire.drawn) {
+        continue;
+      }
+      for (std::size_t i = 1; i < wire.way.size(); ++i) {
+        const auto& a = wire.way[i - 1];
+        const auto& b = wire.way[i];
+        if (a.x == b.x || a.y == b.y) {
+          continue;
+        }
+        const auto x = std::min(a.x, b.x);
+        const auto y = std::min(a.y, b.y);
+        const auto cell = static_cast<std::uint64_t>(y) * scene.router.width + x;
+        const auto key = 2 * cell + static_cast<unsigned>((a.x < b.x) == (a.y < b.y));
+        const auto [first, last] = diagonals.equal_range(key ^ 1U);
+        for (auto it = first; it != last; ++it) {
+          const auto other = it->second;
+          if (other != wire.key && !meetAt(wire, wires[other], x + 0.5, y + 0.5)) {
+            crossed[wire.key] = crossed[other] = true;
+          }
+        }
+        diagonals.emplace(key, wire.key);
+      }
+    }
+    return crossed;
+  }
+
   /// Counts the fails of a set of wires with every wire down, by the test of
   /// the design-rule check. Each wire is counted with itself taken off,
   /// because a wire always lies within the rule of itself. The length of a
   /// resonator is measured here as the artifact measures it.
   [[nodiscard]] Fails failsOf(std::vector<Wire>& wires,
                               const std::vector<std::uint32_t>& members) {
+    const auto crossed = crossingWires(wires);
     Fails fails;
     fails.verdicts.assign(wires.size(), 0);
     const auto hold = [&fails](const Wire& wire, const fba::FinalVerdict bit) {
@@ -1033,7 +1092,7 @@ public:
       }
       ++fails.drawn;
       lift(wire);
-      const bool open = conflictsIn(wire.way, wire, wires) != 0;
+      const bool open = crossed[wire.key] || conflictsIn(wire.way, wire, wires) != 0;
       place(wire);
       const auto length = needsLength(wire) ? lengthOf(wire.way) : 0.0;
       wire.tooShort =
@@ -1085,7 +1144,7 @@ public:
         continue;
       }
       ++resonators;
-      const auto way = lengthInUnits(wire.way);
+      const auto way = routing::polylineLength(centerline(wire.way));
       const auto total = way + wire.anchorGapUnits;
       const auto required = requiredLength(wire, wire.way);
       const bool enough = lengthOf(wire.way) >= required;
@@ -1201,12 +1260,12 @@ private:
   [[nodiscard]] double leadLength() const {
     if (lead < 0.0) {
       const auto straight =
-          std::max(tuning.couplerLeadStraight, tuning.straightStart) +
+          static_cast<double>(std::max(tuning.couplerLeadStraight, tuning.straightStart)) +
           tuning.couplerLeadMargin;
       try {
-        lead = routing::buildDogleg(*primitives, 0, 1, straight).cost;
+        lead = routing::buildDogleg(*primitives, 0, 1, 0).cost + straight;
       } catch (const std::logic_error&) {
-        lead = static_cast<double>(straight);
+        lead = straight;
       }
     }
     return lead;
@@ -1431,8 +1490,16 @@ private:
       if (!wire.feasible || !wire.fixed.empty()) {
         continue;
       }
-      wire.fixed = router.straightStub(wire.objective.source, false,
-                                       startStubOf(wire, pass.straightStart));
+      const auto length = startStubOf(wire, pass.straightStart);
+      const auto& source = wire.objective.source;
+      const auto direction = routing::headingVector(source.heading);
+      const auto steps = static_cast<std::int64_t>(length);
+      if (!scene.router.contains(source.x + steps * direction.dx,
+                                 source.y + steps * direction.dy)) {
+        wire.feasible = false;
+        continue;
+      }
+      wire.fixed = router.straightStub(source, false, length);
       wire.fixed.push_back(wire.objective.target);
       if (!wire.placed) {
         field.charge(wire.fixed);
@@ -1515,7 +1582,7 @@ private:
     buildCorridor(wire, pass.reach);
     fence(wire, {&before, &after});
     closeLengthBands(wire, {&before, &after});
-    std::ranges::fill(proximity, 0);
+    resetPrices(0);
     priceLengthBands(wire, {&before, &after});
     priceFartherLengthBands(wires, members, slot);
   }
@@ -1780,6 +1847,15 @@ private:
     std::int64_t maxY = -1;
   };
 
+  /// Sets prices only where the current corridor can open cells. The box
+  /// includes both terminals and every cell of the fixed stub.
+  void resetPrices(const std::uint16_t price) {
+    for (auto y = searchBox.minY; y <= searchBox.maxY; ++y) {
+      const auto first = (y * scene.router.width) + searchBox.minX;
+      std::fill_n(proximity.begin() + first, searchBox.maxX - searchBox.minX + 1, price);
+    }
+  }
+
   /// The box of the way, the source, the target and the fixed places of a
   /// wire, grown by a reach and cut to the grid.
   [[nodiscard]] Box boxOf(const Wire& wire, const std::uint32_t reach) const {
@@ -1824,7 +1900,8 @@ private:
     if (wire.way.empty()) {
       return;
     }
-    const auto box = boxOf(wire, reach);
+    searchBox = boxOf(wire, reach);
+    const auto& box = searchBox;
     const auto width = static_cast<std::int64_t>(scene.router.width);
     const auto bx0 = box.minX;
     const auto by0 = box.minY;
@@ -2080,7 +2157,7 @@ private:
           continue;
         }
         const auto cell = static_cast<std::size_t>((y * width) + x);
-        if (field.owner(cell) != other.key &&
+        if (!field.holds(cell, other.key) &&
             meetAt(wire, other, static_cast<double>(point.x) + (0.5 * dx),
                    static_cast<double>(point.y) + (0.5 * dy))) {
           continue;
@@ -2163,17 +2240,16 @@ private:
         if (x < 0 || y < 0 || x >= width || y >= height) {
           continue;
         }
-        const auto owner =
-            field.owner(static_cast<std::size_t>((y * width) + x));
-        if (owner == NO_OWNER || owner == wire.key || owner >= wires.size()) {
-          continue;
+        const auto neighbor = static_cast<std::size_t>((y * width) + x);
+        if (field.anyOwner(neighbor, [&](const auto owner) {
+              return owner != wire.key && wires[owner].drawn &&
+                     !meetAt(wire, wires[owner],
+                             0.5 * static_cast<double>(point.x + x),
+                             0.5 * static_cast<double>(point.y + y));
+            })) {
+          ++found;
+          break;
         }
-        if (meetAt(wire, wires[owner], 0.5 * static_cast<double>(point.x + x),
-                   0.5 * static_cast<double>(point.y + y))) {
-          continue;
-        }
-        ++found;
-        break;
       }
     }
     return found;
@@ -2434,7 +2510,7 @@ private:
     const bool meeting = couldMeet(wire, other);
     alongDisc(kept, stencil, [&](const std::int64_t x, const std::int64_t y) {
       const auto cell = static_cast<std::size_t>((y * width) + x);
-      if (meeting && field.owner(cell) != other.key &&
+      if (meeting && !field.holds(cell, other.key) &&
           meetAt(wire, other, static_cast<double>(x), static_cast<double>(y))) {
         return;
       }
@@ -2547,7 +2623,7 @@ private:
           continue;
         }
         const auto cell = static_cast<std::size_t>((y * width) + x);
-        if (meeting && field.owner(cell) != other.key &&
+        if (meeting && !field.holds(cell, other.key) &&
             meetAt(wire, other, static_cast<double>(x),
                    static_cast<double>(y))) {
           continue;
@@ -2596,7 +2672,7 @@ private:
     const auto& before = wires[ringNeighbour(members, slot, -1)];
     const auto& after = wires[ringNeighbour(members, slot, 1)];
     const auto price = tuning.wireProximityPenalty;
-    std::ranges::fill(proximity, price);
+    resetPrices(price);
     fillLane(wire.way, before.way, after.way, price);
 
     const auto neighbour =
@@ -2662,18 +2738,19 @@ private:
         std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(minY)));
     const auto lastRow = std::min<std::int64_t>(
         height - 1, static_cast<std::int64_t>(std::ceil(maxY)));
-    std::vector<double> crossings;
-    for (std::int64_t y = firstRow; y <= lastRow; ++y) {
-      const auto scan = static_cast<double>(y) + 0.5;
-      crossings.clear();
-      for (std::size_t i = 0, j = polygon.size() - 1; i < polygon.size();
-           j = i++) {
-        const auto [xi, yi] = polygon[i];
-        const auto [xj, yj] = polygon[j];
-        if ((yi > scan) != (yj > scan)) {
-          crossings.push_back(xi + ((scan - yi) * (xj - xi) / (yj - yi)));
-        }
+    std::vector<std::vector<double>> byRow(static_cast<std::size_t>(lastRow - firstRow + 1));
+    for (std::size_t i = 0, j = polygon.size() - 1; i < polygon.size(); j = i++) {
+      const auto [xi, yi] = polygon[i];
+      const auto [xj, yj] = polygon[j];
+      const auto first = std::max(firstRow, static_cast<std::int64_t>(std::min(yi, yj) - 0.5));
+      const auto end = std::min(lastRow + 1, static_cast<std::int64_t>(std::max(yi, yj) - 0.5));
+      for (auto y = first; y < end; ++y) {
+        const auto scan = static_cast<double>(y) + 0.5;
+        byRow[static_cast<std::size_t>(y - firstRow)].push_back(xi + ((scan - yi) * (xj - xi) / (yj - yi)));
       }
+    }
+    for (auto y = firstRow; y <= lastRow; ++y) {
+      auto& crossings = byRow[static_cast<std::size_t>(y - firstRow)];
       std::ranges::sort(crossings);
       for (std::size_t at = 0; at + 1 < crossings.size(); at += 2) {
         const auto from = std::max<std::int64_t>(
@@ -2802,6 +2879,7 @@ private:
   std::vector<std::uint64_t> haloSeen;
   std::vector<std::size_t> haloCells;
   BandWords bandWords;
+  Box searchBox;
   routing::PathLoopScratch loopScratch;
   CouplerBox couplerBox;
   mutable double lead = -1.0;
@@ -2966,7 +3044,8 @@ wireOf(const Wire& wire, const Driver& driver, const std::uint8_t verdict) {
     for (const auto& point : wire.way) {
       drawn->path.emplace_back(point.x, point.y, point.heading);
     }
-    drawn->length = driver.lengthInUnits(wire.way);
+    drawn->samples = driver.centerline(wire.way);
+    drawn->length = routing::polylineLength(drawn->samples);
   }
   drawn->verdict = static_cast<fba::FinalVerdict>(verdict);
   return drawn;
@@ -3053,6 +3132,11 @@ void requireFittingDetail(const CapacityPlanT& capacity,
     throw std::invalid_argument(
         "the assignment does not hold one feed and one launcher per "
         "connection");
+  }
+  if (std::ranges::any_of(assignment.connections, [](const auto& connection) {
+        return connection == nullptr;
+      })) {
+    throw std::invalid_argument("the assignment misses a ring connection");
   }
   for (const auto& wire : detail.wires) {
     if (wire == nullptr) {
@@ -3179,14 +3263,21 @@ std::vector<std::string> finalProblems(const ChipT& chip,
                                    cellSize, router.width, TIMES, router.height,
                                    cells, MAX_ROUTER_CELLS));
   }
-  const auto radius = FINAL_BEND_RADIUS * cellSize;
+  if (std::max(router.width, router.height) >
+      std::numeric_limits<std::uint16_t>::max()) {
+    problems.emplace_back(
+        "[stages.final] the router grid exceeds 65535 cells per axis");
+  }
+  // Scaling a circular turn to rectangular cells gives an ellipse. Its
+  // smallest radius of curvature is the minor semiaxis squared over the major.
+  const auto [minor, major] = std::minmax(router.cellWidth, router.cellHeight);
+  const auto radius = FINAL_BEND_RADIUS * (minor / major) * minor;
   if (config.rules->min_bend_radius > radius) {
     problems.push_back(std::format(
         "[design_rules] min_bend_radius {:g} is larger than the bend radius of "
-        "the final step, {} router cells of {:g} layout units = {:g}; set "
-        "[stages.final] router_cell_size to at least {:g}",
-        config.rules->min_bend_radius, FINAL_BEND_RADIUS, cellSize, radius,
-        config.rules->min_bend_radius / FINAL_BEND_RADIUS));
+        "the final step ({:g} layout units on {:g} {} {:g} cells)",
+        config.rules->min_bend_radius, radius, router.cellWidth, TIMES,
+        router.cellHeight));
   }
   for (const auto& [key, norm, limit] :
        {std::tuple{"bend_penalty_norm", params.bend_penalty_norm,

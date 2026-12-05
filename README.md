@@ -76,7 +76,7 @@ To support this endeavor, please consider:
   requests
 - Citing the MQT in your publications (see [Cite This](#cite-this))
 - Citing our research in your publications (see
-  [References](https://mqt.readthedocs.io/projects/scpd/en/latest/references.html))
+  [References](https://mqt.readthedocs.io/projects/scpd/latest/references.html))
 - Using the MQT in research and teaching, and sharing feedback and use cases
 - Sponsoring us on GitHub: <https://github.com/sponsors/munich-quantum-toolkit>
 
@@ -118,8 +118,8 @@ mqt-scpd plan -c planar-superconducting-pd/inputs/9q/config.toml -o runs/9q
 ```
 
 The
-[benchmark guide](https://mqt.readthedocs.io/projects/scpd/en/latest/benchmarks.html)
-describes the chips and what the current release does with them.
+[benchmark guide](https://mqt.readthedocs.io/projects/scpd/latest/benchmarks.html)
+describes the chips and how to plan and draw them.
 
 **Detailed documentation and examples are available at
 [ReadTheDocs](https://mqt.readthedocs.io/projects/scpd).**

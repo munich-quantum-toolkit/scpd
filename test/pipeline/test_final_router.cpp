@@ -175,6 +175,14 @@ TEST(FinalRouter, DrawsEveryWireOfTheFixture) {
   ASSERT_FALSE(routing.wires.empty());
   for (const auto& [name, wire] : wiresOf(routing.wires, routing.inner)) {
     EXPECT_FALSE(wire->path.empty()) << name;
+    ASSERT_GE(wire->samples.size(), 2U) << name;
+    double length = 0.0;
+    for (std::size_t i = 1; i < wire->samples.size(); ++i) {
+      const auto& a = wire->samples[i - 1];
+      const auto& b = wire->samples[i];
+      length += std::hypot(b.x() - a.x(), b.y() - a.y());
+    }
+    EXPECT_DOUBLE_EQ(wire->length, length) << name;
     EXPECT_FALSE(holds(*wire, FinalVerdict::Unrouted)) << name;
     EXPECT_FALSE(holds(*wire, FinalVerdict::Open)) << name;
     EXPECT_FALSE(holds(*wire, FinalVerdict::Loop)) << name;
@@ -507,6 +515,8 @@ TEST(FinalRouter, RefusesABendRadiusLargerThanItsMoveSet) {
 TEST(FinalRouter, RefusesADetailRoutingOfAnotherAssignment) {
   auto planned = planMini();
   ASSERT_FALSE(planned.detail.wires.empty());
+  planned.assignment.connections.front().reset();
+  EXPECT_NE(refusalOf(planned).find("ring connection"), std::string::npos);
   planned.detail.wires.pop_back();
 
   EXPECT_NE(refusalOf(planned).find("detail routing holds"), std::string::npos);

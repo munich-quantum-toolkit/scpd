@@ -50,6 +50,7 @@ bool everywhere(const uint32_t /*x*/, const uint32_t /*y*/) { return true; }
 
 TEST(MeanderInsertion, LeavesAWayThatIsLongEnoughAsItIs) {
   auto way = straightWay();
+  way.insert(way.begin(), way.front());
   const auto before = way;
   const auto result = insertMeander(primitives(), way, 150.0, everywhere,
                                     optionsOf(), freePrice);
