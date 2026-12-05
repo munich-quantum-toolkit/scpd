@@ -624,7 +624,7 @@ TEST(DubinsRouter, RoutesWithCostsAboveThe32BitRange) {
   SearchScratch scratch(width, 1);
   auto primitives = std::make_shared<const MovePrimitives>(5);
   DubinsRouter router(primitives, scratch, {.minRadius = 5});
-  grid::BitGrid free(width, 1);
+  const grid::BitGrid free(width, 1);
   const std::vector<uint16_t> prices(width,
                                      std::numeric_limits<uint16_t>::max());
   router.attachObstacles(&free);
