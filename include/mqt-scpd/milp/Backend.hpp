@@ -117,9 +117,9 @@ public:
    * @param options What the solve may spend, and where it reports.
    * @return The solution. A model that cannot be solved is a status, never an
    * exception.
-   * @throws Whatever an observer of @p options throws. A backend that hands
-   * the model to another program also throws what that hand-over throws, as
-   * makeMpsBackend() says.
+   * @note Exceptions from observers of @p options propagate to the caller. A
+   * backend that hands the model to another program also throws what that
+   * hand-over throws, as makeMpsBackend() says.
    */
   [[nodiscard]] virtual Solution solve(const Model& model,
                                        const SolveOptions& options) const = 0;
@@ -218,7 +218,7 @@ resolveBackend(BackendChoice choice);
  * @return The solution.
  * @throws std::runtime_error When @c External is chosen and no external
  * backend is registered.
- * @throws Whatever the backend throws, as ISolverBackend::solve() says.
+ * @note Exceptions from ISolverBackend::solve() propagate to the caller.
  */
 [[nodiscard]] MQT_SCPD_MILP_EXPORT Solution solve(
     const Model& model, BackendChoice choice, const SolveOptions& options = {});
