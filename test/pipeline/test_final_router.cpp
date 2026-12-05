@@ -104,15 +104,16 @@ std::string refusalOf(const Planned& planned,
 /// Every wire of a set of wires, the ring first and then the inner circuit,
 /// with its name for a failure message.
 std::vector<std::pair<std::string, const FinalWireT*>>
-wiresOf(const std::vector<std::unique_ptr<FinalWireT>>& ring,
-        const std::vector<std::unique_ptr<FinalWireT>>& inner) {
+wiresOf(const FinalRoutingT& routing) {
   std::vector<std::pair<std::string, const FinalWireT*>> wires;
-  wires.reserve(ring.size() + inner.size());
-  for (std::size_t index = 0; index < ring.size(); ++index) {
-    wires.emplace_back(std::format("wire {}", index), ring[index].get());
+  wires.reserve(routing.wires.size() + routing.inner.size());
+  for (std::size_t index = 0; index < routing.wires.size(); ++index) {
+    wires.emplace_back(std::format("wire {}", index),
+                       routing.wires[index].get());
   }
-  for (std::size_t index = 0; index < inner.size(); ++index) {
-    wires.emplace_back(std::format("inner wire {}", index), inner[index].get());
+  for (std::size_t index = 0; index < routing.inner.size(); ++index) {
+    wires.emplace_back(std::format("inner wire {}", index),
+                       routing.inner[index].get());
   }
   return wires;
 }
@@ -129,7 +130,6 @@ grid::GridMetrics gridOf(const FinalRoutingT& routing) {
 /// What a report receives, by kind.
 struct Spoken {
   std::vector<std::pair<Detail, std::string>> entries;
-  std::vector<std::vector<Figure>> entryFigures;
   std::vector<std::vector<Figure>> results;
   std::vector<std::optional<std::uint64_t>> fails;
   std::vector<std::string> lines;
@@ -144,9 +144,8 @@ struct Spoken {
              },
          .entry =
              [this](const Detail level, const std::string_view label,
-                    const std::vector<Figure>& figures) {
+                    const std::vector<Figure>& /*figures*/) {
                entries.emplace_back(level, std::string(label));
-               entryFigures.push_back(figures);
              },
          .result =
              [this](const std::vector<Figure>& figures,
@@ -173,7 +172,7 @@ TEST(FinalRouter, DrawsEveryWireOfTheFixture) {
   ASSERT_EQ(routing.wires.size(), planned.assignment.connections.size());
   ASSERT_EQ(routing.inner.size(), planned.global.connections.size());
   ASSERT_FALSE(routing.wires.empty());
-  for (const auto& [name, wire] : wiresOf(routing.wires, routing.inner)) {
+  for (const auto& [name, wire] : wiresOf(routing)) {
     EXPECT_FALSE(wire->path.empty()) << name;
     ASSERT_GE(wire->samples.size(), 2U) << name;
     double length = 0.0;
@@ -209,7 +208,7 @@ TEST(FinalRouter, RunsEveryWireOverNeighboringCellsFromItsFeedToItsTarget) {
   const auto routing = routeMini(planned);
   const auto router = gridOf(routing);
 
-  for (const auto& [name, wire] : wiresOf(routing.wires, routing.inner)) {
+  for (const auto& [name, wire] : wiresOf(routing)) {
     const auto& path = wire->path;
     for (std::size_t step = 0; step < path.size(); ++step) {
       ASSERT_TRUE(router.contains(path[step].x(), path[step].y()))
@@ -242,7 +241,7 @@ TEST(FinalRouter, KeepsTheWireSpacingBetweenWiresThatDoNotMeet) {
   const auto router = gridOf(routing);
   const auto spacing = test::miniConfig().rules->min_wire_spacing /
                        std::min(router.cellWidth, router.cellHeight);
-  const auto wires = wiresOf(routing.wires, routing.inner);
+  const auto wires = wiresOf(routing);
   // Two wires meet where an end of one lies within the clearance of an end
   // of the other; the rule does not bind within one and a half clearances of
   // such ends, as the design-rule check exempts them.
@@ -292,7 +291,6 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
   const auto config = test::miniConfig();
   const auto router = gridOf(routing);
   std::size_t resonators = 0;
-  std::size_t meandered = 0;
   std::size_t shortOnes = 0;
   for (std::size_t index = 0; index < routing.wires.size(); ++index) {
     const auto& connection = *planned.assignment.connections[index];
@@ -318,12 +316,11 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
     } else {
       EXPECT_GE(total, config.rules->target_resonator_length - 1e-6)
           << "wire " << index;
-      ++meandered;
     }
   }
   // The fixture has room for the meander of one of its two resonators.
   EXPECT_EQ(resonators, 2U);
-  EXPECT_EQ(meandered, 1U);
+  EXPECT_EQ(shortOnes, 1U);
   // The report line of a resonator measures it as its verdict does.
   EXPECT_EQ(std::ranges::count_if(spoken.lines,
                                   [](const std::string& line) {
@@ -345,8 +342,7 @@ TEST(FinalRouter, CountsAShortResonatorAsAVerdictAndNotAsAFail) {
       });
   ASSERT_EQ(shortOnes, 1);
   ASSERT_EQ(spoken.results.size(), 1U);
-  ASSERT_TRUE(spoken.fails.front().has_value());
-  EXPECT_EQ(*spoken.fails.front(), 0U);
+  EXPECT_EQ(spoken.fails.front(), 0U);
   EXPECT_TRUE(
       std::ranges::any_of(spoken.results.front(), [](const Figure& figure) {
         return figure.text == "short 1";
@@ -360,15 +356,16 @@ TEST(FinalRouter, SnapshotsThePreFeedlineRouting) {
   ASSERT_EQ(routing.phases.size(), 1U);
   const auto& phase = *routing.phases.front();
   EXPECT_EQ(phase.name, PRE_FEEDLINE_ROUTING);
-  ASSERT_EQ(phase.wires.size(), routing.wires.size());
-  ASSERT_EQ(phase.inner.size(), routing.inner.size());
-  // The phase is the last one, so its snapshot holds the ways of the end
-  // state. A snapshot carries no verdict.
-  for (std::size_t index = 0; index < routing.wires.size(); ++index) {
-    EXPECT_EQ(phase.wires[index]->path, routing.wires[index]->path);
-    EXPECT_EQ(phase.wires[index]->length, routing.wires[index]->length);
-    EXPECT_EQ(phase.wires[index]->verdict, FinalVerdict::NONE);
-  }
+  const auto checkWires = [](const auto& snapshot, const auto& final) {
+    ASSERT_EQ(snapshot.size(), final.size());
+    for (std::size_t i = 0; i < final.size(); ++i) {
+      auto expected = *final[i];
+      expected.verdict = FinalVerdict::NONE;
+      EXPECT_EQ(*snapshot[i], expected) << i;
+    }
+  };
+  checkWires(phase.wires, routing.wires);
+  checkWires(phase.inner, routing.inner);
 }
 
 TEST(FinalRouter, WritesAnArtifactThatPassesValidation) {
@@ -395,13 +392,12 @@ TEST(FinalRouter, ReportsItsPhaseAndItsResultOnce) {
 
   const auto total = routing.wires.size() + routing.inner.size();
   const auto drawn = std::format("drawn {}/{}", total, total);
-  EXPECT_TRUE(std::ranges::any_of(spoken.entries, [](const auto& entry) {
-    return entry == std::pair{Detail::Steps, std::string("round 1 forward")};
-  }));
-  const auto phase = std::ranges::find(
-      spoken.entries,
-      std::pair{Detail::Summary, std::string(PRE_FEEDLINE_ROUTING)});
-  ASSERT_NE(phase, spoken.entries.end());
+  for (const auto& expected :
+       {std::pair{Detail::Steps, std::string("round 1 forward")},
+        std::pair{Detail::Summary, std::string(PRE_FEEDLINE_ROUTING)}}) {
+    EXPECT_NE(std::ranges::find(spoken.entries, expected), spoken.entries.end())
+        << expected.second;
+  }
   EXPECT_GT(spoken.progressed, 0U);
   ASSERT_EQ(spoken.results.size(), 1U);
   EXPECT_TRUE(std::ranges::any_of(
@@ -497,7 +493,7 @@ TEST(FinalRouter, LeavesTheGridOpenWhenTheLaunchersStandOnOneRow) {
   }
   const auto routing = routeMini(planned);
 
-  for (const auto& [name, wire] : wiresOf(routing.wires, routing.inner)) {
+  for (const auto& [name, wire] : wiresOf(routing)) {
     EXPECT_FALSE(wire->path.empty()) << name;
     EXPECT_FALSE(holds(*wire, FinalVerdict::Unrouted)) << name;
   }
