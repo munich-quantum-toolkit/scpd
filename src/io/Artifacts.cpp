@@ -214,6 +214,11 @@ void validateFinalWires(
         break;
       }
     }
+    if (std::ranges::any_of(wire.samples, [](const auto& point) {
+          return !std::isfinite(point.x()) || !std::isfinite(point.y());
+        }) || (path.empty() && !wire.samples.empty())) {
+      problems.push_back(std::format("{} {} has invalid centerline samples", what, index));
+    }
     if (!std::isfinite(wire.length) || wire.length < 0.0) {
       problems.push_back(std::format(
           "{} {}: the length must be finite and not negative", what, index));
@@ -398,12 +403,10 @@ Problems validate(const ArtifactT& artifact) {
   if (artifact.producer.empty()) {
     problems.emplace_back("producer is empty");
   }
-  // The verifier lets an output type pass that a newer schema appended, and
-  // the object model then holds no output to check.
+  // The FlatBuffers verifier accepts unknown union tags.
   if (artifact.output.type > StageOutput::MAX) {
-    problems.push_back(
-        std::format("output type {} is unknown to this version of mqt-scpd",
-                    static_cast<unsigned>(artifact.output.type)));
+    problems.push_back(std::format(
+        "unknown output type {}", static_cast<unsigned>(artifact.output.type)));
     return problems;
   }
   switch (artifact.output.type) {

@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 namespace mqt::scpd::routing {
@@ -750,9 +751,9 @@ private:
     /// The heading of the state.
     uint8_t heading = 0;
     /// The cost so far plus the heuristic, the priority in the open list.
-    uint32_t f = 0;
+    uint64_t f = 0;
     /// The cost so far.
-    uint32_t g = 0;
+    uint64_t g = 0;
   };
 
   /**
@@ -1165,6 +1166,23 @@ private:
   /// longer lower an entry with the current stamp and a distance at or below
   /// it.
   uint32_t fieldSettled = 0;
+
+  /// Costs too large for the eight-byte state record, keyed by state index.
+  std::unordered_map<uint32_t, uint64_t> wideCosts;
+
+  [[nodiscard]] uint64_t pathCost(uint32_t index,
+                                  const SearchNode& node) const {
+    return node.g == SearchNode::UNSEEN ? wideCosts.at(index) : node.g;
+  }
+
+  void setPathCost(uint32_t index, SearchNode& node, uint64_t cost) {
+    if (cost < SearchNode::UNSEEN) {
+      node.g = static_cast<uint32_t>(cost);
+    } else {
+      wideCosts[index] = cost;
+      node.g = SearchNode::UNSEEN;
+    }
+  }
 
   /// The open list of the search.
   BucketQueue<QueueEntry> open;

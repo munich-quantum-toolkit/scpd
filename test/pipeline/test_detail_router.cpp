@@ -20,6 +20,7 @@
 #include "mqt-scpd/flatbuffers/geometry.hpp"
 #include "mqt-scpd/grid/GridMetrics.hpp"
 #include "mqt-scpd/grid/Partitions.hpp"
+#include "mqt-scpd/grid/Watershed.hpp"
 #include "mqt-scpd/io/Artifacts.hpp"
 #include "mqt-scpd/pipeline/Assigner.hpp"
 #include "mqt-scpd/pipeline/CapacityPlanner.hpp"
@@ -412,7 +413,7 @@ planSquare(const ConfigT& config,
   planned.capacity.detail_grid = std::move(extent);
   planned.capacity.blocked_words = scene.blocked.words();
   auto partition = std::make_unique<PartitionT>();
-  partition->label = 1;
+  partition->label = grid::FIRST_PARTITION_LABEL;
   auto outline = std::make_unique<PolygonT>();
   outline->vertices = {grid::cornerToLayout(grid, 0, 0),
                        grid::cornerToLayout(grid, grid.width, 0),
@@ -425,7 +426,7 @@ planSquare(const ConfigT& config,
   for (const auto& [from, to] : endpoints) {
     planned.assignment.connections.push_back(std::make_unique<ConnectionT>());
     auto corridor = std::make_unique<CorridorT>();
-    corridor->partitions = {1};
+    corridor->partitions = {grid::FIRST_PARTITION_LABEL};
     corridor->source =
         std::make_unique<Point>(grid.toLayout(from.x(), from.y()));
     corridor->target = std::make_unique<Point>(grid.toLayout(to.x(), to.y()));
@@ -527,6 +528,23 @@ TEST(DetailRouter, CountsAWireThatNoNeighborCanMakeRoomFor) {
   const auto scene = buildScene(planned.chip, config);
   expectFreeConnectedPaths(routing, scene);
   expectNoWireMeetsAnother(routing, scene.detail.width);
+}
+
+TEST(DetailRouter, DrawsADiagonalBetweenTheTerminalsOfADetour) {
+  auto config = test::miniConfig();
+  config.grid->capacity_cells_x = 13;
+  config.grid->detail_factor = 1;
+  config.rules->min_wire_spacing = 0;
+  const auto planned = planSquare(
+      config, {{DCoord(0, 0), DCoord(1, 1)}, {DCoord(0, 1), DCoord(1, 0)}});
+  Spoken spoken;
+  const auto routing = drawMini(planned, spoken.report(), config);
+
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 0U);
+  EXPECT_EQ(undrawnOf(routing), 0U);
+  expectFreeConnectedPaths(routing, buildScene(planned.chip, config));
+  expectNoWireMeetsAnother(routing, routing.grid->width);
 }
 
 TEST(DetailRouter, ReportsAConnectionThatWouldHaveToCrossAnotherWire) {
@@ -875,6 +893,22 @@ TEST(DetailRouter, RefusesAPlanMadeOnAnotherDetailGrid) {
   config.grid->capacity_cells_x += 1;
 
   EXPECT_NE(refusalOf(planned, config).find("detail grid"), std::string::npos);
+}
+
+TEST(DetailRouter, RefusesPartitionLabelsOutsideTheGridLabelRange) {
+  auto planned = planMini();
+  ASSERT_FALSE(planned.capacity.partitions.empty());
+  constexpr auto invalid = std::uint32_t{1} << 16;
+  auto& label = planned.capacity.partitions.front()->label;
+  const auto original = label;
+  label = invalid;
+  EXPECT_NE(refusalOf(planned).find("partition label"), std::string::npos);
+
+  auto& labels = planned.corridor.corridors.front()->partitions;
+  ASSERT_FALSE(labels.empty());
+  label = original;
+  labels.front() = invalid;
+  EXPECT_NE(refusalOf(planned).find("partition label"), std::string::npos);
 }
 
 TEST(DetailRouter, RefusesABlockedMaskThatDoesNotMatchTheChip) {

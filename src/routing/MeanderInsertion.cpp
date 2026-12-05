@@ -354,6 +354,12 @@ std::optional<Piece> buildLoop(const MovePrimitives& primitives, const Spot& a,
     ++why.noDepth;
     return std::nullopt;
   }
+  if (!(out <=
+        static_cast<double>(std::max(shape.box.maxX - shape.box.minX,
+                                     shape.box.maxY - shape.box.minY)))) {
+    ++why.outsideBox;
+    return std::nullopt;
+  }
   const auto outSteps = static_cast<int64_t>(out);
   const int64_t back = outSteps - forward;
   // The far edge of the meander, `safety` cells short of the box: the end of
@@ -425,15 +431,16 @@ struct Straight {
 
 } // namespace
 
-MeanderResult insertMeander(const MovePrimitives& primitives, Path& path,
+MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
                             const double required,
                             const CellPredicate& enterable,
                             const MeanderOptions& options,
                             const CellPrice& price) {
   MeanderResult result;
-  if (path.size() < 2) {
+  if (original.size() < 2) {
     return result;
   }
+  Path path = original;
   std::vector<PathSegment> segments;
   const auto samples = samplePath(primitives, path, path.front(), segments);
   result.lengthBefore = polylineLength(samples);
@@ -489,14 +496,20 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& path,
   // The widest span of any pair of the cells left over, the room a loop has
   // to be built in, so that an insertion that built none says why in one
   // figure.
-  for (std::size_t a = start; a < count; ++a) {
-    for (std::size_t b = a + 1; b < count; ++b) {
-      const auto dx = straights[b].spot.x - straights[a].spot.x;
-      const auto dy = straights[b].spot.y - straights[a].spot.y;
-      const auto apart =
-          static_cast<uint32_t>(std::max(std::abs(dx), std::abs(dy)));
-      result.widestSpan = std::max(result.widestSpan, apart);
+  if (start < count) {
+    auto minX = straights[start].spot.x;
+    auto maxX = minX;
+    auto minY = straights[start].spot.y;
+    auto maxY = minY;
+    for (auto i = start + 1; i < count; ++i) {
+      const auto& spot = straights[i].spot;
+      minX = std::min(minX, spot.x);
+      maxX = std::max(maxX, spot.x);
+      minY = std::min(minY, spot.y);
+      maxY = std::max(maxY, spot.y);
     }
+    result.widestSpan =
+        static_cast<uint32_t>(std::max(maxX - minX, maxY - minY));
   }
   const Box box{.minX = 0,
                 .maxX = static_cast<int64_t>(options.width) - 1,
@@ -621,7 +634,7 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& path,
       }
       const double rendered = renderedLength(primitives, candidate);
       if (rendered >= required) {
-        path = std::move(candidate);
+        original = std::move(candidate);
         result.reached = true;
         result.inserted = true;
         result.lengthAfter = rendered;

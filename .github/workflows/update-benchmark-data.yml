@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}-benchmark-data-update
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}-benchmark-data-update
   cancel-in-progress: true
 
 permissions:

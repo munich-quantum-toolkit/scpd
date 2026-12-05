@@ -82,6 +82,7 @@ namespace mqt::scpd::routing {
 template <typename Entry, uint32_t FINE_SIZE = 1024,
           uint32_t COARSE_SIZE = 1024>
 class BucketQueue {
+  using Priority = decltype(Entry::f);
   static_assert((FINE_SIZE & (FINE_SIZE - 1)) == 0,
                 "the fine size is a power of two");
   static_assert((COARSE_SIZE & (COARSE_SIZE - 1)) == 0,
@@ -206,9 +207,9 @@ public:
     // An estimate that is not consistent can give an entry a priority below
     // the scan position. Raise it, so that the entry is not lost behind the
     // scan position.
-    const uint32_t priority = std::max(entry.f, currentMin);
-    const uint32_t block = priority / FINE_SIZE;
-    const uint32_t currentBlock = currentMin / FINE_SIZE;
+    const Priority priority = std::max(entry.f, currentMin);
+    const Priority block = priority / FINE_SIZE;
+    const Priority currentBlock = currentMin / FINE_SIZE;
     if (block == currentBlock) {
       pushFine(std::move(entry), priority);
     } else if (block - currentBlock <= COARSE_SIZE) {
@@ -298,7 +299,7 @@ private:
   /**
    * @brief The lowest waiting block when the overflow store is empty.
    */
-  static constexpr uint32_t NO_BLOCK = std::numeric_limits<uint32_t>::max();
+  static constexpr Priority NO_BLOCK = std::numeric_limits<Priority>::max();
 
   /**
    * @brief Finds the first set bit of a bitmask at or after a position.
@@ -391,7 +392,7 @@ private:
    */
   struct Waiting {
     /// The block of the priority of the entry.
-    uint32_t block = 0;
+    Priority block = 0;
     /// The number of entries the store took before this one. The entries of
     /// one block that skip the store come later, because the coarse level
     /// reaches the block only once its waiting entries have left.
@@ -416,7 +417,7 @@ private:
    * @param entry The entry.
    * @param priority The priority of @p entry, in the current block.
    */
-  void pushFine(Entry&& entry, const uint32_t priority) {
+  void pushFine(Entry&& entry, const Priority priority) {
     const uint32_t index = priority & FINE_MASK;
     pushOnto(fine[index], std::move(entry));
     fineMask[index >> 6U] |= (uint64_t{1} << (index & 63U));
@@ -428,7 +429,7 @@ private:
    * @param block The block of the priority of @p entry, after the current
    * block and at most @p COARSE_SIZE blocks after it.
    */
-  void pushCoarse(Entry&& entry, const uint32_t block) {
+  void pushCoarse(Entry&& entry, const Priority block) {
     const uint32_t index = block & COARSE_MASK;
     pushOnto(coarse[index], std::move(entry));
     coarseMask[index >> 6U] |= (uint64_t{1} << (index & 63U));
@@ -443,13 +444,13 @@ private:
    * pushed.
    */
   void admitWaiting() {
-    const uint32_t currentBlock = currentMin / FINE_SIZE;
+    const Priority currentBlock = currentMin / FINE_SIZE;
     while (!overflow.empty() &&
            overflow.front().block - currentBlock <= COARSE_SIZE) {
       std::ranges::pop_heap(overflow, laterInOverflow);
       Waiting& waiting = overflow.back();
       if (waiting.block == currentBlock) {
-        const uint32_t priority = waiting.entry.f;
+        const Priority priority = waiting.entry.f;
         pushFine(std::move(waiting.entry), priority);
       } else {
         pushCoarse(std::move(waiting.entry), waiting.block);
@@ -544,10 +545,10 @@ private:
    * block.
    */
   bool refillFine() {
-    const uint32_t currentBlock = currentMin / FINE_SIZE;
+    const Priority currentBlock = currentMin / FINE_SIZE;
     const uint32_t start = (currentBlock + 1) & COARSE_MASK;
     uint32_t index = nextSet(coarseMask, start);
-    uint32_t block = 0;
+    Priority block = 0;
     if (index != NONE) {
       block = currentBlock + 1 + (index - start);
     } else {
@@ -604,7 +605,7 @@ private:
   /// The entries beyond the coarse level, as a heap under laterInOverflow().
   std::vector<Waiting> overflow;
   /// The lowest block of the overflow store, or NO_BLOCK when it is empty.
-  uint32_t overflowMinBlock = NO_BLOCK;
+  Priority overflowMinBlock = NO_BLOCK;
   /// The number of entries the overflow store took since the last clear().
   uint64_t overflowPushes = 0;
   /// One bit per fine bucket, set when the bucket is not empty.
@@ -612,7 +613,7 @@ private:
   /// One bit per coarse bucket, set when the bucket is not empty.
   std::array<uint64_t, COARSE_WORDS> coarseMask{};
   /// The scan position.
-  uint32_t currentMin = 0;
+  Priority currentMin = 0;
   /// The number of entries in the queue.
   uint32_t entryCount = 0;
 };
