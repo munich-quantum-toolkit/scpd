@@ -124,8 +124,8 @@ std::size_t DubinsRouter::heldBytes() const {
       capacityBytes(exemptCells) + capacityBytes(crossingSideCells) +
       capacityBytes(distanceField) + loopScratch.heldBytes() +
       open.heldBytes() + constraints.heldBytes() +
-      wideCosts.size() * sizeof(decltype(wideCosts)::value_type) +
-      wideCosts.bucket_count() * sizeof(void*);
+      (wideCosts.size() * sizeof(decltype(wideCosts)::value_type)) +
+      (wideCosts.bucket_count() * sizeof(void*));
   for (uint32_t heading = 0; heading < NUM_HEADINGS; ++heading) {
     bytes +=
         capacityBytes(trie[heading]) + capacityBytes(triePrimitives[heading]);

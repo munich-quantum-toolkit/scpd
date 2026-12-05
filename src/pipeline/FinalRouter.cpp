@@ -902,7 +902,7 @@ public:
         const auto dy = b.y() - a.y();
         const auto ex = point.x() - b.x();
         const auto ey = point.y() - b.y();
-        if (dx * ey == dy * ex && dx * ex + dy * ey >= 0.0) {
+        if (dx * ey == dy * ex && (dx * ex) + (dy * ey) >= 0.0) {
           --kept;
         }
       }
@@ -1072,9 +1072,9 @@ public:
         const auto x = std::min(a.x, b.x);
         const auto y = std::min(a.y, b.y);
         const auto cell =
-            static_cast<std::uint64_t>(y) * scene.router.width + x;
+            (static_cast<std::uint64_t>(y) * scene.router.width) + x;
         const auto key =
-            2 * cell + static_cast<unsigned>((a.x < b.x) == (a.y < b.y));
+            (2 * cell) + static_cast<unsigned>((a.x < b.x) == (a.y < b.y));
         const auto [first, last] = diagonals.equal_range(key ^ 1U);
         for (auto it = first; it != last; ++it) {
           const auto other = it->second;
@@ -1517,8 +1517,8 @@ private:
       const auto& source = wire.objective.source;
       const auto direction = routing::headingVector(source.heading);
       const auto steps = static_cast<std::int64_t>(length);
-      if (!scene.router.contains(source.x + steps * direction.dx,
-                                 source.y + steps * direction.dy)) {
+      if (!scene.router.contains(source.x + (steps * direction.dx),
+                                 source.y + (steps * direction.dy))) {
         wire.feasible = false;
         continue;
       }
