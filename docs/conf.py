@@ -10,16 +10,23 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
+import sys
 from importlib import metadata
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pybtex.plugin
+from docutils import nodes
 from pybtex.style.formatting.unsrt import Style as UnsrtStyle
 from pybtex.style.template import field, href
+from sphinx import addnodes
 
 if TYPE_CHECKING:
     from pybtex.database import Entry
     from pybtex.richtext import HRef
+    from sphinx.application import Sphinx
 
 
 try:
@@ -43,6 +50,7 @@ html_css_files = ["custom.css"]
 
 extensions = [
     "autoapi.extension",
+    "breathe",
     "myst_nb",
     "sphinx_copybutton",
     "sphinx_design",
@@ -59,6 +67,9 @@ source_suffix = [".rst", ".md"]
 
 exclude_patterns = [
     "_build",
+    # Breathe also renders every child on its parent namespace page.
+    "api/cpp/namespace/namespacemqt.rst",
+    "api/cpp/namespace/namespacemqt_1_1scpd.rst",
     ".ipynb_checkpoints",
     "**/.ipynb_checkpoints",
     "**.jupyter_cache",
@@ -143,6 +154,17 @@ python_use_unqualified_type_names = True
 napoleon_google_docstring = True
 napoleon_numpy_docstring = False
 
+breathe_projects = {"mqt.scpd": "_build/doxygen/xml"}
+breathe_default_project = "mqt.scpd"
+
+# These identifiers come from the C standard library or the generated FlatBuffers headers
+# excluded by Doxygen. Some of the headers import FlatBuffers types with using declarations.
+nitpick_ignore_regex = [
+    ("cpp:identifier", r"u?int(8|16|32|64)_t|SIZE_MAX"),
+    ("cpp:identifier", r"flatbuffers(::.*)?"),
+    ("cpp:identifier", r"AssignmentT|CapacityPlanT|ChipT|ConfigT|CorridorRoutingT|GlobalRoutingT|DCoord|Point"),
+]
+
 # -- Options for HTML output -------------------------------------------------
 
 html_theme = "furo"
@@ -155,3 +177,39 @@ html_theme_options = {
     "source_directory": "docs/",
     "navigation_with_keys": True,
 }
+
+
+def build_cpp_api(app: Sphinx) -> None:
+    """Generate the C++ API reference files.
+
+    Raises:
+        FileNotFoundError: If Doxygen is missing from PATH.
+    """
+    doxygen = shutil.which("doxygen")
+    if doxygen is None:
+        msg = "Doxygen is required to build the C++ API reference"
+        raise FileNotFoundError(msg)
+
+    source = Path(app.srcdir)
+    xml = breathe_projects[breathe_default_project]
+    (source / xml).parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run([doxygen, "Doxyfile"], cwd=source, check=True)
+    subprocess.run(
+        [sys.executable, "-m", "breathe.apidoc", "-o", "api/cpp", "-m", "-f", "-g", "namespace", xml],
+        cwd=source,
+        check=True,
+    )
+
+
+def render_inline_signatures(_app: Sphinx, doctree: nodes.document, _docname: str) -> None:
+    """Keep inline C++ types such as exception names in the Markdown reference."""
+    for signature in doctree.findall(addnodes.desc_inline):
+        signature.replace_self(nodes.literal(text=signature.astext()))
+
+
+def setup(app: Sphinx) -> None:
+    """Generate the C++ API alongside the Sphinx site."""
+    if app.tags.has("sphinx_llm_markdown"):
+        app.connect("doctree-resolved", render_inline_signatures)
+    else:
+        app.connect("builder-inited", build_cpp_api)
