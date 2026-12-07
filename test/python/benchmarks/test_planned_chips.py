@@ -66,7 +66,7 @@ pytestmark = pytest.mark.skipif(DATA is None, reason="MQT_SCPD_BENCHMARKS names 
 OBJECTIVES = {"4q": 5.02, "9q": 15.27}
 
 #: The largest SVG a planning step of a benchmark chip may take, in bytes.
-SVG_LIMIT = 10_000_000
+SVG_LIMIT = 16_000_000
 
 Point = tuple[float, float]
 

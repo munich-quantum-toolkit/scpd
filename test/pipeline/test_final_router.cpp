@@ -11,8 +11,8 @@
 // The Final stage on the two-qubit fixture: the wires it promises the later
 // stages, which is that every wire runs over neighboring cells of the router
 // grid from its feed to its target and keeps the wire spacing from every other
-// wire; the verdicts it holds against a wire; the snapshot of its first phase;
-// and what it reports.
+// wire; the verdicts it holds against a wire; the snapshots of its phases; and
+// what it reports.
 
 #include "MiniFixture.hpp"
 #include "mqt-scpd/flatbuffers/artifacts.hpp"
@@ -349,13 +349,16 @@ TEST(FinalRouter, CountsAShortResonatorAsAVerdictAndNotAsAFail) {
       }));
 }
 
-TEST(FinalRouter, SnapshotsThePreFeedlineRouting) {
+TEST(FinalRouter, SnapshotsEachPhase) {
+  // The first snapshot is what the stage draws with the refinement turned
+  // off, and the last one holds the wires of the artifact.
   const auto planned = planMini();
   const auto routing = routeMini(planned);
+  auto config = test::miniConfig();
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  config.stages->final->refinement_rounds = 0;
+  const auto unrefined = routeMini(planned, {}, config);
 
-  ASSERT_EQ(routing.phases.size(), 1U);
-  const auto& phase = *routing.phases.front();
-  EXPECT_EQ(phase.name, PRE_FEEDLINE_ROUTING);
   const auto checkWires = [](const auto& snapshot, const auto& final) {
     ASSERT_EQ(snapshot.size(), final.size());
     for (std::size_t i = 0; i < final.size(); ++i) {
@@ -364,8 +367,17 @@ TEST(FinalRouter, SnapshotsThePreFeedlineRouting) {
       EXPECT_EQ(*snapshot[i], expected) << i;
     }
   };
-  checkWires(phase.wires, routing.wires);
-  checkWires(phase.inner, routing.inner);
+  ASSERT_EQ(unrefined.phases.size(), 1U);
+  EXPECT_EQ(unrefined.phases.front()->name, PRE_FEEDLINE_ROUTING);
+  ASSERT_EQ(routing.phases.size(), 2U);
+  const auto& routed = *routing.phases.front();
+  EXPECT_EQ(routed.name, PRE_FEEDLINE_ROUTING);
+  checkWires(routed.wires, unrefined.wires);
+  checkWires(routed.inner, unrefined.inner);
+  const auto& refined = *routing.phases.back();
+  EXPECT_EQ(refined.name, PRE_FEEDLINE_REFINEMENT);
+  checkWires(refined.wires, routing.wires);
+  checkWires(refined.inner, routing.inner);
 }
 
 TEST(FinalRouter, WritesAnArtifactThatPassesValidation) {
@@ -385,7 +397,7 @@ TEST(FinalRouter, GivesTheSameAnswerTwice) {
   EXPECT_TRUE(first == second);
 }
 
-TEST(FinalRouter, ReportsItsPhaseAndItsResultOnce) {
+TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
   const auto planned = planMini();
   Spoken spoken;
   const auto routing = routeMini(planned, spoken.report());
@@ -394,7 +406,9 @@ TEST(FinalRouter, ReportsItsPhaseAndItsResultOnce) {
   const auto drawn = std::format("drawn {}/{}", total, total);
   for (const auto& expected :
        {std::pair{Detail::Steps, std::string("round 1 forward")},
-        std::pair{Detail::Summary, std::string(PRE_FEEDLINE_ROUTING)}}) {
+        std::pair{Detail::Steps, std::string("outer refinement")},
+        std::pair{Detail::Summary, std::string(PRE_FEEDLINE_ROUTING)},
+        std::pair{Detail::Summary, std::string(PRE_FEEDLINE_REFINEMENT)}}) {
     EXPECT_NE(std::ranges::find(spoken.entries, expected), spoken.entries.end())
         << expected.second;
   }

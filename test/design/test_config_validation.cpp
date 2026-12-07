@@ -487,6 +487,7 @@ TEST(ConfigValidation, FinalParametersFitTheirRanges) {
   params.length_point_band = 1.5;
   params.length_point_price = 4001;
   params.length_point_pairs = 0;
+  params.fence_pairs = 0;
   params.coupler_length = 0.0;
   params.coupler_height = -1.0;
   params.coupler_bias = 0.4;
@@ -494,7 +495,7 @@ TEST(ConfigValidation, FinalParametersFitTheirRanges) {
   const auto names = [&problems](const std::string& problem) {
     return std::ranges::find(problems, problem) != problems.end();
   };
-  EXPECT_EQ(problems.size(), 14U);
+  EXPECT_EQ(problems.size(), 15U);
   EXPECT_TRUE(names("stages.final: rounds must be at least one"));
   EXPECT_TRUE(names("stages.final: inner_rounds must be at least one"));
   EXPECT_TRUE(
@@ -513,6 +514,7 @@ TEST(ConfigValidation, FinalParametersFitTheirRanges) {
   EXPECT_TRUE(
       names("stages.final: length_point_price must be at most 4000, not 4001"));
   EXPECT_TRUE(names("stages.final: length_point_pairs must be at least one"));
+  EXPECT_TRUE(names("stages.final: fence_pairs must be at least one"));
   EXPECT_TRUE(names("stages.final: coupler_length must be positive"));
   EXPECT_TRUE(names("stages.final: coupler_height must be positive"));
   EXPECT_TRUE(names("stages.final: coupler_bias must lie between 0.5 and 1"));

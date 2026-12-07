@@ -12,6 +12,10 @@ releases may include breaking changes.
 
 ### Added
 
+- ✨ Add the pre-feedline refinement as the second phase of the Final stage of
+  MQT SCPD. It draws every wire of the ring again toward the middle of the room
+  that its neighbors leave, and `06-final.fb` keeps a snapshot of each phase
+  ([#209]) ([**@FeldmeierMichael**])
 - ✨ Add pre-feedline routing as the Final stage of MQT SCPD. The stage checks
   wire clearance, adds meanders to short resonators, and writes the paths to
   `06-final.fb` for `plot` and `render` ([#197]) ([**@FeldmeierMichael**],
@@ -27,6 +31,7 @@ releases may include breaking changes.
 
 <!-- PR links -->
 
+[#209]: https://github.com/munich-quantum-toolkit/scpd/pull/209
 [#197]: https://github.com/munich-quantum-toolkit/scpd/pull/197
 
 <!-- Contributor -->

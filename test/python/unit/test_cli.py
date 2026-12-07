@@ -68,6 +68,7 @@ PLAN_OUTPUT = (
     r"🧷 final",
     # The fixture has room for the meander of one of its two resonators.
     r"   pre-feedline-routing +drawn \3/\3 · short 1 · bad 0",
+    r"   pre-feedline-refinement +drawn \3/\3 · short 1 · bad 0",
     r"   drawn \3/\3 · short 1 · bad 0",
     r"   ✓ 06-final\.fb  SIZE · fails 0",
     r"",

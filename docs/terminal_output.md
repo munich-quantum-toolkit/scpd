@@ -154,11 +154,12 @@ mqt-scpd plan 17q → runs/17q  ·  HiGHS 1.16.0
    drawn 72/72 · 7 rounds · unrouted 0 · too close 0               0.33s
    ✓ 05-detail.fb  76.8 kB · fails 0
 🧷 final
-   pre-feedline-routing drawn 72/72 · short 0 · bad 0              1.28s
-   drawn 72/72 · short 0 · bad 0                                   1.28s
-   ✓ 06-final.fb  469.6 kB · fails 0
+   pre-feedline-routing drawn 72/72 · short 0 · bad 0              1.69s
+   pre-feedline-refinement drawn 72/72 · short 0 · bad 0           3.20s
+   drawn 72/72 · short 0 · bad 0                                   3.20s
+   ✓ 06-final.fb  1.5 MB · fails 0
 
-✓ 6 stages · 5.08s · stopped after final · fails 0
+✓ 6 stages · 6.82s · stopped after final · fails 0
 ```
 
 With `--stage`, the header shows the run directory in place of the chip name.
@@ -233,16 +234,19 @@ could not route through the partitions. Detail counts connections with a
 corridor and inner connections that have no path, and wires that come within the
 wire clearance of another wire. The result of Detail shows the two counts as
 `unrouted` and `too close`. Final reports one entry per phase it ran, labeled
-with the name of the phase, such as `pre-feedline-routing`. Its result and each
-phase entry show how many wires have a way, how many resonators are `short` and
-how many wires are `bad`. A bad wire has no way of its own, comes within
-`min_wire_spacing` of another wire, or meets itself; Final counts the bad wires
-as its fails. A short resonator is no fail. With `-v`, Final reports every pass,
-such as `inner routing`, `outer routing` and `outer recovery`, with one entry
-per round and one closing entry with `unrouted`, `open`, `short` and `bad`, and
-with `meeting itself` when a wire meets itself. In a round, an open wire is one
-that a neighbor released and the round has not drawn again; the closing entry
-counts the wires that come within the wire spacing of another wire.
+with the name of the phase, `pre-feedline-routing` and
+`pre-feedline-refinement`. Its result and each phase entry show how many wires
+have a way, how many resonators are `short` and how many wires are `bad`. A bad
+wire has no way of its own, comes within `min_wire_spacing` of another wire, or
+meets itself; Final counts the bad wires as its fails. A short resonator is no
+fail. With `-v`, Final reports every pass, such as `inner routing`,
+`outer routing`, `outer recovery` and `outer refinement`, with one entry per
+round and one closing entry with `unrouted`, `open`, `short` and `bad`, and with
+`meeting itself` when a wire meets itself. In a round of a routing pass, an open
+wire is one that a neighbor released and the round has not drawn again. A round
+of the refinement counts the wires that took another way as `moved`. Its `open`
+and the `open` of a closing entry count the wires that come within the wire
+spacing of another wire.
 
 ### Stage Marks
 

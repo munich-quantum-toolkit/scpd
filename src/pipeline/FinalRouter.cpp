@@ -35,6 +35,7 @@
 #include "mqt-scpd/routing/SelfIntersection.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -163,6 +164,11 @@ struct Tuning {
   std::uint32_t rounds = 0;
   std::uint32_t innerRounds = 0;
   std::uint32_t maxRelaxation = 0;
+  /// The refinement: its rounds, how far a wire may move to either side of
+  /// its way, in cells, and how many ring neighbors to each side fence it.
+  std::uint32_t refinementRounds = 0;
+  std::uint32_t refinementReach = 0;
+  std::uint32_t fencePairs = 0;
   /// The target resonator length, in cells and in layout units. Zero
   /// switches the meander off.
   double targetLength = 0.0;
@@ -253,6 +259,9 @@ struct Tuning {
   tuning.rounds = params.rounds;
   tuning.innerRounds = params.inner_rounds;
   tuning.maxRelaxation = params.max_relaxation;
+  tuning.refinementRounds = params.refinement_rounds;
+  tuning.refinementReach = bandOf(params.refinement_corridor_spacings);
+  tuning.fencePairs = params.fence_pairs;
   tuning.targetLengthUnits = std::max(0.0, rules.target_resonator_length);
   tuning.targetLength = tuning.targetLengthUnits / unit;
   tuning.couplerLength =
@@ -1041,6 +1050,64 @@ public:
     say(std::format("{}: {} failing before the recovery with priced length "
                     "points, {} after",
                     pass.name, counted(failing, "wire"), left));
+  }
+
+  /// Draws every wire of the ring again, priced by the room it has, so that
+  /// a wire with room to spare moves to the middle of it.
+  ///
+  /// The refinement sweeps the ring for the rounds of the pass, forward and
+  /// backward in turn, and gives every wire with a way of its own one search.
+  /// It releases no wire. A wire keeps the way it had when the search finds
+  /// none, or when the way found comes within the wire spacing of other
+  /// wires in more cells than the way it had.
+  void refine(std::vector<Wire>& wires,
+              const std::vector<std::uint32_t>& members, const Pass& pass) {
+    const auto total = static_cast<std::uint32_t>(members.size());
+    if (total == 0) {
+      sayFails(pass.name, {}, 0);
+      return;
+    }
+    say(std::format("{}: {}{}{}{}band {}{}{} to each side fenced", pass.name,
+                    counted(total, "wire"), FIGURE_SEPARATOR,
+                    counted(pass.rounds, "round"), FIGURE_SEPARATOR,
+                    counted(pass.reach, "cell"), FIGURE_SEPARATOR,
+                    counted(tuning.fencePairs, "ring neighbor")));
+    // Whether a resonator took a way long enough in this pass. A way it
+    // keeps is then long enough too, so a search without the price of the
+    // room buys nothing.
+    std::vector<std::uint8_t> fitted(wires.size(), 0);
+    Fails fails;
+    for (std::uint32_t round = 0; round < pass.rounds; ++round) {
+      const bool forward = (round % 2) == 0;
+      const auto roundName = std::format("round {} {}", round + 1,
+                                         forward ? "forward" : "backward");
+      currentRound = round;
+      Refined counts;
+      for (std::uint32_t at = 0; at < total; ++at) {
+        report.progress(pass.name, roundName, at, total);
+        refineWire(wires, members, forward ? at : (total - 1 - at), forward,
+                   pass, fitted, counts);
+      }
+      report.progress(pass.name, roundName, total, total);
+      fails = failsOf(wires, members);
+      report.entry(Detail::Steps, roundName,
+                   {{.text = std::format("moved {}/{}", counts.moved, total)},
+                    verdict("open", fails.open),
+                    verdict("short", fails.tooShort)});
+      if (counts.pricedTried != 0) {
+        say(std::format("{} {}: {} of {} found a way with the length points "
+                        "priced",
+                        pass.name, roundName, counts.pricedFound,
+                        counted(counts.pricedTried, "wire")));
+      }
+      if (counts.roomlessTried != 0) {
+        say(std::format("{} {}: {} of {} long enough without the price of "
+                        "the room",
+                        pass.name, roundName, counts.roomlessTaken,
+                        counted(counts.roomlessTried, "resonator")));
+      }
+    }
+    sayFails(pass.name, fails, total);
   }
 
   /// Finds opposite diagonals through the same unit square. At subcell
@@ -1835,6 +1902,136 @@ private:
     return true;
   }
 
+  /// What the wires of one round of the refinement came to.
+  struct Refined {
+    /// Wires that took another way.
+    std::uint32_t moved = 0;
+    /// Wires searched again with the length points priced, and how many of
+    /// them found a way.
+    std::uint32_t pricedTried = 0;
+    std::uint32_t pricedFound = 0;
+    /// Resonators searched again without the price of the room, and how
+    /// many of them took the way found.
+    std::uint32_t roomlessTried = 0;
+    std::uint32_t roomlessTaken = 0;
+  };
+
+  /// The ground of a search of the refinement: the band around the way of
+  /// the wire, fenced by `fencePairs` ring neighbors to each side, the
+  /// length points of its two ring neighbors closed, and every cell priced
+  /// by the room it leaves. While the length points are priced, they are
+  /// priced on top of the room.
+  void closeRefinement(const std::vector<Wire>& wires,
+                       const std::vector<std::uint32_t>& members,
+                       const std::uint32_t slot, const Pass& pass) {
+    const auto total = static_cast<std::uint32_t>(members.size());
+    const auto& wire = wires[members[slot]];
+    const auto& before = wires[ringNeighbour(members, slot, -1)];
+    const auto& after = wires[ringNeighbour(members, slot, 1)];
+    buildCorridor(wire, pass.reach);
+    // Beyond the wire opposite in the ring, a pair fences the wires that
+    // fenced it already.
+    for (std::uint32_t pair = 1; pair <= tuning.fencePairs && 2 * pair <= total;
+         ++pair) {
+      fence(wire, {&wires[ringNeighbour(members, slot,
+                                        -static_cast<std::int64_t>(pair))],
+                   &wires[ringNeighbour(members, slot, pair)]});
+    }
+    closeLengthBands(wire, {&before, &after});
+    priceRoom();
+    priceLengthBands(wire, {&before, &after});
+    priceFartherLengthBands(wires, members, slot);
+  }
+
+  /// One wire of a round of the refinement.
+  ///
+  /// The search runs on the ground of closeRefinement(). When it finds no
+  /// way, the wire is searched once more with the length points priced
+  /// rather than closed. A resonator is lengthened as in the sweep. When its
+  /// way has no room for the meander and it has taken no way long enough in
+  /// this pass, it is searched once more without the price of the room.
+  void refineWire(std::vector<Wire>& wires,
+                  const std::vector<std::uint32_t>& members,
+                  const std::uint32_t slot, const bool forward,
+                  const Pass& pass, std::vector<std::uint8_t>& fitted,
+                  Refined& counts) {
+    auto& wire = wires[members[slot]];
+    if (!wire.drawn || !wire.feasible) {
+      return;
+    }
+    const Path had = wire.way;
+    lift(wire);
+    closeRefinement(wires, members, slot, pass);
+    auto found = search(wire, pass.straightStart);
+    std::string note;
+    if (found.empty() && tuning.lengthPointRadius != 0 &&
+        tuning.lengthPointPrice != 0) {
+      ++counts.pricedTried;
+      pricedLengthPoints = true;
+      closeRefinement(wires, members, slot, pass);
+      pricedLengthPoints = false;
+      found = search(wire, pass.straightStart);
+      counts.pricedFound += found.empty() ? 0 : 1;
+      note += std::format("{}length points priced", FIGURE_SEPARATOR);
+    }
+    bool atLength = false;
+    if (needsLength(wire)) {
+      if (!found.empty()) {
+        const auto made = lengthen(wire, found);
+        note += std::string(FIGURE_SEPARATOR) + made.note;
+        if (!made.reached) {
+          found.clear();
+        }
+      }
+      if (found.empty() && fitted[wire.key] == 0) {
+        ++counts.roomlessTried;
+        resetPrices(0);
+        auto again = search(wire, pass.straightStart);
+        std::string said("no way");
+        bool reached = false;
+        if (!again.empty()) {
+          const auto made = lengthen(wire, again);
+          said = made.note;
+          reached = made.reached;
+        }
+        if (reached) {
+          found = std::move(again);
+          ++counts.roomlessTaken;
+        }
+        note += std::format("{}without the price of the room: {}",
+                            FIGURE_SEPARATOR, said);
+      }
+      atLength = !found.empty();
+    }
+    const auto id = wireId(wire);
+    const auto where = std::format("round {} {}", currentRound + 1,
+                                   forward ? "forward" : "backward");
+    if (!found.empty()) {
+      const auto closeBefore = conflictsIn(had, wire, wires);
+      const auto closeAfter = conflictsIn(found, wire, wires);
+      if (closeAfter > closeBefore) {
+        note +=
+            std::format("{}{} too close against {} before", FIGURE_SEPARATOR,
+                        counted(closeAfter, "cell"), closeBefore);
+        found.clear();
+      }
+    }
+    tell(std::format("wire {}{}{}{}refine{}{}{}", id, FIGURE_SEPARATOR, where,
+                     FIGURE_SEPARATOR, FIGURE_SEPARATOR,
+                     found.empty()
+                         ? std::string("kept its way")
+                         : std::format("found {} cells", found.size()),
+                     note));
+    if (!found.empty()) {
+      counts.moved += found == had ? 0 : 1;
+      wire.way = std::move(found);
+      if (atLength) {
+        fitted[wire.key] = 1;
+      }
+    }
+    place(wire);
+  }
+
   /// The search itself, with the stubs of this pass.
   [[nodiscard]] Path search(const Wire& wire,
                             const std::uint32_t straightStart) {
@@ -1862,6 +2059,18 @@ private:
     std::int64_t minY = 0;
     std::int64_t maxX = -1;
     std::int64_t maxY = -1;
+    [[nodiscard]] bool empty() const { return maxX < minX || maxY < minY; }
+    /// Grows the box to hold a cell.
+    void stretch(const std::int64_t x, const std::int64_t y) {
+      if (empty()) {
+        *this = {.minX = x, .minY = y, .maxX = x, .maxY = y};
+        return;
+      }
+      minX = std::min(minX, x);
+      minY = std::min(minY, y);
+      maxX = std::max(maxX, x);
+      maxY = std::max(maxY, y);
+    }
   };
 
   /// Sets prices only where the current corridor can open cells. The box
@@ -1915,6 +2124,7 @@ private:
   /// cells not taken yet.
   void buildCorridor(const Wire& wire, const std::uint32_t reach) {
     corridor.fill(true);
+    openBox = {};
     if (wire.way.empty()) {
       return;
     }
@@ -2055,6 +2265,17 @@ private:
         const auto bits = taken[(y * words) + w];
         if (bits != 0) {
           corridor.clearMasked(rowFirst + (w * 64U), bits);
+          const auto row = by0 + static_cast<std::int64_t>(y);
+          const auto first =
+              bx0 +
+              static_cast<std::int64_t>(
+                  (w * 64U) + static_cast<std::size_t>(std::countr_zero(bits)));
+          const auto last =
+              bx0 + static_cast<std::int64_t>(
+                        (w * 64U) + 63U -
+                        static_cast<std::size_t>(std::countl_zero(bits)));
+          openBox.stretch(first, row);
+          openBox.stretch(last, row);
         }
       }
     }
@@ -2066,6 +2287,7 @@ private:
     for (const auto& point : wire.fixed) {
       if (point.x < scene.router.width && point.y < scene.router.height) {
         corridor.setCell(point.x, point.y, false);
+        openBox.stretch(point.x, point.y);
       }
     }
   }
@@ -2744,6 +2966,113 @@ private:
     }
   }
 
+  /// Prices every cell by the room it leaves, so that a way moves to the
+  /// middle of the room it has.
+  ///
+  /// Two chamfer passes give every open cell of the corridor its distance to
+  /// the nearest closed cell, its wall. The cells where that distance peaks
+  /// are the middle of the room, and two more passes give every cell its
+  /// distance to the middle. A cell costs the wire proximity price times its
+  /// share of the way from the middle to the wall: the middle costs nothing,
+  /// a cell at the wall the full price, and so does every closed cell.
+  void priceRoom() {
+    const auto price = tuning.wireProximityPenalty;
+    resetPrices(price);
+    if (price == 0 || searchBox.empty() || openBox.empty()) {
+      return;
+    }
+    constexpr std::int32_t FAR = 1'000'000;
+    // The open cells grown by one. The ring around them is closed, and no
+    // distance passes a closed cell, so the box gives the distances that the
+    // whole grid would give.
+    const auto lowX = std::max(searchBox.minX, openBox.minX - 1);
+    const auto lowY = std::max(searchBox.minY, openBox.minY - 1);
+    const auto highX = std::min(searchBox.maxX, openBox.maxX + 1);
+    const auto highY = std::min(searchBox.maxY, openBox.maxY + 1);
+    const auto boxWidth = highX - lowX + 1;
+    const auto cells = static_cast<std::size_t>(boxWidth * (highY - lowY + 1));
+    wall.assign(cells, FAR);
+    middle.assign(cells, FAR);
+    const auto width = static_cast<std::int64_t>(scene.router.width);
+    const auto local = [&](const std::int64_t x, const std::int64_t y) {
+      return static_cast<std::size_t>(((y - lowY) * boxWidth) + (x - lowX));
+    };
+    for (auto y = lowY; y <= highY; ++y) {
+      for (auto x = lowX; x <= highX; ++x) {
+        const bool border = y == lowY || x == lowX || y == highY || x == highX;
+        if (border ||
+            corridor.test(static_cast<std::size_t>((y * width) + x))) {
+          wall[local(x, y)] = 0;
+        }
+      }
+    }
+    const auto step = static_cast<std::size_t>(boxWidth);
+    // One chamfer pass from the low corner and one from the high corner,
+    // over the cells inside the border.
+    const auto chamfer = [&](std::vector<std::int32_t>& distance) {
+      for (auto y = lowY + 1; y < highY; ++y) {
+        for (auto x = lowX + 1; x < highX; ++x) {
+          const auto cell = local(x, y);
+          if (wall[cell] == 0) {
+            continue;
+          }
+          distance[cell] =
+              std::min({distance[cell], distance[cell - step - 1] + 1,
+                        distance[cell - step] + 1,
+                        distance[cell - step + 1] + 1, distance[cell - 1] + 1});
+        }
+      }
+      for (auto y = highY - 1; y > lowY; --y) {
+        for (auto x = highX - 1; x > lowX; --x) {
+          const auto cell = local(x, y);
+          if (wall[cell] == 0) {
+            continue;
+          }
+          distance[cell] = std::min({distance[cell], distance[cell + 1] + 1,
+                                     distance[cell + step - 1] + 1,
+                                     distance[cell + step] + 1,
+                                     distance[cell + step + 1] + 1});
+        }
+      }
+    };
+    chamfer(wall);
+    for (auto y = lowY + 1; y < highY; ++y) {
+      for (auto x = lowX + 1; x < highX; ++x) {
+        const auto cell = local(x, y);
+        if (wall[cell] == 0) {
+          continue;
+        }
+        bool peak = true;
+        for (std::int64_t dy = -1; dy <= 1 && peak; ++dy) {
+          for (std::int64_t dx = -1; dx <= 1; ++dx) {
+            if (wall[local(x + dx, y + dy)] > wall[cell]) {
+              peak = false;
+              break;
+            }
+          }
+        }
+        if (peak) {
+          middle[cell] = 0;
+        }
+      }
+    }
+    chamfer(middle);
+    for (auto y = lowY + 1; y < highY; ++y) {
+      for (auto x = lowX + 1; x < highX; ++x) {
+        const auto cell = local(x, y);
+        const auto toWall = wall[cell];
+        const auto toMiddle = middle[cell];
+        if (toWall == 0 || toMiddle >= FAR) {
+          continue;
+        }
+        const auto span = toMiddle + toWall;
+        proximity[static_cast<std::size_t>((y * width) + x)] =
+            static_cast<std::uint16_t>(((toMiddle * price) + (span / 2)) /
+                                       span);
+      }
+    }
+  }
+
   /// Adds a price to every cell within a radius of a way, once per cell,
   /// clamped at CEILING. Adding keeps the ground of the lane and raises it
   /// where a released wire is near.
@@ -2858,6 +3187,11 @@ private:
   std::vector<std::size_t> haloCells;
   BandWords bandWords;
   Box searchBox;
+  /// The box of the cells the corridor being laid opens.
+  Box openBox;
+  /// The distances of priceRoom(), over the box it prices.
+  std::vector<std::int32_t> wall;
+  std::vector<std::int32_t> middle;
   routing::PathLoopScratch loopScratch;
   CouplerBox couplerBox;
   mutable double lead = -1.0;
@@ -3165,18 +3499,51 @@ public:
     extent->cell_height = scene.router.cellHeight;
     routing.grid = std::move(extent);
 
-    // What the stage came to, counted with every wire down, so that the
-    // result says what the design-rule check finds.
-    driver.sayResonatorLengths(wires);
-    const auto fails = driver.failsOf(wires, every);
+    // A phase ends on its entry of the summary, counted with every wire down,
+    // so that it says what the design-rule check finds. A phase that another
+    // follows keeps a snapshot of its own; the last one shares the wires of
+    // the artifact.
     const auto total = static_cast<std::uint32_t>(wires.size());
+    const auto endPhase = [&](const std::string_view name) {
+      auto fails = driver.failsOf(wires, every);
+      report.entry(Detail::Summary, name, Driver::phaseFigures(fails, total));
+      return fails;
+    };
+    const auto snapshot = [&](const std::string_view name) {
+      auto phase = std::make_unique<fba::FinalPhaseT>();
+      phase->name = name;
+      for (const auto& wire : wires) {
+        (wire.inner ? phase->inner : phase->wires)
+            .push_back(wireOf(wire, driver));
+      }
+      routing.phases.push_back(std::move(phase));
+    };
+
+    std::string_view last = PRE_FEEDLINE_ROUTING;
+    if (tuning.refinementRounds == 0) {
+      driver.sayResonatorLengths(wires);
+    }
+    auto fails = endPhase(PRE_FEEDLINE_ROUTING);
+    // The pre-feedline refinement: the ring once more, each wire moved to the
+    // middle of the room that the wires around it leave.
+    if (tuning.refinementRounds > 0) {
+      snapshot(PRE_FEEDLINE_ROUTING);
+      driver.refine(wires, ring,
+                    {.name = "outer refinement",
+                     .rounds = tuning.refinementRounds,
+                     .maxRelaxation = 0,
+                     .reach = tuning.refinementReach,
+                     .straightStart = tuning.straightStart});
+      driver.sayResonatorLengths(wires);
+      fails = endPhase(PRE_FEEDLINE_REFINEMENT);
+      last = PRE_FEEDLINE_REFINEMENT;
+    }
     const auto figures = Driver::phaseFigures(fails, total);
-    report.entry(Detail::Summary, PRE_FEEDLINE_ROUTING, figures);
     report.result(figures, fails.broken);
     driver.tellFails("final routing", fails);
 
     auto phase = std::make_unique<fba::FinalPhaseT>();
-    phase->name = PRE_FEEDLINE_ROUTING;
+    phase->name = last;
     for (const auto& wire : wires) {
       auto drawn = wireOf(wire, driver);
       (wire.inner ? phase->inner : phase->wires)

@@ -295,6 +295,9 @@ a Corridor failure.
 | `coupler_bias`                  | `0.98`    | The share of `target_resonator_length` that the coupler leaves between itself and the qubit; from 0.5 to 1                          |
 | `router_cell_size`              | `10.0`    | The cell size of the router grid, in layout units; positive                                                                         |
 | `router_grid_snap`              | `50.0`    | The pitch of the lattice that the router grid lies on, in layout units; `0` or a whole multiple of `router_cell_size`               |
+| `refinement_rounds`             | `2`       | Number of sweeps of the refinement over the wires of the ring; `0` turns the refinement off                                         |
+| `refinement_corridor_spacings`  | `6`       | How far a wire of the ring may move to either side of its way in the refinement, in wire spacings                                   |
+| `fence_pairs`                   | `3`       | How many ring neighbors to each side fence a wire in the refinement; at least one                                                   |
 
 Final draws every wire as a sequence of moves with a bend radius of five router
 cells, on the router grid of `router_cell_size` layout units. With snapping
@@ -352,6 +355,21 @@ where the way left to the qubit lies within `length_point_band` of the target
 length. The wires that the ring leaves without a way are searched once more with
 the length points priced at up to `length_point_price` instead of closed, for
 `length_point_pairs` ring neighbors to each side.
+
+The second phase, `pre-feedline-refinement`, sweeps the wires of the ring again
+for `refinement_rounds` rounds, forward and backward in turn, and releases no
+wire. Each wire gets one search inside a band of `refinement_corridor_spacings`
+wire spacings around its way. Its `fence_pairs` ring neighbors to each side
+fence the search, and the length points of its two ring neighbors stay closed. A
+cell costs up to `wire_proximity_penalty_norm`, nothing in the middle of the
+room the search may enter and the full price at its edge, so that a wire moves
+to the middle of its room. A wire that finds no way is searched once more with
+the length points priced. A resonator whose way has no room for its meander is
+searched once more without the price of the room, until it takes a way long
+enough. A wire takes the way found only when that way comes within
+`min_wire_spacing` of other wires in no more cells than the way it had.
+Otherwise it keeps its way. `refinement_rounds = 0` turns the phase off, and the
+artifact then holds the snapshot of the first phase alone.
 
 Final judges a wire by `min_wire_spacing` itself, measured in cells of the
 router grid. It counts a failure for each wire without a way of its own, each
