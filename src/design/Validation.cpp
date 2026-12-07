@@ -402,6 +402,10 @@ Problems validate(const ConfigT& config) {
         problems.emplace_back(
             "stages.final: length_point_pairs must be at least one");
       }
+      if (routing.refinement_corridor_spacings == 0) {
+        problems.emplace_back(
+            "stages.final: refinement_corridor_spacings must be at least one");
+      }
       if (routing.fence_pairs == 0) {
         problems.emplace_back("stages.final: fence_pairs must be at least one");
       }

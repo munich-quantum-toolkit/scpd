@@ -1085,11 +1085,13 @@ public:
       sayFails(pass.name, {}, 0);
       return;
     }
+    // A ring of fewer than 2 * fence_pairs wires has fewer pairs to fence.
+    const auto fenced = std::min(tuning.fencePairs, total / 2);
     say(std::format("{}: {}{}{}{}band {}{}{} to each side fenced", pass.name,
                     counted(total, "wire"), FIGURE_SEPARATOR,
                     counted(pass.rounds, "round"), FIGURE_SEPARATOR,
                     counted(pass.reach, "cell"), FIGURE_SEPARATOR,
-                    counted(tuning.fencePairs, "ring neighbor")));
+                    counted(fenced, "ring neighbor")));
     // Whether a resonator took a way long enough in this pass. A way it
     // keeps is then long enough too, so a search without the price of the
     // room buys nothing.
@@ -1968,7 +1970,10 @@ private:
     const auto& after = wires[ringNeighbour(members, slot, 1)];
     buildCorridor(wire, pass.reach);
     // Beyond the wire opposite in the ring, a pair fences the wires that
-    // fenced it already.
+    // fenced it already. The loop runs up to the opposite wire itself, which
+    // both sides of an even ring reach: a cell closed twice stays closed. The
+    // farther length points of priceFartherLengthBands() stop short of the
+    // opposite wire, because a band priced twice would cost twice.
     for (std::uint32_t pair = 1; pair <= tuning.fencePairs && 2 * pair <= total;
          ++pair) {
       fence(wire, {&wires[ringNeighbour(members, slot,

@@ -1546,7 +1546,7 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     return GetField<uint32_t>(VT_REFINEMENT_ROUNDS, 2);
   }
   /// How far a wire of the ring may move to either side of its way in the
-  /// refinement, in wire spacings.
+  /// refinement, in wire spacings. At least one.
   uint32_t refinement_corridor_spacings() const {
     return GetField<uint32_t>(VT_REFINEMENT_CORRIDOR_SPACINGS, 6);
   }

@@ -214,7 +214,7 @@ class FinalParams(object):
         return 2
 
     # How far a wire of the ring may move to either side of its way in the
-    # refinement, in wire spacings.
+    # refinement, in wire spacings. At least one.
     # FinalParams
     def RefinementCorridorSpacings(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(44))

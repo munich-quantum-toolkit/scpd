@@ -296,7 +296,7 @@ a Corridor failure.
 | `router_cell_size`              | `10.0`    | The cell size of the router grid, in layout units; positive                                                                         |
 | `router_grid_snap`              | `50.0`    | The pitch of the lattice that the router grid lies on, in layout units; `0` or a whole multiple of `router_cell_size`               |
 | `refinement_rounds`             | `2`       | Number of sweeps of the refinement over the wires of the ring; `0` turns the refinement off                                         |
-| `refinement_corridor_spacings`  | `6`       | How far a wire of the ring may move to either side of its way in the refinement, in wire spacings                                   |
+| `refinement_corridor_spacings`  | `6`       | How far a wire of the ring may move to either side of its way in the refinement, in wire spacings; at least one                     |
 | `fence_pairs`                   | `3`       | How many ring neighbors to each side fence a wire in the refinement; at least one                                                   |
 
 Final draws every wire as a sequence of moves with a bend radius of five router

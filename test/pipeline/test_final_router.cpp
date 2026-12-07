@@ -410,6 +410,15 @@ TEST(FinalRouter, SnapshotsEachPhase) {
   EXPECT_EQ(refined.name, PRE_FEEDLINE_REFINEMENT);
   checkWires(refined.wires, routing.wires);
   checkWires(refined.inner, routing.inner);
+  // The refinement draws the ring again and releases none of its wires. It
+  // leaves the inner circuit as the first phase drew it.
+  checkWires(refined.inner, routed.inner);
+  ASSERT_EQ(refined.wires.size(), routed.wires.size());
+  for (std::size_t i = 0; i < routed.wires.size(); ++i) {
+    if (!routed.wires[i]->path.empty()) {
+      EXPECT_FALSE(refined.wires[i]->path.empty()) << i;
+    }
+  }
 }
 
 TEST(FinalRouter, WritesAnArtifactThatPassesValidation) {
@@ -444,6 +453,21 @@ TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
     EXPECT_NE(std::ranges::find(spoken.entries, expected), spoken.entries.end())
         << expected.second;
   }
+  // Between the summary of the first phase and its own result, the
+  // refinement reports one step for each of its rounds, forward and backward
+  // in turn.
+  const auto routed = std::ranges::find(
+      spoken.entries,
+      std::pair{Detail::Summary, std::string(PRE_FEEDLINE_ROUTING)});
+  const auto refinedEnd = std::ranges::find(
+      spoken.entries,
+      std::pair{Detail::Steps, std::string("outer refinement")});
+  ASSERT_LT(routed, refinedEnd);
+  const std::vector<std::pair<Detail, std::string>> rounds(routed + 1,
+                                                           refinedEnd);
+  EXPECT_EQ(rounds, (std::vector<std::pair<Detail, std::string>>{
+                        {Detail::Steps, "round 1 forward"},
+                        {Detail::Steps, "round 2 backward"}}));
   EXPECT_GT(spoken.progressed, 0U);
   ASSERT_EQ(spoken.results.size(), 1U);
   EXPECT_TRUE(std::ranges::any_of(
