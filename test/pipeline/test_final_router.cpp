@@ -194,7 +194,7 @@ TEST(FinalRouter, RejectsArtworkAcrossTheSourceOfAWire) {
   const auto baseline = routeMini(original);
   const auto grid = gridOf(baseline);
   for (const bool resonator : {false, true}) {
-    auto planned = planMini();
+    auto planned = original;
     const auto connection = std::ranges::find_if(
         planned.assignment.connections, [resonator](const auto& entry) {
           return (entry->target_role == AssignedRole::ResonatorTarget) ==
@@ -363,24 +363,6 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
             static_cast<std::ptrdiff_t>(shortOnes));
 }
 
-TEST(FinalRouter, CountsAShortResonatorAsAVerdictAndNotAsAFail) {
-  const auto planned = planMini();
-  Spoken spoken;
-  const auto routing = routeMini(planned, spoken.report());
-
-  const auto shortOnes =
-      std::ranges::count_if(routing.wires, [](const auto& wire) {
-        return holds(*wire, FinalVerdict::Short);
-      });
-  ASSERT_EQ(shortOnes, 1);
-  ASSERT_EQ(spoken.results.size(), 1U);
-  EXPECT_EQ(spoken.fails.front(), 0U);
-  EXPECT_TRUE(
-      std::ranges::any_of(spoken.results.front(), [](const Figure& figure) {
-        return figure.text == "short 1";
-      }));
-}
-
 TEST(FinalRouter, SnapshotsEachPhase) {
   // The first snapshot is what the stage draws with the refinement turned
   // off, and the last one holds the wires of the artifact.
@@ -470,6 +452,16 @@ TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
                         {Detail::Steps, "round 2 backward"}}));
   EXPECT_GT(spoken.progressed, 0U);
   ASSERT_EQ(spoken.results.size(), 1U);
+  const auto shortWires =
+      std::ranges::count_if(routing.wires, [](const auto& wire) {
+        return holds(*wire, FinalVerdict::Short);
+      });
+  ASSERT_EQ(shortWires, 1);
+  EXPECT_EQ(spoken.fails.front(), 0U);
+  EXPECT_TRUE(
+      std::ranges::any_of(spoken.results.front(), [](const Figure& figure) {
+        return figure.text == "short 1";
+      }));
   EXPECT_TRUE(std::ranges::any_of(
       spoken.results.front(),
       [&drawn](const Figure& figure) { return figure.text == drawn; }));

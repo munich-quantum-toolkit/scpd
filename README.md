@@ -124,6 +124,19 @@ describes the chips and how to plan and draw them.
 **Detailed documentation and examples are available at
 [ReadTheDocs](https://mqt.readthedocs.io/projects/scpd).**
 
+## Pre-1.0 Development Policy
+
+Before version 1.0, MQT SCPD actively discourages backward compatibility across
+the project, including its APIs, configuration, and saved artifacts. When a
+design changes, update callers, examples, tests, and documentation to use the
+current design. Avoid aliases, fallback readers, and other code kept solely to
+support older versions. Regenerate artifacts from the input chip and
+configuration.
+
+Document current behavior in the user and API guides. Keep `CHANGELOG.md` and
+`UPGRADING.md` in place. Start adding entries to both files with the 1.0
+release. Revisit the compatibility policy at that point.
+
 ## System Requirements and Building
 
 Building the project requires a C++ compiler with support for C++20 and CMake

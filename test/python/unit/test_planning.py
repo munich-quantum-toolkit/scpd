@@ -521,18 +521,6 @@ def test_every_routed_wire_approaches_its_target_port(run: RunDirectory) -> None
     assert all(not route.approach for route in planning_geometry(corridor, chip, "corridor").corridors)
 
 
-def test_an_artifact_of_another_stage_is_refused(run: RunDirectory) -> None:
-    """The artifact has to be the one of the stage it is drawn as."""
-    with pytest.raises(PlanningError, match="not a global routing"):
-        planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "global")
-    with pytest.raises(PlanningError, match="not a detail routing"):
-        planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "detail")
-    with pytest.raises(PlanningError, match="not a final routing"):
-        planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "final")
-    with pytest.raises(PlanningError, match="not a planning stage"):
-        planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "aligned")
-
-
 def capacity_plan(*, cyclic: bool = False, chains: list[int] | None = None) -> bytes:
     """A capacity plan with one gate, one keep-out ring and one chain.
 
@@ -660,10 +648,12 @@ def test_the_assign_and_corridor_pictures_draw_the_selected_edges_of_the_inner_c
     ("stage", "drawn", "expected"),
     [
         ("capacity", "global", "not a capacity plan"),
+        ("global", "capacity", "not a global routing"),
         ("assign", "capacity", "not an assignment"),
         ("corridor", "capacity", "not a corridor routing"),
         ("detail", "corridor", "not a detail routing"),
         ("final", "detail", "not a final routing"),
+        ("aligned", "capacity", "not a planning stage"),
     ],
 )
 def test_every_stage_refuses_the_artifact_of_another(run: RunDirectory, stage: str, drawn: str, expected: str) -> None:
