@@ -373,12 +373,11 @@ std::optional<Piece> buildLoop(const MovePrimitives& primitives, const Spot& a,
   // last is the first less the forward difference, so each step deeper adds
   // one step per leg. Rounded up, so that the length is not undershot.
   const auto legs = static_cast<double>(shape.fingers + 1);
+  const double legSteps =
+      (shape.wanted - turns - (static_cast<double>(acrossSteps) * acrossStep)) /
+      outStep;
   const double out =
-      std::ceil(((shape.wanted - turns -
-                  (static_cast<double>(acrossSteps) * acrossStep)) /
-                     outStep +
-                 static_cast<double>(forward)) /
-                legs);
+      std::ceil((legSteps + static_cast<double>(forward)) / legs);
   // No leg of a meander is shorter than nothing.
   if (out < static_cast<double>(std::max<int64_t>(0, forward))) {
     ++why.noDepth;
