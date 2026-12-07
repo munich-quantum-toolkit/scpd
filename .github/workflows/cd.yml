@@ -73,7 +73,7 @@ jobs:
       APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
     with:
       version: ${{ needs.check-release.outputs.version }}
-      has-upgrade-guide: true
+      has-changelog: false
       release-name: MQT SCPD ${{ needs.check-release.outputs.version }} Release
 
   publish-pypi:

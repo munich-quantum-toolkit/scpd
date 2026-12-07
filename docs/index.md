@@ -29,8 +29,6 @@ installation
 benchmarks
 configuration
 references
-CHANGELOG
-UPGRADING
 ```
 
 ```{toctree}

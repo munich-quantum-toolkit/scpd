@@ -30,4 +30,5 @@ jobs:
           name: SCPD
           organization: ${{ github.repository_owner }}
           project-type: c++-python
+          has-changelog-and-upgrade-guide: false
           repository: ${{ github.event.repository.name }}

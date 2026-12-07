@@ -139,21 +139,6 @@
   Keep a workaround or suppression only when it is still necessary, scope it as
   narrowly as possible, and document the technical reason.
 
-- MUST add changelog entries for noteworthy changes to behavior, compatibility,
-  security, or performance. Judge significance by user impact, not diff size.
-
-- MUST NOT add changelog entries for minor documentation edits, formatting,
-  test-only changes, or internal maintenance without noteworthy user impact,
-  unless explicitly requested.
-
-- MUST update `UPGRADING.md` when users need migration instructions. SHOULD also
-  explain significant new features or workflows there when the additional
-  context helps users.
-
-- MUST format changelog entries with the pull request reference and every
-  contributing author, for example `([#123]) ([**@username**])`, and define the
-  corresponding links at the bottom of `CHANGELOG.md`.
-
 - AI assistance MUST be disclosed in the PR description.
 
 - Commit-level `Assisted-by: [Model Name] via [Tool Name]` trailers are
@@ -222,6 +207,3 @@
   marked with the required visible disclosure?
 - Were Python stubs regenerated via `uvx nox -s stubs` if bindings were
   modified?
-- Does the changelog cover noteworthy user impact and omit routine maintenance?
-- Does the upgrade guide include needed migration instructions and, where
-  useful, context for significant new features or workflows?

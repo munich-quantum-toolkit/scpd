@@ -1075,14 +1075,10 @@ def test_plot_draws_a_planning_stage_of_a_run(tmp_path: Path, capsys: pytest.Cap
     assert '<g class="l-feedline">' in output.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("stage", ["global", "assign", "corridor", "detail", "final"])
-def test_plot_draws_a_stage_with_the_artifacts_it_lies_over(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, stage: str
-) -> None:
+def test_plot_draws_a_stage_with_the_artifacts_it_lies_over(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Plot draws its overlays from the same bytes that passed verification."""
     run = tmp_path / "run"
     assert plan(run) == 0
-    capsys.readouterr()
     handed: list[tuple[bytes | None, bytes | None, bytes | None]] = []
     overlays = {run / name for name in ("01-capacity.fb", "02-global.fb", "03-assign.fb", "04-corridor.fb")}
     reads: set[Path] = set()
@@ -1109,19 +1105,20 @@ def test_plot_draws_a_stage_with_the_artifacts_it_lies_over(
 
     monkeypatch.setattr(cli, "planning_geometry", planning_geometry)
     monkeypatch.setattr(Path, "read_bytes", read_overlay)
-    output = tmp_path / f"{stage}.svg"
-
-    assert main(["plot", "--run-dir", str(run), "--stage", stage, "-o", str(output)]) == 0
-
-    assert handed == [
-        (
-            read_bytes(run / "01-capacity.fb"),
-            read_bytes(run / "02-global.fb") if stage in {"assign", "corridor", "detail", "final"} else None,
-            read_bytes(run / "03-assign.fb") if stage in {"corridor", "detail", "final"} else None,
-        )
-    ]
-    if stage == "global":
-        assert '<g class="l-raster">' in output.read_text(encoding="utf-8")
+    for stage in ("global", "assign", "corridor", "detail", "final"):
+        reads.clear()
+        handed.clear()
+        output = tmp_path / f"{stage}.svg"
+        assert main(["plot", "--run-dir", str(run), "--stage", stage, "-o", str(output)]) == 0
+        assert handed == [
+            (
+                read_bytes(run / "01-capacity.fb"),
+                read_bytes(run / "02-global.fb") if stage != "global" else None,
+                read_bytes(run / "03-assign.fb") if stage in {"corridor", "detail", "final"} else None,
+            )
+        ], stage
+        if stage == "global":
+            assert '<g class="l-raster">' in output.read_text(encoding="utf-8")
 
 
 def test_a_planning_stage_needs_a_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
