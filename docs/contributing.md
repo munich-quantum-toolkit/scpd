@@ -72,7 +72,10 @@ Contributions that do not comply with these guidelines or violate our
 - Focus on a single feature or bug at a time and only touch relevant files.
   Split multiple features into separate contributions.
 - Add tests for new features to ensure they work as intended.
-- Document new features.
+- Document new features. For noteworthy user-facing changes, add a changelog
+  entry. Add migration instructions or useful context for significant new
+  features to the upgrade guide. For details, see
+  {ref}`maintaining-changelog-upgrade-guide`.
 - Add tests for bug fixes to demonstrate the fix.
 - Document your code thoroughly and ensure it is readable.
 - Keep your code clean by removing debug statements, leftover comments, and
@@ -611,11 +614,60 @@ finding the cause of certain failures:
 - If the {code}`docs/readthedocs.org:\*` check fails, the documentation could
   not be built properly. Inspect the corresponding log file for any errors.
 
+(maintaining-changelog-upgrade-guide)=
+
+## Maintaining the Changelog and Upgrade Guide
+
+MQT SCPD adheres to [Semantic Versioning], with the exception that minor
+releases may include breaking changes. To inform users about changes to the
+project, we maintain a {doc}`changelog <CHANGELOG>` and an
+{doc}`upgrade guide <UPGRADING>`.
+
+Add changelog entries for noteworthy changes to behavior, compatibility,
+security, or performance. Judge significance by user impact, not diff size. The
+format is based on a mixture of [Keep a Changelog] and [Common Changelog]. There
+are the following categories:
+
+- {code}`Added` for new features.
+- {code}`Changed` for changes in existing functionality.
+- {code}`Deprecated` for soon-to-be removed features.
+- {code}`Removed` for now removed features.
+- {code}`Fixed` for any bug fixes.
+- {code}`Security` in case of vulnerabilities.
+
+When updating the changelog, follow these guidelines:
+
+- Do not add entries for minor documentation edits, formatting, test-only
+  changes, or internal maintenance without noteworthy user impact.
+- Write entries in the imperative mood (e.g., "Add support for X" or "Fix bug in
+  Y").
+- A single PR may result in multiple changelog entries.
+- Entries in each category are sorted by merge time, with the latest PR
+  appearing first.
+- Each entry links to the PR and all contributing authors. The links are defined
+  at the bottom of the file. If this is your first contribution to this project,
+  do not forget to add a link to your GitHub profile.
+
+Update the upgrade guide when users need migration instructions. Explain how to
+adapt their use of MQT SCPD to the changed behavior or requirements. You are
+encouraged to also use it to explain significant new features or workflows when
+that context helps users.
+
 ## Releasing a New Version
 
 Open a release PR that sets the project version in {code}`pyproject.toml` to the
 stable release number ({code}`X.Y.Z`). Use the same version in the top-level
 {code}`CMakeLists.txt` and clear the prerelease suffix.
+
+In addition, update the changelog and upgrade guide.
+
+- Add a section for the new version to each file and date the changelog entry.
+- Update the version links in both files and check the PR and author links.
+- Review the entries for clarity. Check that the changelog covers noteworthy
+  changes since the last release and that the upgrade guide explains how to
+  adapt to major or breaking changes.
+- If the release has upgrade instructions, add a single link to them directly
+  below the release heading in the changelog.
 
 After merging the PR, open the repository's CD workflow in
 [GitHub Actions](https://github.com/munich-quantum-toolkit/scpd/actions).
@@ -633,3 +685,6 @@ uploads the package to PyPI.
 [ruff]: <https://docs.astral.sh/ruff/>
 [ty]: <https://docs.astral.sh/ty/>
 [issues]: <https://github.com/munich-quantum-toolkit/scpd/issues>
+[Keep a Changelog]: <https://keepachangelog.com/en/1.1.0/>
+[Common Changelog]: <https://common-changelog.org>
+[Semantic Versioning]: <https://semver.org/spec/v2.0.0.html>
