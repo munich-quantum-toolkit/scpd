@@ -133,9 +133,9 @@ current design. Avoid aliases, fallback readers, and other code kept solely to
 support older versions. Regenerate artifacts from the input chip and
 configuration.
 
-Document current behavior in the user and API guides. Skip the changelog and
-upgrade guide during pre-1.0 development. Revisit this policy when preparing
-version 1.0.
+Document current behavior in the user and API guides. Keep `CHANGELOG.md` and
+`UPGRADING.md` in place. Start adding entries to both files with the 1.0
+release. Revisit the compatibility policy at that point.
 
 ## System Requirements and Building
 

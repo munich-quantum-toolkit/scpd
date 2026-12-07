@@ -30,5 +30,6 @@ jobs:
           name: SCPD
           organization: ${{ github.repository_owner }}
           project-type: c++-python
+          # Defer changelog and upgrade-guide entries until the 1.0 release.
           has-changelog-and-upgrade-guide: false
           repository: ${{ github.event.repository.name }}
