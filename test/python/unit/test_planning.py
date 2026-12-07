@@ -30,6 +30,7 @@ from mqt.scpd.flatbuffers.artifacts.CorridorRouting import CorridorRoutingT
 from mqt.scpd.flatbuffers.artifacts.DetailRouting import DetailRoutingT
 from mqt.scpd.flatbuffers.artifacts.DetailWire import DetailWireT
 from mqt.scpd.flatbuffers.artifacts.FeedlineChain import FeedlineChainT
+from mqt.scpd.flatbuffers.artifacts.FinalRouting import FinalRoutingT
 from mqt.scpd.flatbuffers.artifacts.GlobalRouting import GlobalRoutingT
 from mqt.scpd.flatbuffers.artifacts.GridExtent import GridExtentT
 from mqt.scpd.flatbuffers.artifacts.Lattice import LatticeT
@@ -520,16 +521,6 @@ def test_every_routed_wire_approaches_its_target_port(run: RunDirectory) -> None
     assert all(not route.approach for route in planning_geometry(corridor, chip, "corridor").corridors)
 
 
-def test_an_artifact_of_another_stage_is_refused(run: RunDirectory) -> None:
-    """The artifact has to be the one of the stage it is drawn as."""
-    with pytest.raises(PlanningError, match="not a global routing"):
-        planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "global")
-    with pytest.raises(PlanningError, match="not a detail routing"):
-        planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "detail")
-    with pytest.raises(PlanningError, match="not a planning stage"):
-        planning_geometry(run.artifact("capacity").read_bytes(), chip_of(run), "final")
-
-
 def capacity_plan(*, cyclic: bool = False, chains: list[int] | None = None) -> bytes:
     """A capacity plan with one gate, one keep-out ring and one chain.
 
@@ -657,9 +648,12 @@ def test_the_assign_and_corridor_pictures_draw_the_selected_edges_of_the_inner_c
     ("stage", "drawn", "expected"),
     [
         ("capacity", "global", "not a capacity plan"),
+        ("global", "capacity", "not a global routing"),
         ("assign", "capacity", "not an assignment"),
         ("corridor", "capacity", "not a corridor routing"),
         ("detail", "corridor", "not a detail routing"),
+        ("final", "detail", "not a final routing"),
+        ("aligned", "capacity", "not a planning stage"),
     ],
 )
 def test_every_stage_refuses_the_artifact_of_another(run: RunDirectory, stage: str, drawn: str, expected: str) -> None:
@@ -708,6 +702,38 @@ def test_the_detail_picture_without_an_assignment_draws_plain_wires(run: RunDire
     assert geometry.wires
     assert not geometry.resonators
     assert not geometry.clearance
+
+
+def test_the_final_picture_draws_the_routed_centerlines(run: RunDirectory) -> None:
+    """The plot and layout export use the samples stored for each wire."""
+    chip = chip_of(run)
+    assignment = read_artifact(run.artifact("assign").read_bytes()).output
+    assert isinstance(assignment, AssignmentT)
+    routing = read_artifact(run.artifact("final").read_bytes()).output
+    assert isinstance(routing, FinalRoutingT)
+    assert all(wire is not None and len(wire.path) for wire in [*(routing.wires or []), *(routing.inner or [])])
+
+    geometry = planning_geometry(
+        run.artifact("final").read_bytes(),
+        chip,
+        "final",
+        global_routing=run.artifact("global").read_bytes(),
+        assignment=run.artifact("assign").read_bytes(),
+        clearance=185.0,
+    )
+
+    ring = [[(p.x, p.y) for p in wire.samples or []] for wire in routing.wires or []]
+    roles = [int(c.sourceRole or 0) for c in assignment.connections or []]
+    assert geometry.resonators == [
+        points for points, role in zip(ring, roles, strict=True) if role == AssignedRole.ResonatorSource
+    ]
+    assert geometry.wires == [
+        points for points, role in zip(ring, roles, strict=True) if role != AssignedRole.ResonatorSource
+    ]
+    assert geometry.inner_wires == [[(p.x, p.y) for p in wire.samples or []] for wire in routing.inner or []]
+    assert geometry.clearance == pytest.approx(185.0)
+    assert not geometry.partitions
+    assert not geometry.corridors
 
 
 @pytest.mark.parametrize(("rule", "kept"), [(25.0, 2), (30.0, 2), (31.0, 3)])

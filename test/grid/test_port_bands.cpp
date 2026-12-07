@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <limits>
+#include <vector>
 
 namespace {
 
@@ -285,6 +286,131 @@ TEST(PortBands, PlacingFindsNoTargetOnAFullGrid) {
   const StampedBand stamped = stampBand(mask, band);
   EXPECT_FALSE(
       placeTargetBeyondBand(mask, before, stamped, band.step).has_value());
+}
+
+TEST(PortBands, TheGapBehindAnIslandRunsFromTheIslandIntoTheBody) {
+  // A body of artwork fills the rows up to y = 4, and the island of the port
+  // fills x 13 to 17 over y 10 to 12. The port at (15, 12) faces up, so the
+  // gap runs down from the island over y 9 to 5 into the body.
+  BitGrid artwork(30, 30);
+  for (uint32_t y = 0; y <= 4; ++y) {
+    for (uint32_t x = 0; x < 30; ++x) {
+      artwork.setCell(x, y, true);
+    }
+  }
+  for (uint32_t y = 10; y <= 12; ++y) {
+    for (uint32_t x = 13; x <= 17; ++x) {
+      artwork.setCell(x, y, true);
+    }
+  }
+  IslandGap gap{.center = DCoord(15, 12),
+                .step = {.x = 0, .y = 1},
+                .halfWidth = 1,
+                .reach = 20,
+                .intoBody = 2};
+  std::vector<std::size_t> expected;
+  for (uint32_t y = 5; y <= 9; ++y) {
+    for (uint32_t x = 14; x <= 16; ++x) {
+      expected.push_back((static_cast<std::size_t>(y) * 30) + x);
+    }
+  }
+  EXPECT_EQ(gapBehindIsland(artwork, gap), expected);
+
+  auto freePort = gap;
+  freePort.center = DCoord(15, 14);
+  EXPECT_TRUE(gapBehindIsland(artwork, freePort).empty());
+
+  // A body beyond the reach leaves no gap.
+  gap.reach = 7;
+  EXPECT_TRUE(gapBehindIsland(artwork, gap).empty());
+}
+
+TEST(PortBands, TheGapBehindADiagonalIslandHasNoCornerToSlipThrough) {
+  // The port at (15, 15) faces up and to the right. The island is its own
+  // cell and the body the cell (11, 11); the gap lies between them.
+  BitGrid artwork(30, 30);
+  artwork.setCell(15, 15, true);
+  artwork.setCell(11, 11, true);
+  const IslandGap gap{.center = DCoord(15, 15),
+                      .step = {.x = 1, .y = 1},
+                      .halfWidth = 0,
+                      .reach = 10,
+                      .intoBody = 0};
+  // Along the axis lie (14, 14), (13, 13) and (12, 12), and beside each of
+  // them the cell one step along x, which closes the corner between two
+  // cells of the axis.
+  const std::vector<std::size_t> expected{(12U * 30U) + 12U, (12U * 30U) + 13U,
+                                          (13U * 30U) + 13U, (13U * 30U) + 14U,
+                                          (14U * 30U) + 14U, (14U * 30U) + 15U};
+  EXPECT_EQ(gapBehindIsland(artwork, gap), expected);
+}
+
+TEST(PortBands, DiggingFreesTheFirstCellBeyondTheBandAndItsNeighbors) {
+  BitGrid mask(50, 50, true);
+  const PortBand band{.center = DCoord(25, 25),
+                      .step = {.x = 1, .y = 0},
+                      .forward = 5,
+                      .backward = 2,
+                      .halfWidth = 1};
+  const StampedBand stamped = stampBand(mask, band);
+  EXPECT_FALSE(digTargetBeyondBand(mask, stamped, {}).has_value());
+  BitGrid empty;
+  EXPECT_FALSE(digTargetBeyondBand(empty, stamped, band.step).has_value());
+  const auto target = digTargetBeyondBand(mask, stamped, band.step);
+  ASSERT_TRUE(target.has_value());
+  EXPECT_EQ(*target, (25U * 50U) + 31U);
+  BitGrid obstacles(50, 50);
+  obstacles.setCell(31, 24, true);
+  mask.setCell(31, 24, true);
+  EXPECT_EQ(digTargetBeyondBand(mask, stamped, band.step, &obstacles), target);
+  EXPECT_TRUE(mask.testCell(31, 24));
+  obstacles.set(*target, true);
+  EXPECT_FALSE(
+      digTargetBeyondBand(mask, stamped, band.step, &obstacles).has_value());
+  // The target and its neighbors are free, except the cells of the band,
+  // which keep the approach closed up to the target.
+  EXPECT_FALSE(mask.testCell(31, 25));
+  EXPECT_FALSE(mask.testCell(32, 24));
+  EXPECT_FALSE(mask.testCell(32, 26));
+  EXPECT_TRUE(mask.testCell(30, 25));
+  EXPECT_TRUE(mask.testCell(30, 24));
+}
+
+TEST(PortBands, DiggingWalksOutOfTheJoiningCellsOfADiagonalBand) {
+  BitGrid mask(60, 60);
+  const PortBand band{.center = DCoord(20, 20),
+                      .step = {.x = 1, .y = 1},
+                      .forward = 6,
+                      .backward = 0,
+                      .halfWidth = 2};
+  const StampedBand stamped = stampBand(mask, band);
+  const auto target = digTargetBeyondBand(mask, stamped, band.step);
+  ASSERT_TRUE(target.has_value());
+  // The target lies on the axis of the band, beyond every cell of it.
+  const auto x = *target % 60;
+  const auto y = *target / 60;
+  EXPECT_EQ(x, y);
+  EXPECT_GE(x, 27U);
+  EXPECT_TRUE(std::ranges::find(stamped.cells, *target) == stamped.cells.end());
+  EXPECT_FALSE(mask.test(*target));
+}
+
+TEST(PortBands, DiggingThroughABandThatRunsOffTheGridTakesAFreedCell) {
+  // The band reaches past the right edge of a grid that is closed
+  // everywhere, so no cell lies beyond it. The walk frees the band cells it
+  // crosses until it leaves the grid, and the nearest of them is the target.
+  BitGrid mask(10, 10, true);
+  const PortBand band{.center = DCoord(5, 5),
+                      .step = {.x = 1, .y = 0},
+                      .forward = 10,
+                      .backward = 0,
+                      .halfWidth = 0};
+  const StampedBand stamped = stampBand(mask, band);
+  const auto target = digTargetBeyondBand(mask, stamped, band.step);
+  ASSERT_TRUE(target.has_value());
+  EXPECT_EQ(*target, (5U * 10U) + 9U);
+  EXPECT_FALSE(mask.test(*target));
+  EXPECT_EQ(mask.count(), 99U);
 }
 
 } // namespace

@@ -254,6 +254,33 @@ struct MQT_SCPD_GRID_EXPORT GridMetrics {
 routerGrid(const GridMetrics& capacity, double unitDivision);
 
 /**
+ * @brief Lays router cells of an exact size over the box of a capacity grid,
+ * with the origin on a lattice.
+ *
+ * routerGrid() fits its cells over the box, so its cell step is the extent
+ * divided by one less than the number of cells, and a point of a lattice of
+ * @p snap layout units falls between cells. This grid starts at the largest
+ * multiple of @p snap at or below the minimum corner of the box, steps by
+ * exactly @p cell along both axes, and reaches the maximum corner of the box
+ * or beyond it. Every point of the lattice of @p snap layout units inside the
+ * box is therefore the center of a cell.
+ *
+ * @param capacity The capacity grid whose box the router grid covers.
+ * @param cell The router cell size, in layout units.
+ * @param snap The lattice pitch, in layout units. A whole multiple of
+ * @p cell.
+ * @pre @p capacity has a finite box, as every grid from GridMetrics::fit()
+ * has.
+ * @return The router grid.
+ * @throws std::invalid_argument If @p cell or @p snap is not positive and
+ * finite, or if @p snap is not a whole multiple of @p cell.
+ * @throws std::length_error If the router grid has more than 2^32 - 1 cells
+ * along an axis.
+ */
+[[nodiscard]] MQT_SCPD_GRID_EXPORT GridMetrics
+routerGridSnapped(const GridMetrics& capacity, double cell, double snap);
+
+/**
  * @brief Converts a length in layout units into a number of cells.
  *
  * Every design rule is a length in layout units, and this function is the one

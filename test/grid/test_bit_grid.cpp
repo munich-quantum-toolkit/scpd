@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <vector>
 
 namespace {
@@ -48,6 +49,24 @@ TEST(BitGrid, FillCountsExactly) {
   EXPECT_EQ(grid.count(), 210U);
   EXPECT_EQ(grid, BitGrid(70, 3, true));
   EXPECT_NE(grid, BitGrid(70, 3));
+}
+
+TEST(BitGrid, ClearsAMaskOfCellsAcrossAWordBoundary) {
+  BitGrid grid(70, 3, true);
+  // Cells 60 to 67 lie in the first word and the second.
+  grid.clearMasked(60, 0xFFU);
+  for (std::size_t cell = 0; cell < 70; ++cell) {
+    EXPECT_EQ(grid.test(cell), cell < 60 || cell > 67) << cell;
+  }
+  EXPECT_EQ(grid.count(), 210U - 8U);
+  // An empty mask clears nothing, and a cleared cell stays clear.
+  grid.clearMasked(130, 0);
+  grid.clearMasked(64, 0b101U);
+  EXPECT_EQ(grid.count(), 210U - 8U);
+  grid.clearMasked(128, 0b11U);
+  EXPECT_FALSE(grid.test(128));
+  EXPECT_FALSE(grid.test(129));
+  EXPECT_TRUE(grid.test(130));
 }
 
 } // namespace

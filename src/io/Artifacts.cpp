@@ -15,6 +15,7 @@
 #include "mqt-scpd/flatbuffers/design.hpp"
 #include "mqt-scpd/flatbuffers/geometry.hpp"
 
+#include <flatbuffers/base.h>
 #include <flatbuffers/flatbuffer_builder.h>
 #include <flatbuffers/minireflect.h>
 #include <flatbuffers/verifier.h>
@@ -112,15 +113,15 @@ void validateWires(
   }
 }
 
-/// Checks the layout coordinates of a nonempty detail grid.
-void validateDetailGrid(const flatbuffers::artifacts::GridExtentT& grid,
+/// Checks the layout coordinates of a nonempty grid.
+void validateGridExtent(const flatbuffers::artifacts::GridExtentT& grid,
                         Problems& problems) {
   if (grid.width != 0 && grid.height != 0 &&
       (!(grid.cell_width > 0.0) || !(grid.cell_height > 0.0) ||
        !std::isfinite(grid.cell_width) || !std::isfinite(grid.cell_height) ||
        !std::isfinite(grid.origin.x()) || !std::isfinite(grid.origin.y()))) {
-    problems.emplace_back("detail grid: origin and cell steps must be "
-                          "finite, with positive steps");
+    problems.emplace_back("grid: origin and cell steps must be finite, with "
+                          "positive steps");
   }
 }
 
@@ -171,6 +172,80 @@ void validateDetailWires(
   }
 }
 
+/// A wire of the Final stage runs over the cells of its path, so two
+/// consecutive cells lie at most one apart along each axis, and each cell
+/// carries one of the eight headings.
+void validateFinalWires(
+    const std::vector<std::unique_ptr<flatbuffers::artifacts::FinalWireT>>&
+        wires,
+    const flatbuffers::artifacts::GridExtentT* grid,
+    const std::string_view what, Problems& problems,
+    const bool snapshot = false) {
+  constexpr std::uint8_t headings = 8;
+  for (std::size_t index = 0; index < wires.size(); ++index) {
+    if (wires[index] == nullptr) {
+      problems.push_back(std::format("{} {}: missing", what, index));
+      continue;
+    }
+    const auto& wire = *wires[index];
+    const auto& path = wire.path;
+    if (grid != nullptr && std::ranges::any_of(path, [grid](const auto& cell) {
+          return cell.x() >= grid->width || cell.y() >= grid->height;
+        })) {
+      problems.push_back(
+          std::format("{} {} leaves the router grid", what, index));
+    }
+    if (std::ranges::any_of(path, [](const auto& cell) {
+          return cell.heading() >= headings;
+        })) {
+      problems.push_back(std::format("{} {} has a cell without one of the "
+                                     "eight headings",
+                                     what, index));
+    }
+    for (std::size_t step = 1; step < path.size(); ++step) {
+      const auto& before = path[step - 1];
+      const auto& after = path[step];
+      const auto dx =
+          std::max(before.x(), after.x()) - std::min(before.x(), after.x());
+      const auto dy =
+          std::max(before.y(), after.y()) - std::min(before.y(), after.y());
+      if (std::max(dx, dy) > 1) {
+        problems.push_back(std::format("{} {} jumps from ({}, {}) to ({}, {})",
+                                       what, index, before.x(), before.y(),
+                                       after.x(), after.y()));
+        break;
+      }
+    }
+    if (std::ranges::any_of(wire.samples,
+                            [](const auto& point) {
+                              return !std::isfinite(point.x()) ||
+                                     !std::isfinite(point.y());
+                            }) ||
+        (path.empty() && !wire.samples.empty())) {
+      problems.push_back(
+          std::format("{} {} has invalid centerline samples", what, index));
+    }
+    if (!std::isfinite(wire.length) || wire.length < 0.0) {
+      problems.push_back(std::format(
+          "{} {}: the length must be finite and not negative", what, index));
+    } else if (path.empty() && wire.length != 0.0) {
+      problems.push_back(std::format(
+          "{} {}: a wire without cells must have length zero", what, index));
+    }
+    const auto verdict = static_cast<std::uint8_t>(wire.verdict);
+    if (snapshot && verdict != 0) {
+      problems.push_back(
+          std::format("{} {}: a snapshot carries no verdict", what, index));
+    }
+    if ((verdict & ~static_cast<std::uint8_t>(
+                       flatbuffers::artifacts::FinalVerdict::ANY)) != 0) {
+      problems.push_back(
+          std::format("{} {}: the verdict {} sets a bit that names no verdict",
+                      what, index, verdict));
+    }
+  }
+}
+
 /// The capacity chains are trees stored flat, and the later stages walk them
 /// by index. Every index has to name a node, and no walk may come back to a
 /// node it left, or the walk would not end. A target lies on one chain only,
@@ -186,7 +261,7 @@ void validateCapacityPlan(const flatbuffers::artifacts::CapacityPlanT& plan,
     constexpr std::uint64_t wordBits = 64;
     const auto& grid = *plan.detail_grid;
     const auto cells = static_cast<std::uint64_t>(grid.width) * grid.height;
-    validateDetailGrid(grid, problems);
+    validateGridExtent(grid, problems);
     const auto words = (cells + wordBits - 1) / wordBits;
     const auto tail = cells % wordBits;
     if (plan.blocked_words.size() != words) {
@@ -409,6 +484,34 @@ Problems validate(const ArtifactT& artifact) {
   }
   case StageOutput::FinalRouting: {
     const auto& routing = *artifact.output.AsFinalRouting();
+    if (routing.grid != nullptr) {
+      validateGridExtent(*routing.grid, problems);
+    } else {
+      problems.emplace_back("grid: missing");
+    }
+    validateFinalWires(routing.wires, routing.grid.get(), "wire", problems);
+    validateFinalWires(routing.inner, routing.grid.get(), "inner wire",
+                       problems);
+    for (std::size_t index = 0; index < routing.phases.size(); ++index) {
+      const auto* phase = routing.phases[index].get();
+      if (phase == nullptr) {
+        problems.push_back(std::format("phase {}: missing", index));
+        continue;
+      }
+      if (phase->name.empty()) {
+        problems.push_back(std::format("phase {}: the name is empty", index));
+      }
+      if (phase->wires.size() != routing.wires.size() ||
+          phase->inner.size() != routing.inner.size()) {
+        problems.push_back(std::format(
+            "phase {}: wire counts differ from the final routing", index));
+      }
+      validateFinalWires(phase->wires, routing.grid.get(),
+                         std::format("phase {} wire", index), problems, true);
+      validateFinalWires(phase->inner, routing.grid.get(),
+                         std::format("phase {} inner wire", index), problems,
+                         true);
+    }
     validateEach(routing.couplers, "coupler", problems);
     validateEach(routing.bridges, "bridge", problems);
     break;
@@ -492,7 +595,7 @@ Problems validate(const ArtifactT& artifact) {
   case StageOutput::DetailRouting: {
     const auto& routing = *artifact.output.AsDetailRouting();
     if (routing.grid != nullptr) {
-      validateDetailGrid(*routing.grid, problems);
+      validateGridExtent(*routing.grid, problems);
     } else {
       problems.emplace_back("grid: missing");
     }
@@ -606,10 +709,17 @@ std::vector<std::uint8_t> writeArtifact(const ArtifactT& artifact) {
 ArtifactT readArtifact(const std::span<const std::uint8_t> bytes) {
   ::flatbuffers::Verifier verifier(bytes.data(), bytes.size());
   if (!flatbuffers::artifacts::VerifyArtifactBuffer(verifier)) {
+    constexpr auto headerSize =
+        sizeof(::flatbuffers::uoffset_t) + ::flatbuffers::kFileIdentifierLength;
+    if (bytes.size() >= headerSize &&
+        !flatbuffers::artifacts::ArtifactBufferHasIdentifier(bytes.data())) {
+      throw std::invalid_argument(std::format(
+          "expected artifact identifier {}. Regenerate the run from its chip "
+          "and configuration.",
+          flatbuffers::artifacts::ArtifactIdentifier()));
+    }
     throw std::invalid_argument(
-        "bytes are not an artifact of this schema: verification failed or the "
-        "identifier is not " +
-        std::string(flatbuffers::artifacts::ArtifactIdentifier()));
+        "bytes are not an artifact of this schema: verification failed");
   }
   ArtifactT artifact;
   flatbuffers::artifacts::GetArtifact(bytes.data())->UnPackTo(&artifact);

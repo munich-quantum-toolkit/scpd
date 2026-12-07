@@ -264,13 +264,74 @@ table DetailRouting {
   inner: [DetailWire] (required);
 }
 
-/// Output of the Final stage. The couplers carry the ports they create and
-/// the connections they complete, so a reloaded run can rebuild the grown
-/// port list and the completed connections without the stage.
+/// What the Final stage holds against one wire at its end, as bit flags. A
+/// wire can carry several at once.
+enum FinalVerdict : ubyte (bit_flags) {
+  /// The wire has no way of its own: it still runs on the way of the Detail
+  /// stage, or one of its ends is not on the router grid.
+  Unrouted,
+  /// Its way comes within the wire spacing of another wire.
+  Open,
+  /// It is a resonator shorter than the target length, or one whose way
+  /// behind the place where it enters the coupler box is shorter than what
+  /// the coupler leaves to the qubit.
+  Short,
+  /// Its way crosses or touches itself.
+  Loop,
+}
+
+/// One wire of the Final stage, cell by cell on the router grid.
+///
+/// The cells are eight-connected and run from the cell the wire is fed at to
+/// the cell its target port is reached at. Each cell carries the heading of
+/// the move that leaves it. A
+/// wire that the stage could not draw carries no cells.
+table FinalWire {
+  path: [geometry.RCoord] (required);
+  /// The length of the sampled centerline between router endpoints in layout
+  /// units. A wire without cells has length zero.
+  length: double;
+  /// The verdicts against the wire, on the end state of the stage only. A
+  /// phase snapshot carries none.
+  verdict: FinalVerdict;
+  /// Samples of the routed centerline in layout coordinates, from source to target.
+  samples: [geometry.Point];
+}
+
+/// What the Final stage had drawn at the end of one of its phases.
+///
+/// Each phase changes what the phase before it drew, so a picture of one
+/// phase cannot be derived from the end state. Each phase therefore leaves
+/// its own snapshot.
+table FinalPhase {
+  /// The name of the phase, for example
+  /// "pre-feedline-routing".
+  name: string (required);
+  /// One entry per connection of the Assignment, in its order.
+  wires: [FinalWire] (required);
+  /// One entry per connection of the Global stage, in its order.
+  inner: [FinalWire] (required);
+}
+
+/// Output of the Final stage.
+///
+/// `wires` has one entry per connection of the Assignment, in its order, so
+/// it lines up with `DetailRouting.wires` without a key. `inner` has one entry
+/// per connection of the Global stage, in its order. The couplers carry the
+/// ports they create and the connections they complete, so a reloaded run can
+/// rebuild the grown port list and the completed connections without the
+/// stage.
 table FinalRouting {
+  /// The router grid the cells are counted on, so a reader can place them
+  /// without rebuilding the run.
+  grid: GridExtent (required);
+  wires: [FinalWire] (required);
+  inner: [FinalWire] (required);
+  /// What the stage had drawn at the end of each phase it ran, in order.
+  phases: [FinalPhase] (required);
   couplers: [design.CpwCoupler] (required);
   bridges: [design.Bridge] (required);
-  /// The connections that did not route.
+  /// The connections of the Assignment whose wire has no way of its own.
   unresolved: [design.ConnectionRef] (required);
 }
 
@@ -310,5 +371,5 @@ root_type Artifact;
 // The identifier records the schema version. Change the digit on an
 // incompatible schema change, so that loading an artifact written by an
 // incompatible version fails with a clear message rather than misreading it.
-file_identifier "SCP2";
+file_identifier "SCP3";
 file_extension "fb";

@@ -134,12 +134,13 @@ reconstructSegments(const MovePrimitives& primitives, const Path& path);
  * @param start The point the polyline starts at.
  * @param segments Receives the segments of @p path, with the rendered length
  * up to every step in @c lengthAt. Its previous content is replaced.
+ * @param cellSize The two cell dimensions for accumulated segment lengths.
  * @return The polyline, which starts at @p start. It is empty when @p path is
  * empty.
  */
 [[nodiscard]] MQT_SCPD_ROUTING_EXPORT std::vector<Point>
 samplePath(const MovePrimitives& primitives, Path& path, PathPoint start,
-           std::vector<PathSegment>& segments);
+           std::vector<PathSegment>& segments, Point cellSize = {1.0, 1.0});
 
 /**
  * @brief Renders a path as samplePath() does, but without a straight first
@@ -172,27 +173,48 @@ samplePath(const MovePrimitives& primitives, Path& path, PathPoint start,
     std::vector<std::pair<std::size_t, bool>>* segmentBounds = nullptr);
 
 /**
+ * @brief Finds the cells of the segments of a path again in the path.
+ *
+ * reconstructSegments() and samplePath() record the end of a turn under the
+ * tag of the turn. A routed path tags that cell with the run that starts
+ * there, so the function matches each cell by its place alone, in the order
+ * of the path. Where consecutive points share the place of a cell, the cell
+ * gets the last of them.
+ *
+ * @param path The path that @p segments were cut from.
+ * @param segments The segments of @p path.
+ * @return For every segment, the index in @p path of each of its cells. A
+ * cell that the function does not find, and every cell after it, gets the
+ * index @p path.size().
+ */
+[[nodiscard]] MQT_SCPD_ROUTING_EXPORT std::vector<std::vector<std::size_t>>
+segmentCellIndices(const Path& path, std::span<const PathSegment> segments);
+
+/**
  * @brief Computes the length of a polyline.
  * @param points The points of the polyline, in order.
+ * @param cellSize The dimensions of a grid cell in the measurement units.
  * @return The sum of the distances between consecutive points, zero for fewer
  * than two points.
  */
 [[nodiscard]] MQT_SCPD_ROUTING_EXPORT double
-polylineLength(std::span<const Point> points);
+polylineLength(std::span<const Point> points, Point cellSize = {1.0, 1.0});
 
 /**
  * @brief Computes the length of a path as samplePath() renders it.
  *
- * The length follows the exact curves of the bends, not the cells they sweep.
+ * The length is the sum of the distances between sampled points.
  * The polyline starts at the first point of the path. The function renders a
  * copy, so @p path stays unchanged.
  *
  * @param primitives The primitive tables that @p path refers to.
  * @param path The path to measure.
- * @return The rendered length in cells, zero for an empty path.
+ * @param cellSize The dimensions of a grid cell in the measurement units.
+ * @return The rendered length, zero for an empty path.
  */
 [[nodiscard]] MQT_SCPD_ROUTING_EXPORT double
-renderedLength(const MovePrimitives& primitives, const Path& path);
+renderedLength(const MovePrimitives& primitives, const Path& path,
+               Point cellSize = {1.0, 1.0});
 
 /**
  * @brief Counts the heading changes between consecutive points of a path.

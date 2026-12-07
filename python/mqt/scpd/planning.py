@@ -28,6 +28,7 @@ from .flatbuffers.artifacts.CapacityElement import CapacityElement
 from .flatbuffers.artifacts.CapacityPlan import CapacityPlanT
 from .flatbuffers.artifacts.CorridorRouting import CorridorRoutingT
 from .flatbuffers.artifacts.DetailRouting import DetailRoutingT
+from .flatbuffers.artifacts.FinalRouting import FinalRoutingT
 from .flatbuffers.artifacts.GlobalRouting import GlobalRoutingT
 from .flatbuffers.design.AssignedRole import AssignedRole
 from .run import STAGE_FILES
@@ -35,6 +36,7 @@ from .run import STAGE_FILES
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
+    from .flatbuffers.artifacts.FinalWire import FinalWireT
     from .flatbuffers.artifacts.GridExtent import GridExtentT
     from .flatbuffers.design.Chip import ChipT
 
@@ -759,6 +761,36 @@ def _detail(routing: DetailRoutingT, geometry: PlanningGeometry, wire_spacing: f
             geometry.inner_wires.append(points)
 
 
+def _final(
+    routing: FinalRoutingT, assignment: AssignmentT | None, geometry: PlanningGeometry, wire_spacing: float
+) -> None:
+    """Draw the routed centerlines, with separate layers for resonators and inner wires."""
+    grid = routing.grid
+    if grid is None or grid.origin is None or not grid.width or not grid.height:
+        return
+    # The Final stage judges two wires by the rule itself, so the band is the rule.
+    geometry.clearance = max(wire_spacing, 0.0)
+
+    def to_layout(x: int, y: int) -> Point:
+        # The origin of the grid is the center of cell (0, 0).
+        return (
+            float(grid.origin.x) + x * float(grid.cellWidth),
+            float(grid.origin.y) + y * float(grid.cellHeight),
+        )
+
+    def drawn(wire: FinalWireT) -> list[Point]:
+        samples = [(point.x, point.y) for point in _entries(wire.samples)]
+        return samples or _bends(_entries(wire.path), to_layout)
+
+    resonators = _resonator_slots(assignment)
+    for index, wire in enumerate(_entries(routing.wires)):
+        if points := drawn(wire):
+            (geometry.resonators if index in resonators else geometry.wires).append(points)
+    for wire in _entries(routing.inner):
+        if points := drawn(wire):
+            geometry.inner_wires.append(points)
+
+
 def _plan_of(capacity: bytes) -> CapacityPlanT:
     """The capacity plan of a run, for a stage that is drawn over it.
 
@@ -861,6 +893,12 @@ def planning_geometry(
         # The inner circuit decided which ports joined the ring, so its wires belong in the picture.
         if global_routing is not None:
             _global(_routing_of(global_routing), geometry, lattice=False)
+    elif stage == "final":
+        if not isinstance(output, FinalRoutingT):
+            msg = "the artifact is not a final routing"
+            raise PlanningError(msg)
+        chosen = _assignment_of(assignment) if assignment is not None else None
+        _final(output, chosen, geometry, clearance)
     elif stage == "detail":
         if not isinstance(output, DetailRoutingT):
             msg = "the artifact is not a detail routing"

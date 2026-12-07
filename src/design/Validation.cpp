@@ -46,6 +46,28 @@ constexpr std::uint32_t MAX_SOLVER_THREADS = 1024;
 /// penalty of every cell in one byte.
 constexpr std::uint32_t MAX_OBSTACLE_PENALTY = 255;
 
+/// The highest price of a length point of the Final stage, in the units of
+/// the wire proximity. A search adds the price of a cell, times a hundred and
+/// times the cells a move sweeps, to the path cost.
+constexpr std::uint32_t MAX_LENGTH_POINT_PRICE = 4000;
+
+/// The most levels the relaxation of the Final stage may have. A wire tries
+/// up to twice as many levels and one more in a round, so the bound keeps the
+/// list of levels small. A thousand ring neighbors to a side is more than any
+/// ring of the benchmark chips holds.
+constexpr std::uint32_t MAX_FINAL_RELAXATION = 1000;
+
+/// How far a ratio may lie from a whole number and still count as one.
+constexpr double MULTIPLE_TOLERANCE = 1e-9;
+
+void requireShare(const double value, const double low, const double high,
+                  const std::string& what, Problems& problems) {
+  if (!std::isfinite(value) || value < low || value > high) {
+    problems.push_back(
+        std::format("{} must lie between {:g} and {:g}", what, low, high));
+  }
+}
+
 void requirePositive(const double value, const std::string& what,
                      Problems& problems) {
   if (!std::isfinite(value)) {
@@ -343,6 +365,66 @@ Problems validate(const ConfigT& config) {
             "stages.detail: obstacle_penalty must be at most {}, not {}",
             MAX_OBSTACLE_PENALTY, stages.detail->obstacle_penalty));
       }
+    }
+    if (stages.final != nullptr) {
+      const auto& routing = *stages.final;
+      if (routing.rounds == 0) {
+        problems.emplace_back("stages.final: rounds must be at least one");
+      }
+      if (routing.inner_rounds == 0) {
+        problems.emplace_back(
+            "stages.final: inner_rounds must be at least one");
+      }
+      if (routing.max_relaxation > MAX_FINAL_RELAXATION) {
+        problems.push_back(std::format(
+            "stages.final: max_relaxation must be at most {}, not {}",
+            MAX_FINAL_RELAXATION, routing.max_relaxation));
+      }
+      requireNonNegative(routing.bend_penalty_norm,
+                         "stages.final: bend_penalty_norm", problems);
+      requireNonNegative(routing.wire_proximity_penalty_norm,
+                         "stages.final: wire_proximity_penalty_norm", problems);
+      requireNonNegative(routing.static_proximity_penalty_norm,
+                         "stages.final: static_proximity_penalty_norm",
+                         problems);
+      requireNonNegative(routing.obstacle_penalty_reach,
+                         "stages.final: obstacle_penalty_reach", problems);
+      requireNonNegative(routing.length_point_clearance,
+                         "stages.final: length_point_clearance", problems);
+      requireShare(routing.length_point_band, 0.0, 1.0,
+                   "stages.final: length_point_band", problems);
+      if (routing.length_point_price > MAX_LENGTH_POINT_PRICE) {
+        problems.push_back(std::format(
+            "stages.final: length_point_price must be at most {}, not {}",
+            MAX_LENGTH_POINT_PRICE, routing.length_point_price));
+      }
+      if (routing.length_point_pairs == 0) {
+        problems.emplace_back(
+            "stages.final: length_point_pairs must be at least one");
+      }
+      requirePositive(routing.coupler_length, "stages.final: coupler_length",
+                      problems);
+      requirePositive(routing.coupler_height, "stages.final: coupler_height",
+                      problems);
+      requirePositive(routing.router_cell_size,
+                      "stages.final: router_cell_size", problems);
+      requireNonNegative(routing.router_grid_snap,
+                         "stages.final: router_grid_snap", problems);
+      if (std::isfinite(routing.router_cell_size) &&
+          routing.router_cell_size > 0.0 &&
+          std::isfinite(routing.router_grid_snap) &&
+          routing.router_grid_snap > 0.0) {
+        const auto steps = routing.router_grid_snap / routing.router_cell_size;
+        if (std::abs(steps - std::round(steps)) > MULTIPLE_TOLERANCE * steps ||
+            std::round(steps) < 1.0) {
+          problems.push_back(std::format(
+              "stages.final: router_grid_snap {:g} must be 0 or a whole "
+              "multiple of router_cell_size {:g}",
+              routing.router_grid_snap, routing.router_cell_size));
+        }
+      }
+      requireShare(routing.coupler_bias, 0.5, 1.0, "stages.final: coupler_bias",
+                   problems);
     }
   }
   return problems;

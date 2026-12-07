@@ -13,4 +13,5 @@ add_mqt_scpd_library(
   MQT::ScpdGeometry
   MQT::ScpdGrid
   MQT::ScpdIO
-  MQT::ScpdMilp)
+  MQT::ScpdMilp
+  MQT::ScpdRouting)

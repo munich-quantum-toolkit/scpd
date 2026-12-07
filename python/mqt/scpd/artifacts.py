@@ -41,6 +41,8 @@ if TYPE_CHECKING:
     from .flatbuffers.artifacts.Corridor import CorridorT
     from .flatbuffers.artifacts.DetailWire import DetailWireT
     from .flatbuffers.artifacts.FeedlineChain import FeedlineChainT
+    from .flatbuffers.artifacts.FinalPhase import FinalPhaseT
+    from .flatbuffers.artifacts.FinalWire import FinalWireT
     from .flatbuffers.artifacts.GridExtent import GridExtentT
     from .flatbuffers.artifacts.Lattice import LatticeT
     from .flatbuffers.artifacts.LauncherSlot import LauncherSlotT
@@ -54,7 +56,7 @@ if TYPE_CHECKING:
     from .flatbuffers.geometry.Segment import SegmentT
 
 #: The file identifier that records the schema version, as ``artifacts.fbs`` declares it.
-IDENTIFIER = b"SCP2"
+IDENTIFIER = b"SCP3"
 
 _OUTPUT_TYPES: dict[int, type] = {
     StageOutput.CapacityPlan: CapacityPlanT,
@@ -81,7 +83,8 @@ def write_artifact(artifact: ArtifactT) -> bytes:
         The bytes of the artifact, starting with the schema identifier.
 
     Raises:
-        ArtifactError: If a required field is missing or a Detail path or grid is invalid.
+        ArtifactError: If a required field is missing, or if a Detail or Final path or grid is
+            invalid.
     """
     problems = _problems(artifact)
     if problems:
@@ -90,7 +93,7 @@ def write_artifact(artifact: ArtifactT) -> bytes:
     builder = flatbuffers.Builder()
     builder.Finish(artifact.Pack(builder), file_identifier=IDENTIFIER)
     data = bytes(builder.Output())
-    if isinstance(artifact.output, DetailRoutingT):
+    if isinstance(artifact.output, (DetailRoutingT, FinalRoutingT)):
         _validate_artifact(data)
     return data
 
@@ -179,10 +182,17 @@ def _problems(artifact: ArtifactT) -> list[str]:
             problems.extend(f"grid: {problem}" for problem in _grid_problems(output.grid))
         _check_list(output.wires, "wires", _detail_wire_problems, problems)
         _check_list(output.inner, "inner", _detail_wire_problems, problems)
-    elif isinstance(artifact.output, FinalRoutingT):
-        _check_list(artifact.output.couplers, "couplers", _coupler_problems, problems)
-        _check_list(artifact.output.bridges, "bridges", _bridge_problems, problems)
-        if artifact.output.unresolved is None:
+    elif isinstance(output, FinalRoutingT):
+        if output.grid is None:
+            problems.append("grid is missing")
+        else:
+            problems.extend(f"grid: {problem}" for problem in _grid_problems(output.grid))
+        _check_list(output.wires, "wires", _final_wire_problems, problems)
+        _check_list(output.inner, "inner", _final_wire_problems, problems)
+        _check_list(output.phases, "phases", _final_phase_problems, problems)
+        _check_list(output.couplers, "couplers", _coupler_problems, problems)
+        _check_list(output.bridges, "bridges", _bridge_problems, problems)
+        if output.unresolved is None:
             problems.append("unresolved is missing")
     elif isinstance(artifact.output, GeometryT):
         _check_list(artifact.output.wires, "wires", _wire_problems, problems)
@@ -288,6 +298,17 @@ def _border_slots_problems(slots: BorderSlotsT) -> list[str]:
 
 def _detail_wire_problems(wire: DetailWireT) -> list[str]:
     return _missing(wire, (("path", "path"),))
+
+
+def _final_wire_problems(wire: FinalWireT) -> list[str]:
+    return _missing(wire, (("path", "path"),))
+
+
+def _final_phase_problems(phase: FinalPhaseT) -> list[str]:
+    problems = [] if phase.name else ["name is missing"]
+    for name, wires in (("wires", phase.wires), ("inner", phase.inner)):
+        _check_list(wires, name, _final_wire_problems, problems)
+    return problems
 
 
 def _check_list(items: list | None, name: str, check, problems: list[str]) -> None:  # ruff: ignore[missing-type-function-argument]
