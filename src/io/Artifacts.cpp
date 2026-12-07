@@ -15,6 +15,7 @@
 #include "mqt-scpd/flatbuffers/design.hpp"
 #include "mqt-scpd/flatbuffers/geometry.hpp"
 
+#include <flatbuffers/base.h>
 #include <flatbuffers/flatbuffer_builder.h>
 #include <flatbuffers/minireflect.h>
 #include <flatbuffers/verifier.h>
