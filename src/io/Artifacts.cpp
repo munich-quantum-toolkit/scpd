@@ -485,8 +485,7 @@ Problems validate(const ArtifactT& artifact) {
     const auto& routing = *artifact.output.AsFinalRouting();
     if (routing.grid != nullptr) {
       validateGridExtent(*routing.grid, problems);
-    } else if (!routing.wires.empty() || !routing.inner.empty() ||
-               !routing.phases.empty()) {
+    } else {
       problems.emplace_back("grid: missing");
     }
     validateFinalWires(routing.wires, routing.grid.get(), "wire", problems);
@@ -709,10 +708,17 @@ std::vector<std::uint8_t> writeArtifact(const ArtifactT& artifact) {
 ArtifactT readArtifact(const std::span<const std::uint8_t> bytes) {
   ::flatbuffers::Verifier verifier(bytes.data(), bytes.size());
   if (!flatbuffers::artifacts::VerifyArtifactBuffer(verifier)) {
+    constexpr auto headerSize =
+        sizeof(::flatbuffers::uoffset_t) + ::flatbuffers::kFileIdentifierLength;
+    if (bytes.size() >= headerSize &&
+        !flatbuffers::artifacts::ArtifactBufferHasIdentifier(bytes.data())) {
+      throw std::invalid_argument(std::format(
+          "expected artifact identifier {}. Regenerate the run from its chip "
+          "and configuration.",
+          flatbuffers::artifacts::ArtifactIdentifier()));
+    }
     throw std::invalid_argument(
-        "bytes are not an artifact of this schema: verification failed or the "
-        "identifier is not " +
-        std::string(flatbuffers::artifacts::ArtifactIdentifier()));
+        "bytes are not an artifact of this schema: verification failed");
   }
   ArtifactT artifact;
   flatbuffers::artifacts::GetArtifact(bytes.data())->UnPackTo(&artifact);

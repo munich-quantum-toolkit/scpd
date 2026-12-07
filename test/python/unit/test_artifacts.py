@@ -93,7 +93,7 @@ def test_round_trip_keeps_the_producer_and_the_identifier() -> None:
     """A written artifact starts with the identifier and reads back complete."""
     data = write_artifact(wrap(StageOutput.GlobalRouting, _global_routing()))
 
-    assert data[4:8] == b"SCP2"
+    assert data[4:8] == b"SCP3"
     back = read_artifact(data)
     assert back.producer == "mqt-scpd test"
     assert back.outputType == StageOutput.GlobalRouting
@@ -104,13 +104,15 @@ def test_final_routing_keeps_the_created_ports_and_the_failures() -> None:
     """A coupler carries the port it creates; the failure list survives with zero, one and several entries."""
     for unresolved in ([], [7], [2, 5, 11]):
         routing = FinalRoutingT(
+            grid=GridExtentT(width=2, height=2, origin=PointT(0.0, 0.0), cellWidth=1.0, cellHeight=1.0),
+            wires=[],
+            inner=[],
+            phases=[],
             couplers=[make_coupler(3)],
             bridges=[BridgeT(center=PointT(50.0, 60.0), rotation=Rotation.R45, width=60.0, height=60.0)],
             unresolved=[ConnectionRefT(index=index) for index in unresolved],
         )
 
-        if not unresolved:
-            routing.wires, routing.inner, routing.phases = [], [], []
         back = read_artifact(write_artifact(wrap(StageOutput.FinalRouting, routing)))
 
         assert isinstance(back.output, FinalRoutingT)
@@ -186,8 +188,8 @@ def test_read_rejects_a_buffer_without_its_producer() -> None:
 def test_read_rejects_foreign_bytes() -> None:
     """Bytes without the identifier, or too short to decode, are not an artifact."""
     data = bytearray(write_artifact(wrap(StageOutput.GlobalRouting, _global_routing())))
-    data[4:8] = b"XXXX"
-    with pytest.raises(ArtifactError, match="identifier"):
+    data[4:8] = b"SCP2"
+    with pytest.raises(ArtifactError, match=r"expected artifact identifier SCP3\. Regenerate the run"):
         read_artifact(bytes(data))
     with pytest.raises(ArtifactError):
         read_artifact(IDENTIFIER)
@@ -502,13 +504,22 @@ def test_detail_writer_requires_the_grid_and_both_wire_lists() -> None:
         write_artifact(wrap(StageOutput.DetailRouting, DetailRoutingT()))
 
 
-@pytest.mark.parametrize("field", ["grid", "wires", "inner"])
-def test_detail_reader_checks_each_required_field(field: str) -> None:
+@pytest.mark.parametrize(
+    ("stage", "field"),
+    [(StageOutput.DetailRouting, field) for field in ("grid", "wires", "inner")]
+    + [(StageOutput.FinalRouting, field) for field in ("grid", "wires", "inner", "phases")],
+)
+def test_routing_reader_checks_each_required_field(stage: int, field: str) -> None:
     """Even with no routes, the serialized artifact must contain each field."""
-    routing = DetailRoutingT(grid=GridExtentT(origin=PointT(0.0, 0.0)), wires=[], inner=[])
+    grid = GridExtentT(origin=PointT(0.0, 0.0))
+    routing = (
+        DetailRoutingT(grid=grid, wires=[], inner=[])
+        if stage == StageOutput.DetailRouting
+        else FinalRoutingT(grid=grid, wires=[], inner=[], phases=[], couplers=[], bridges=[], unresolved=[])
+    )
     setattr(routing, field, None)
     builder = flatbuffers.Builder()
-    builder.Finish(wrap(StageOutput.DetailRouting, routing).Pack(builder), file_identifier=IDENTIFIER)
+    builder.Finish(wrap(stage, routing).Pack(builder), file_identifier=IDENTIFIER)
     with pytest.raises(ArtifactError, match="verification failed"):
         read_artifact(bytes(builder.Output()))
 
@@ -521,10 +532,10 @@ def test_detail_writer_checks_wire_cells() -> None:
         write_artifact(wrap(StageOutput.DetailRouting, routing))
 
 
-def test_final_writer_requires_a_grid_for_routed_wires() -> None:
-    """Final wire coordinates need a router grid."""
-    routing = FinalRoutingT(wires=[FinalWireT(path=[])], couplers=[], bridges=[], unresolved=[])
-    with pytest.raises(ArtifactError, match="grid is missing"):
+def test_final_writer_requires_the_grid_the_wire_lists_and_the_phases() -> None:
+    """Even an empty Final routing carries its grid, wire lists, and phases."""
+    routing = FinalRoutingT(couplers=[], bridges=[], unresolved=[])
+    with pytest.raises(ArtifactError, match="grid is missing; wires is missing; inner is missing; phases is missing"):
         write_artifact(wrap(StageOutput.FinalRouting, routing))
 
 

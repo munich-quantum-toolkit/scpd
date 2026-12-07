@@ -81,7 +81,7 @@ std::unique_ptr<BridgeT> makeBridge() {
 }
 
 TEST(ArtifactSchema, IdentifierRecordsTheSchemaVersion) {
-  EXPECT_STREQ(ArtifactIdentifier(), "SCP2");
+  EXPECT_STREQ(ArtifactIdentifier(), "SCP3");
   EXPECT_STREQ(ArtifactExtension(), "fb");
 }
 
@@ -724,6 +724,8 @@ TEST(ArtifactSchema, FinalRoutingKeepsTheCreatedPortsAndTheFailures) {
 }
 
 TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
+  EXPECT_EQ(validate(wrap(FinalRoutingT{})),
+            (std::vector<std::string>{"grid: missing"}));
   // A wire of the Final stage stays on its grid, steps to a neighbor, carries
   // one of the eight headings in every cell and a length that is a length,
   // zero without cells, and verdicts that are verdicts; a phase has a name.
@@ -904,7 +906,7 @@ TEST(ArtifactSchema, ReadArtifactRejectsForeignAndTruncatedBuffers) {
 
   // The identifier sits at byte offset 4, after the root offset.
   std::vector<std::uint8_t> foreign = bytes;
-  constexpr std::array<std::uint8_t, 4> foreignIdentifier{'X', 'X', 'X', 'X'};
+  constexpr std::array<std::uint8_t, 4> foreignIdentifier{'S', 'C', 'P', '2'};
   std::ranges::copy(foreignIdentifier, std::next(foreign.begin(), 4));
   EXPECT_FALSE(ArtifactBufferHasIdentifier(foreign.data()));
   EXPECT_THROW(static_cast<void>(readArtifact(foreign)), std::invalid_argument);

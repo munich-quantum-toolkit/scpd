@@ -322,17 +322,17 @@ table FinalPhase {
 /// rebuild the grown port list and the completed connections without the
 /// stage.
 table FinalRouting {
+  /// The router grid the cells are counted on, so a reader can place them
+  /// without rebuilding the run.
+  grid: GridExtent (required);
+  wires: [FinalWire] (required);
+  inner: [FinalWire] (required);
+  /// What the stage had drawn at the end of each phase it ran, in order.
+  phases: [FinalPhase] (required);
   couplers: [design.CpwCoupler] (required);
   bridges: [design.Bridge] (required);
   /// The connections of the Assignment whose wire has no way of its own.
   unresolved: [design.ConnectionRef] (required);
-  /// The router grid the cells are counted on, so a reader can place them
-  /// without rebuilding the run.
-  grid: GridExtent;
-  wires: [FinalWire];
-  inner: [FinalWire];
-  /// What the stage had drawn at the end of each phase it ran, in order.
-  phases: [FinalPhase];
 }
 
 /// One connection's wire in its exact analytic form.
@@ -371,5 +371,5 @@ root_type Artifact;
 // The identifier records the schema version. Change the digit on an
 // incompatible schema change, so that loading an artifact written by an
 // incompatible version fails with a clear message rather than misreading it.
-file_identifier "SCP2";
+file_identifier "SCP3";
 file_extension "fb";

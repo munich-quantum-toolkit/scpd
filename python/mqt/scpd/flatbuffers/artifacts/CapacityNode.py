@@ -24,7 +24,7 @@ class CapacityNode(object):
 
     @classmethod
     def CapacityNodeBufferHasIdentifier(cls, buf, offset, size_prefixed=False):
-        return flatbuffers.util.BufferHasIdentifier(buf, offset, b"\x53\x43\x50\x32", size_prefixed=size_prefixed)
+        return flatbuffers.util.BufferHasIdentifier(buf, offset, b"\x53\x43\x50\x33", size_prefixed=size_prefixed)
 
     # CapacityNode
     def Init(self, buf: bytes, pos: int):

@@ -19,6 +19,8 @@ releases may include breaking changes.
 
 ### Changed
 
+- Stage artifacts use the `SCP3` format. Regenerate existing runs from their
+  chip and configuration ([#197]) ([**@FeldmeierMichael**], [**@marcelwa**])
 - A full run now continues through Final. Set `run.stop_after = "detail"` to
   stop after Detail ([#197]) ([**@FeldmeierMichael**], [**@marcelwa**])
 

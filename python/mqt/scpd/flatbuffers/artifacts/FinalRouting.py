@@ -34,89 +34,17 @@ class FinalRouting(object):
 
     @classmethod
     def FinalRoutingBufferHasIdentifier(cls, buf, offset, size_prefixed=False):
-        return flatbuffers.util.BufferHasIdentifier(buf, offset, b"\x53\x43\x50\x32", size_prefixed=size_prefixed)
+        return flatbuffers.util.BufferHasIdentifier(buf, offset, b"\x53\x43\x50\x33", size_prefixed=size_prefixed)
 
     # FinalRouting
     def Init(self, buf: bytes, pos: int):
         self._tab = flatbuffers.table.Table(buf, pos)
 
-    # FinalRouting
-    def Couplers(self, j: int) -> Optional[CpwCoupler]:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(4))
-        if o != 0:
-            x = self._tab.Vector(o)
-            x += flatbuffers.number_types.UOffsetTFlags.py_type(j) * 4
-            x = self._tab.Indirect(x)
-            obj = CpwCoupler()
-            obj.Init(self._tab.Bytes, x)
-            return obj
-        return None
-
-    # FinalRouting
-    def CouplersLength(self) -> int:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(4))
-        if o != 0:
-            return self._tab.VectorLen(o)
-        return 0
-
-    # FinalRouting
-    def CouplersIsNone(self) -> bool:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(4))
-        return o == 0
-
-    # FinalRouting
-    def Bridges(self, j: int) -> Optional[Bridge]:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(6))
-        if o != 0:
-            x = self._tab.Vector(o)
-            x += flatbuffers.number_types.UOffsetTFlags.py_type(j) * 4
-            x = self._tab.Indirect(x)
-            obj = Bridge()
-            obj.Init(self._tab.Bytes, x)
-            return obj
-        return None
-
-    # FinalRouting
-    def BridgesLength(self) -> int:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(6))
-        if o != 0:
-            return self._tab.VectorLen(o)
-        return 0
-
-    # FinalRouting
-    def BridgesIsNone(self) -> bool:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(6))
-        return o == 0
-
-    # The connections of the Assignment whose wire has no way of its own.
-    # FinalRouting
-    def Unresolved(self, j: int) -> Optional[ConnectionRef]:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(8))
-        if o != 0:
-            x = self._tab.Vector(o)
-            x += flatbuffers.number_types.UOffsetTFlags.py_type(j) * 4
-            obj = ConnectionRef()
-            obj.Init(self._tab.Bytes, x)
-            return obj
-        return None
-
-    # FinalRouting
-    def UnresolvedLength(self) -> int:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(8))
-        if o != 0:
-            return self._tab.VectorLen(o)
-        return 0
-
-    # FinalRouting
-    def UnresolvedIsNone(self) -> bool:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(8))
-        return o == 0
-
     # The router grid the cells are counted on, so a reader can place them
     # without rebuilding the run.
     # FinalRouting
     def Grid(self) -> Optional[GridExtent]:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(10))
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(4))
         if o != 0:
             x = self._tab.Indirect(o + self._tab.Pos)
             obj = GridExtent()
@@ -126,7 +54,7 @@ class FinalRouting(object):
 
     # FinalRouting
     def Wires(self, j: int) -> Optional[FinalWire]:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(12))
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(6))
         if o != 0:
             x = self._tab.Vector(o)
             x += flatbuffers.number_types.UOffsetTFlags.py_type(j) * 4
@@ -138,19 +66,19 @@ class FinalRouting(object):
 
     # FinalRouting
     def WiresLength(self) -> int:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(12))
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(6))
         if o != 0:
             return self._tab.VectorLen(o)
         return 0
 
     # FinalRouting
     def WiresIsNone(self) -> bool:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(12))
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(6))
         return o == 0
 
     # FinalRouting
     def Inner(self, j: int) -> Optional[FinalWire]:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(14))
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(8))
         if o != 0:
             x = self._tab.Vector(o)
             x += flatbuffers.number_types.UOffsetTFlags.py_type(j) * 4
@@ -162,20 +90,20 @@ class FinalRouting(object):
 
     # FinalRouting
     def InnerLength(self) -> int:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(14))
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(8))
         if o != 0:
             return self._tab.VectorLen(o)
         return 0
 
     # FinalRouting
     def InnerIsNone(self) -> bool:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(14))
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(8))
         return o == 0
 
     # What the stage had drawn at the end of each phase it ran, in order.
     # FinalRouting
     def Phases(self, j: int) -> Optional[FinalPhase]:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(16))
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(10))
         if o != 0:
             x = self._tab.Vector(o)
             x += flatbuffers.number_types.UOffsetTFlags.py_type(j) * 4
@@ -187,13 +115,85 @@ class FinalRouting(object):
 
     # FinalRouting
     def PhasesLength(self) -> int:
-        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(16))
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(10))
         if o != 0:
             return self._tab.VectorLen(o)
         return 0
 
     # FinalRouting
     def PhasesIsNone(self) -> bool:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(10))
+        return o == 0
+
+    # FinalRouting
+    def Couplers(self, j: int) -> Optional[CpwCoupler]:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(12))
+        if o != 0:
+            x = self._tab.Vector(o)
+            x += flatbuffers.number_types.UOffsetTFlags.py_type(j) * 4
+            x = self._tab.Indirect(x)
+            obj = CpwCoupler()
+            obj.Init(self._tab.Bytes, x)
+            return obj
+        return None
+
+    # FinalRouting
+    def CouplersLength(self) -> int:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(12))
+        if o != 0:
+            return self._tab.VectorLen(o)
+        return 0
+
+    # FinalRouting
+    def CouplersIsNone(self) -> bool:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(12))
+        return o == 0
+
+    # FinalRouting
+    def Bridges(self, j: int) -> Optional[Bridge]:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(14))
+        if o != 0:
+            x = self._tab.Vector(o)
+            x += flatbuffers.number_types.UOffsetTFlags.py_type(j) * 4
+            x = self._tab.Indirect(x)
+            obj = Bridge()
+            obj.Init(self._tab.Bytes, x)
+            return obj
+        return None
+
+    # FinalRouting
+    def BridgesLength(self) -> int:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(14))
+        if o != 0:
+            return self._tab.VectorLen(o)
+        return 0
+
+    # FinalRouting
+    def BridgesIsNone(self) -> bool:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(14))
+        return o == 0
+
+    # The connections of the Assignment whose wire has no way of its own.
+    # FinalRouting
+    def Unresolved(self, j: int) -> Optional[ConnectionRef]:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(16))
+        if o != 0:
+            x = self._tab.Vector(o)
+            x += flatbuffers.number_types.UOffsetTFlags.py_type(j) * 4
+            obj = ConnectionRef()
+            obj.Init(self._tab.Bytes, x)
+            return obj
+        return None
+
+    # FinalRouting
+    def UnresolvedLength(self) -> int:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(16))
+        if o != 0:
+            return self._tab.VectorLen(o)
+        return 0
+
+    # FinalRouting
+    def UnresolvedIsNone(self) -> bool:
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(16))
         return o == 0
 
@@ -203,50 +203,14 @@ def FinalRoutingStart(builder: flatbuffers.Builder):
 def Start(builder: flatbuffers.Builder):
     FinalRoutingStart(builder)
 
-def FinalRoutingAddCouplers(builder: flatbuffers.Builder, couplers: int):
-    builder.PrependUOffsetTRelativeSlot(0, flatbuffers.number_types.UOffsetTFlags.py_type(couplers), 0)
-
-def AddCouplers(builder: flatbuffers.Builder, couplers: int):
-    FinalRoutingAddCouplers(builder, couplers)
-
-def FinalRoutingStartCouplersVector(builder, numElems: int) -> int:
-    return builder.StartVector(4, numElems, 4)
-
-def StartCouplersVector(builder, numElems: int) -> int:
-    return FinalRoutingStartCouplersVector(builder, numElems)
-
-def FinalRoutingAddBridges(builder: flatbuffers.Builder, bridges: int):
-    builder.PrependUOffsetTRelativeSlot(1, flatbuffers.number_types.UOffsetTFlags.py_type(bridges), 0)
-
-def AddBridges(builder: flatbuffers.Builder, bridges: int):
-    FinalRoutingAddBridges(builder, bridges)
-
-def FinalRoutingStartBridgesVector(builder, numElems: int) -> int:
-    return builder.StartVector(4, numElems, 4)
-
-def StartBridgesVector(builder, numElems: int) -> int:
-    return FinalRoutingStartBridgesVector(builder, numElems)
-
-def FinalRoutingAddUnresolved(builder: flatbuffers.Builder, unresolved: int):
-    builder.PrependUOffsetTRelativeSlot(2, flatbuffers.number_types.UOffsetTFlags.py_type(unresolved), 0)
-
-def AddUnresolved(builder: flatbuffers.Builder, unresolved: int):
-    FinalRoutingAddUnresolved(builder, unresolved)
-
-def FinalRoutingStartUnresolvedVector(builder, numElems: int) -> int:
-    return builder.StartVector(4, numElems, 4)
-
-def StartUnresolvedVector(builder, numElems: int) -> int:
-    return FinalRoutingStartUnresolvedVector(builder, numElems)
-
 def FinalRoutingAddGrid(builder: flatbuffers.Builder, grid: int):
-    builder.PrependUOffsetTRelativeSlot(3, flatbuffers.number_types.UOffsetTFlags.py_type(grid), 0)
+    builder.PrependUOffsetTRelativeSlot(0, flatbuffers.number_types.UOffsetTFlags.py_type(grid), 0)
 
 def AddGrid(builder: flatbuffers.Builder, grid: int):
     FinalRoutingAddGrid(builder, grid)
 
 def FinalRoutingAddWires(builder: flatbuffers.Builder, wires: int):
-    builder.PrependUOffsetTRelativeSlot(4, flatbuffers.number_types.UOffsetTFlags.py_type(wires), 0)
+    builder.PrependUOffsetTRelativeSlot(1, flatbuffers.number_types.UOffsetTFlags.py_type(wires), 0)
 
 def AddWires(builder: flatbuffers.Builder, wires: int):
     FinalRoutingAddWires(builder, wires)
@@ -258,7 +222,7 @@ def StartWiresVector(builder, numElems: int) -> int:
     return FinalRoutingStartWiresVector(builder, numElems)
 
 def FinalRoutingAddInner(builder: flatbuffers.Builder, inner: int):
-    builder.PrependUOffsetTRelativeSlot(5, flatbuffers.number_types.UOffsetTFlags.py_type(inner), 0)
+    builder.PrependUOffsetTRelativeSlot(2, flatbuffers.number_types.UOffsetTFlags.py_type(inner), 0)
 
 def AddInner(builder: flatbuffers.Builder, inner: int):
     FinalRoutingAddInner(builder, inner)
@@ -270,7 +234,7 @@ def StartInnerVector(builder, numElems: int) -> int:
     return FinalRoutingStartInnerVector(builder, numElems)
 
 def FinalRoutingAddPhases(builder: flatbuffers.Builder, phases: int):
-    builder.PrependUOffsetTRelativeSlot(6, flatbuffers.number_types.UOffsetTFlags.py_type(phases), 0)
+    builder.PrependUOffsetTRelativeSlot(3, flatbuffers.number_types.UOffsetTFlags.py_type(phases), 0)
 
 def AddPhases(builder: flatbuffers.Builder, phases: int):
     FinalRoutingAddPhases(builder, phases)
@@ -280,6 +244,42 @@ def FinalRoutingStartPhasesVector(builder, numElems: int) -> int:
 
 def StartPhasesVector(builder, numElems: int) -> int:
     return FinalRoutingStartPhasesVector(builder, numElems)
+
+def FinalRoutingAddCouplers(builder: flatbuffers.Builder, couplers: int):
+    builder.PrependUOffsetTRelativeSlot(4, flatbuffers.number_types.UOffsetTFlags.py_type(couplers), 0)
+
+def AddCouplers(builder: flatbuffers.Builder, couplers: int):
+    FinalRoutingAddCouplers(builder, couplers)
+
+def FinalRoutingStartCouplersVector(builder, numElems: int) -> int:
+    return builder.StartVector(4, numElems, 4)
+
+def StartCouplersVector(builder, numElems: int) -> int:
+    return FinalRoutingStartCouplersVector(builder, numElems)
+
+def FinalRoutingAddBridges(builder: flatbuffers.Builder, bridges: int):
+    builder.PrependUOffsetTRelativeSlot(5, flatbuffers.number_types.UOffsetTFlags.py_type(bridges), 0)
+
+def AddBridges(builder: flatbuffers.Builder, bridges: int):
+    FinalRoutingAddBridges(builder, bridges)
+
+def FinalRoutingStartBridgesVector(builder, numElems: int) -> int:
+    return builder.StartVector(4, numElems, 4)
+
+def StartBridgesVector(builder, numElems: int) -> int:
+    return FinalRoutingStartBridgesVector(builder, numElems)
+
+def FinalRoutingAddUnresolved(builder: flatbuffers.Builder, unresolved: int):
+    builder.PrependUOffsetTRelativeSlot(6, flatbuffers.number_types.UOffsetTFlags.py_type(unresolved), 0)
+
+def AddUnresolved(builder: flatbuffers.Builder, unresolved: int):
+    FinalRoutingAddUnresolved(builder, unresolved)
+
+def FinalRoutingStartUnresolvedVector(builder, numElems: int) -> int:
+    return builder.StartVector(4, numElems, 4)
+
+def StartUnresolvedVector(builder, numElems: int) -> int:
+    return FinalRoutingStartUnresolvedVector(builder, numElems)
 
 def FinalRoutingEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()
@@ -303,21 +303,21 @@ class FinalRoutingT(object):
     # FinalRoutingT
     def __init__(
         self,
-        couplers = None,
-        bridges = None,
-        unresolved = None,
         grid = None,
         wires = None,
         inner = None,
         phases = None,
+        couplers = None,
+        bridges = None,
+        unresolved = None,
     ):
-        self.couplers = couplers  # type: Optional[List[mqt.scpd.flatbuffers.design.CpwCoupler.CpwCouplerT]]
-        self.bridges = bridges  # type: Optional[List[mqt.scpd.flatbuffers.design.Bridge.BridgeT]]
-        self.unresolved = unresolved  # type: Optional[List[mqt.scpd.flatbuffers.design.ConnectionRef.ConnectionRefT]]
         self.grid = grid  # type: Optional[mqt.scpd.flatbuffers.artifacts.GridExtent.GridExtentT]
         self.wires = wires  # type: Optional[List[mqt.scpd.flatbuffers.artifacts.FinalWire.FinalWireT]]
         self.inner = inner  # type: Optional[List[mqt.scpd.flatbuffers.artifacts.FinalWire.FinalWireT]]
         self.phases = phases  # type: Optional[List[mqt.scpd.flatbuffers.artifacts.FinalPhase.FinalPhaseT]]
+        self.couplers = couplers  # type: Optional[List[mqt.scpd.flatbuffers.design.CpwCoupler.CpwCouplerT]]
+        self.bridges = bridges  # type: Optional[List[mqt.scpd.flatbuffers.design.Bridge.BridgeT]]
+        self.unresolved = unresolved  # type: Optional[List[mqt.scpd.flatbuffers.design.ConnectionRef.ConnectionRefT]]
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -340,30 +340,6 @@ class FinalRoutingT(object):
     def _UnPack(self, finalRouting):
         if finalRouting is None:
             return
-        if not finalRouting.CouplersIsNone():
-            self.couplers = []
-            for i in range(finalRouting.CouplersLength()):
-                if finalRouting.Couplers(i) is None:
-                    self.couplers.append(None)
-                else:
-                    cpwCoupler_ = mqt.scpd.flatbuffers.design.CpwCoupler.CpwCouplerT.InitFromObj(finalRouting.Couplers(i))
-                    self.couplers.append(cpwCoupler_)
-        if not finalRouting.BridgesIsNone():
-            self.bridges = []
-            for i in range(finalRouting.BridgesLength()):
-                if finalRouting.Bridges(i) is None:
-                    self.bridges.append(None)
-                else:
-                    bridge_ = mqt.scpd.flatbuffers.design.Bridge.BridgeT.InitFromObj(finalRouting.Bridges(i))
-                    self.bridges.append(bridge_)
-        if not finalRouting.UnresolvedIsNone():
-            self.unresolved = []
-            for i in range(finalRouting.UnresolvedLength()):
-                if finalRouting.Unresolved(i) is None:
-                    self.unresolved.append(None)
-                else:
-                    connectionRef_ = mqt.scpd.flatbuffers.design.ConnectionRef.ConnectionRefT.InitFromObj(finalRouting.Unresolved(i))
-                    self.unresolved.append(connectionRef_)
         if finalRouting.Grid() is not None:
             self.grid = mqt.scpd.flatbuffers.artifacts.GridExtent.GridExtentT.InitFromObj(finalRouting.Grid())
         if not finalRouting.WiresIsNone():
@@ -390,30 +366,33 @@ class FinalRoutingT(object):
                 else:
                     finalPhase_ = mqt.scpd.flatbuffers.artifacts.FinalPhase.FinalPhaseT.InitFromObj(finalRouting.Phases(i))
                     self.phases.append(finalPhase_)
+        if not finalRouting.CouplersIsNone():
+            self.couplers = []
+            for i in range(finalRouting.CouplersLength()):
+                if finalRouting.Couplers(i) is None:
+                    self.couplers.append(None)
+                else:
+                    cpwCoupler_ = mqt.scpd.flatbuffers.design.CpwCoupler.CpwCouplerT.InitFromObj(finalRouting.Couplers(i))
+                    self.couplers.append(cpwCoupler_)
+        if not finalRouting.BridgesIsNone():
+            self.bridges = []
+            for i in range(finalRouting.BridgesLength()):
+                if finalRouting.Bridges(i) is None:
+                    self.bridges.append(None)
+                else:
+                    bridge_ = mqt.scpd.flatbuffers.design.Bridge.BridgeT.InitFromObj(finalRouting.Bridges(i))
+                    self.bridges.append(bridge_)
+        if not finalRouting.UnresolvedIsNone():
+            self.unresolved = []
+            for i in range(finalRouting.UnresolvedLength()):
+                if finalRouting.Unresolved(i) is None:
+                    self.unresolved.append(None)
+                else:
+                    connectionRef_ = mqt.scpd.flatbuffers.design.ConnectionRef.ConnectionRefT.InitFromObj(finalRouting.Unresolved(i))
+                    self.unresolved.append(connectionRef_)
 
     # FinalRoutingT
     def Pack(self, builder):
-        if self.couplers is not None:
-            couplerslist = []
-            for i in range(len(self.couplers)):
-                couplerslist.append(self.couplers[i].Pack(builder))
-            FinalRoutingStartCouplersVector(builder, len(self.couplers))
-            for i in reversed(range(len(self.couplers))):
-                builder.PrependUOffsetTRelative(couplerslist[i])
-            couplers = builder.EndVector()
-        if self.bridges is not None:
-            bridgeslist = []
-            for i in range(len(self.bridges)):
-                bridgeslist.append(self.bridges[i].Pack(builder))
-            FinalRoutingStartBridgesVector(builder, len(self.bridges))
-            for i in reversed(range(len(self.bridges))):
-                builder.PrependUOffsetTRelative(bridgeslist[i])
-            bridges = builder.EndVector()
-        if self.unresolved is not None:
-            FinalRoutingStartUnresolvedVector(builder, len(self.unresolved))
-            for i in reversed(range(len(self.unresolved))):
-                self.unresolved[i].Pack(builder)
-            unresolved = builder.EndVector()
         if self.grid is not None:
             grid = self.grid.Pack(builder)
         if self.wires is not None:
@@ -440,13 +419,28 @@ class FinalRoutingT(object):
             for i in reversed(range(len(self.phases))):
                 builder.PrependUOffsetTRelative(phaseslist[i])
             phases = builder.EndVector()
-        FinalRoutingStart(builder)
         if self.couplers is not None:
-            FinalRoutingAddCouplers(builder, couplers)
+            couplerslist = []
+            for i in range(len(self.couplers)):
+                couplerslist.append(self.couplers[i].Pack(builder))
+            FinalRoutingStartCouplersVector(builder, len(self.couplers))
+            for i in reversed(range(len(self.couplers))):
+                builder.PrependUOffsetTRelative(couplerslist[i])
+            couplers = builder.EndVector()
         if self.bridges is not None:
-            FinalRoutingAddBridges(builder, bridges)
+            bridgeslist = []
+            for i in range(len(self.bridges)):
+                bridgeslist.append(self.bridges[i].Pack(builder))
+            FinalRoutingStartBridgesVector(builder, len(self.bridges))
+            for i in reversed(range(len(self.bridges))):
+                builder.PrependUOffsetTRelative(bridgeslist[i])
+            bridges = builder.EndVector()
         if self.unresolved is not None:
-            FinalRoutingAddUnresolved(builder, unresolved)
+            FinalRoutingStartUnresolvedVector(builder, len(self.unresolved))
+            for i in reversed(range(len(self.unresolved))):
+                self.unresolved[i].Pack(builder)
+            unresolved = builder.EndVector()
+        FinalRoutingStart(builder)
         if self.grid is not None:
             FinalRoutingAddGrid(builder, grid)
         if self.wires is not None:
@@ -455,5 +449,11 @@ class FinalRoutingT(object):
             FinalRoutingAddInner(builder, inner)
         if self.phases is not None:
             FinalRoutingAddPhases(builder, phases)
+        if self.couplers is not None:
+            FinalRoutingAddCouplers(builder, couplers)
+        if self.bridges is not None:
+            FinalRoutingAddBridges(builder, bridges)
+        if self.unresolved is not None:
+            FinalRoutingAddUnresolved(builder, unresolved)
         finalRouting = FinalRoutingEnd(builder)
         return finalRouting

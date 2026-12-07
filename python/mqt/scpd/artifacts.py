@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from .flatbuffers.geometry.Segment import SegmentT
 
 #: The file identifier that records the schema version, as ``artifacts.fbs`` declares it.
-IDENTIFIER = b"SCP2"
+IDENTIFIER = b"SCP3"
 
 _OUTPUT_TYPES: dict[int, type] = {
     StageOutput.CapacityPlan: CapacityPlanT,
@@ -184,13 +184,12 @@ def _problems(artifact: ArtifactT) -> list[str]:
         _check_list(output.inner, "inner", _detail_wire_problems, problems)
     elif isinstance(output, FinalRoutingT):
         if output.grid is None:
-            if output.wires or output.inner or output.phases:
-                problems.append("grid is missing")
+            problems.append("grid is missing")
         else:
             problems.extend(f"grid: {problem}" for problem in _grid_problems(output.grid))
-            _check_list(output.wires or [], "wires", _final_wire_problems, problems)
-            _check_list(output.inner or [], "inner", _final_wire_problems, problems)
-            _check_list(output.phases or [], "phases", _final_phase_problems, problems)
+        _check_list(output.wires, "wires", _final_wire_problems, problems)
+        _check_list(output.inner, "inner", _final_wire_problems, problems)
+        _check_list(output.phases, "phases", _final_phase_problems, problems)
         _check_list(output.couplers, "couplers", _coupler_problems, problems)
         _check_list(output.bridges, "bridges", _bridge_problems, problems)
         if output.unresolved is None:
