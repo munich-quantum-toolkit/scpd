@@ -108,7 +108,7 @@ public:
    * when the backend name is neither "highs" nor "gurobi".
    * @throws std::runtime_error When the solver gives no solution, or when
    * "gurobi" is asked for and no external backend is registered.
-   * @throws Whatever the solve throws, as solveWith() says.
+   * @note Exceptions from solveWith() propagate to the caller.
    */
   [[nodiscard]] virtual GlobalRoutingT run(const ChipT& chip,
                                            const CapacityPlanT& capacity,
@@ -150,7 +150,7 @@ public:
    * backend name is neither "highs" nor "gurobi".
    * @throws std::runtime_error When the solver gives no solution, or when
    * "gurobi" is asked for and no external backend is registered.
-   * @throws Whatever the solve throws, as solveWith() says.
+   * @note Exceptions from solveWith() propagate to the caller.
    */
   [[nodiscard]] virtual AssignmentT run(const ChipT& chip,
                                         const CapacityPlanT& capacity,

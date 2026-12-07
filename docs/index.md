@@ -8,8 +8,8 @@ superconducting quantum technologies.
 
 This documentation provides a comprehensive guide to the MQT SCPD library,
 including {doc}`installation instructions <installation>` and detailed
-{doc}`API documentation <api/mqt/scpd/index>`. The source code of MQT SCPD is
-publicly available on GitHub at
+{doc}`Python <api/mqt/scpd/index>` and {doc}`C++ <api/cpp/namespacelist>` API
+references. The source code of MQT SCPD is publicly available on GitHub at
 [munich-quantum-toolkit/scpd](https://github.com/munich-quantum-toolkit/scpd),
 while pre-built binaries are available via
 [PyPI](https://pypi.org/project/mqt.scpd/) for all major operating systems and
@@ -47,11 +47,13 @@ support
 ```
 
 ```{toctree}
+:caption: API Reference
+:glob:
 :hidden:
 :maxdepth: 6
-:caption: API Reference
 
 api/mqt/scpd/index
+api/cpp/namespacelist
 ```
 
 ## Contributors and Supporters
