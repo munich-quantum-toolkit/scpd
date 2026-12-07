@@ -2508,9 +2508,8 @@ struct FinalWire FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::geometry::RCoord *> *path() const {
     return GetPointer<const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::geometry::RCoord *> *>(VT_PATH);
   }
-  /// The length of the rendered way, in layout units: along the exact curves
-  /// of its bends, not along the cells they sweep. Zero for a wire without
-  /// cells.
+  /// The length of the sampled centerline between router endpoints in layout
+  /// units. A wire without cells has length zero.
   double length() const {
     return GetField<double>(VT_LENGTH, 0.0);
   }
@@ -2726,13 +2725,13 @@ inline ::flatbuffers::Offset<FinalPhase> CreateFinalPhaseDirect(
 
 struct FinalRoutingT : public ::flatbuffers::NativeTable {
   typedef FinalRouting TableType;
+  std::vector<std::unique_ptr<mqt::scpd::flatbuffers::design::CpwCouplerT>> couplers{};
+  std::vector<std::unique_ptr<mqt::scpd::flatbuffers::design::BridgeT>> bridges{};
+  std::vector<mqt::scpd::flatbuffers::design::ConnectionRef> unresolved{};
   std::unique_ptr<mqt::scpd::flatbuffers::artifacts::GridExtentT> grid{};
   std::vector<std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalWireT>> wires{};
   std::vector<std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalWireT>> inner{};
   std::vector<std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalPhaseT>> phases{};
-  std::vector<std::unique_ptr<mqt::scpd::flatbuffers::design::CpwCouplerT>> couplers{};
-  std::vector<std::unique_ptr<mqt::scpd::flatbuffers::design::BridgeT>> bridges{};
-  std::vector<mqt::scpd::flatbuffers::design::ConnectionRef> unresolved{};
   FinalRoutingT() = default;
   FinalRoutingT(const FinalRoutingT &o);
   FinalRoutingT(FinalRoutingT&&) FLATBUFFERS_NOEXCEPT = default;
@@ -2755,14 +2754,24 @@ struct FinalRouting FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     return FinalRoutingTypeTable();
   }
   enum FlatBuffersVTableOffset FLATBUFFERS_VTABLE_UNDERLYING_TYPE {
-    VT_GRID = 4,
-    VT_WIRES = 6,
-    VT_INNER = 8,
-    VT_PHASES = 10,
-    VT_COUPLERS = 12,
-    VT_BRIDGES = 14,
-    VT_UNRESOLVED = 16
+    VT_COUPLERS = 4,
+    VT_BRIDGES = 6,
+    VT_UNRESOLVED = 8,
+    VT_GRID = 10,
+    VT_WIRES = 12,
+    VT_INNER = 14,
+    VT_PHASES = 16
   };
+  const ::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>> *couplers() const {
+    return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>> *>(VT_COUPLERS);
+  }
+  const ::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>> *bridges() const {
+    return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>> *>(VT_BRIDGES);
+  }
+  /// The connections of the Assignment whose wire has no way of its own.
+  const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::design::ConnectionRef *> *unresolved() const {
+    return GetPointer<const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::design::ConnectionRef *> *>(VT_UNRESOLVED);
+  }
   /// The router grid the cells are counted on, so a reader can place them
   /// without rebuilding the run.
   const mqt::scpd::flatbuffers::artifacts::GridExtent *grid() const {
@@ -2778,30 +2787,9 @@ struct FinalRouting FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>> *phases() const {
     return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>> *>(VT_PHASES);
   }
-  const ::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>> *couplers() const {
-    return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>> *>(VT_COUPLERS);
-  }
-  const ::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>> *bridges() const {
-    return GetPointer<const ::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>> *>(VT_BRIDGES);
-  }
-  /// The connections of the Assignment whose wire has no way of its own.
-  const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::design::ConnectionRef *> *unresolved() const {
-    return GetPointer<const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::design::ConnectionRef *> *>(VT_UNRESOLVED);
-  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
-           VerifyOffsetRequired(verifier, VT_GRID) &&
-           verifier.VerifyTable(grid()) &&
-           VerifyOffsetRequired(verifier, VT_WIRES) &&
-           verifier.VerifyVector(wires()) &&
-           verifier.VerifyVectorOfTables(wires()) &&
-           VerifyOffsetRequired(verifier, VT_INNER) &&
-           verifier.VerifyVector(inner()) &&
-           verifier.VerifyVectorOfTables(inner()) &&
-           VerifyOffsetRequired(verifier, VT_PHASES) &&
-           verifier.VerifyVector(phases()) &&
-           verifier.VerifyVectorOfTables(phases()) &&
            VerifyOffsetRequired(verifier, VT_COUPLERS) &&
            verifier.VerifyVector(couplers()) &&
            verifier.VerifyVectorOfTables(couplers()) &&
@@ -2810,6 +2798,17 @@ struct FinalRouting FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            verifier.VerifyVectorOfTables(bridges()) &&
            VerifyOffsetRequired(verifier, VT_UNRESOLVED) &&
            verifier.VerifyVector(unresolved()) &&
+           VerifyOffset(verifier, VT_GRID) &&
+           verifier.VerifyTable(grid()) &&
+           VerifyOffset(verifier, VT_WIRES) &&
+           verifier.VerifyVector(wires()) &&
+           verifier.VerifyVectorOfTables(wires()) &&
+           VerifyOffset(verifier, VT_INNER) &&
+           verifier.VerifyVector(inner()) &&
+           verifier.VerifyVectorOfTables(inner()) &&
+           VerifyOffset(verifier, VT_PHASES) &&
+           verifier.VerifyVector(phases()) &&
+           verifier.VerifyVectorOfTables(phases()) &&
            verifier.EndTable();
   }
   FinalRoutingT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -2821,6 +2820,15 @@ struct FinalRoutingBuilder {
   typedef FinalRouting Table;
   ::flatbuffers::FlatBufferBuilder &fbb_;
   ::flatbuffers::uoffset_t start_;
+  void add_couplers(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>>> couplers) {
+    fbb_.AddOffset(FinalRouting::VT_COUPLERS, couplers);
+  }
+  void add_bridges(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>>> bridges) {
+    fbb_.AddOffset(FinalRouting::VT_BRIDGES, bridges);
+  }
+  void add_unresolved(::flatbuffers::Offset<::flatbuffers::Vector<const mqt::scpd::flatbuffers::design::ConnectionRef *>> unresolved) {
+    fbb_.AddOffset(FinalRouting::VT_UNRESOLVED, unresolved);
+  }
   void add_grid(::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::GridExtent> grid) {
     fbb_.AddOffset(FinalRouting::VT_GRID, grid);
   }
@@ -2833,15 +2841,6 @@ struct FinalRoutingBuilder {
   void add_phases(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>>> phases) {
     fbb_.AddOffset(FinalRouting::VT_PHASES, phases);
   }
-  void add_couplers(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>>> couplers) {
-    fbb_.AddOffset(FinalRouting::VT_COUPLERS, couplers);
-  }
-  void add_bridges(::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>>> bridges) {
-    fbb_.AddOffset(FinalRouting::VT_BRIDGES, bridges);
-  }
-  void add_unresolved(::flatbuffers::Offset<::flatbuffers::Vector<const mqt::scpd::flatbuffers::design::ConnectionRef *>> unresolved) {
-    fbb_.AddOffset(FinalRouting::VT_UNRESOLVED, unresolved);
-  }
   explicit FinalRoutingBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -2849,10 +2848,6 @@ struct FinalRoutingBuilder {
   ::flatbuffers::Offset<FinalRouting> Finish() {
     const auto end = fbb_.EndTable(start_);
     auto o = ::flatbuffers::Offset<FinalRouting>(end);
-    fbb_.Required(o, FinalRouting::VT_GRID);
-    fbb_.Required(o, FinalRouting::VT_WIRES);
-    fbb_.Required(o, FinalRouting::VT_INNER);
-    fbb_.Required(o, FinalRouting::VT_PHASES);
     fbb_.Required(o, FinalRouting::VT_COUPLERS);
     fbb_.Required(o, FinalRouting::VT_BRIDGES);
     fbb_.Required(o, FinalRouting::VT_UNRESOLVED);
@@ -2862,21 +2857,21 @@ struct FinalRoutingBuilder {
 
 inline ::flatbuffers::Offset<FinalRouting> CreateFinalRouting(
     ::flatbuffers::FlatBufferBuilder &_fbb,
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>>> couplers = 0,
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>>> bridges = 0,
+    ::flatbuffers::Offset<::flatbuffers::Vector<const mqt::scpd::flatbuffers::design::ConnectionRef *>> unresolved = 0,
     ::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::GridExtent> grid = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>>> wires = 0,
     ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>>> inner = 0,
-    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>>> phases = 0,
-    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>>> couplers = 0,
-    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>>> bridges = 0,
-    ::flatbuffers::Offset<::flatbuffers::Vector<const mqt::scpd::flatbuffers::design::ConnectionRef *>> unresolved = 0) {
+    ::flatbuffers::Offset<::flatbuffers::Vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>>> phases = 0) {
   FinalRoutingBuilder builder_(_fbb);
-  builder_.add_unresolved(unresolved);
-  builder_.add_bridges(bridges);
-  builder_.add_couplers(couplers);
   builder_.add_phases(phases);
   builder_.add_inner(inner);
   builder_.add_wires(wires);
   builder_.add_grid(grid);
+  builder_.add_unresolved(unresolved);
+  builder_.add_bridges(bridges);
+  builder_.add_couplers(couplers);
   return builder_.Finish();
 }
 
@@ -2887,28 +2882,28 @@ struct FinalRouting::Traits {
 
 inline ::flatbuffers::Offset<FinalRouting> CreateFinalRoutingDirect(
     ::flatbuffers::FlatBufferBuilder &_fbb,
+    const std::vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>> *couplers = nullptr,
+    const std::vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>> *bridges = nullptr,
+    const std::vector<mqt::scpd::flatbuffers::design::ConnectionRef> *unresolved = nullptr,
     ::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::GridExtent> grid = 0,
     const std::vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> *wires = nullptr,
     const std::vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> *inner = nullptr,
-    const std::vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>> *phases = nullptr,
-    const std::vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>> *couplers = nullptr,
-    const std::vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>> *bridges = nullptr,
-    const std::vector<mqt::scpd::flatbuffers::design::ConnectionRef> *unresolved = nullptr) {
-  auto wires__ = wires ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>>(*wires) : 0;
-  auto inner__ = inner ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>>(*inner) : 0;
-  auto phases__ = phases ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>>(*phases) : 0;
+    const std::vector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>> *phases = nullptr) {
   auto couplers__ = couplers ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>>(*couplers) : 0;
   auto bridges__ = bridges ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>>(*bridges) : 0;
   auto unresolved__ = unresolved ? _fbb.CreateVectorOfStructs<mqt::scpd::flatbuffers::design::ConnectionRef>(*unresolved) : 0;
+  auto wires__ = wires ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>>(*wires) : 0;
+  auto inner__ = inner ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>>(*inner) : 0;
+  auto phases__ = phases ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>>(*phases) : 0;
   return mqt::scpd::flatbuffers::artifacts::CreateFinalRouting(
       _fbb,
+      couplers__,
+      bridges__,
+      unresolved__,
       grid,
       wires__,
       inner__,
-      phases__,
-      couplers__,
-      bridges__,
-      unresolved__);
+      phases__);
 }
 
 ::flatbuffers::Offset<FinalRouting> CreateFinalRouting(::flatbuffers::FlatBufferBuilder &_fbb, const FinalRoutingT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -4280,13 +4275,13 @@ inline ::flatbuffers::Offset<FinalPhase> FinalPhase::Pack(::flatbuffers::FlatBuf
 
 inline bool operator==(const FinalRoutingT &lhs, const FinalRoutingT &rhs) {
   return
+      (lhs.couplers.size() == rhs.couplers.size() && std::equal(lhs.couplers.cbegin(), lhs.couplers.cend(), rhs.couplers.cbegin(), [](std::unique_ptr<mqt::scpd::flatbuffers::design::CpwCouplerT> const &a, std::unique_ptr<mqt::scpd::flatbuffers::design::CpwCouplerT> const &b) { return (a == b) || (a && b && *a == *b); })) &&
+      (lhs.bridges.size() == rhs.bridges.size() && std::equal(lhs.bridges.cbegin(), lhs.bridges.cend(), rhs.bridges.cbegin(), [](std::unique_ptr<mqt::scpd::flatbuffers::design::BridgeT> const &a, std::unique_ptr<mqt::scpd::flatbuffers::design::BridgeT> const &b) { return (a == b) || (a && b && *a == *b); })) &&
+      (lhs.unresolved == rhs.unresolved) &&
       ((lhs.grid == rhs.grid) || (lhs.grid && rhs.grid && *lhs.grid == *rhs.grid)) &&
       (lhs.wires.size() == rhs.wires.size() && std::equal(lhs.wires.cbegin(), lhs.wires.cend(), rhs.wires.cbegin(), [](std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalWireT> const &a, std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalWireT> const &b) { return (a == b) || (a && b && *a == *b); })) &&
       (lhs.inner.size() == rhs.inner.size() && std::equal(lhs.inner.cbegin(), lhs.inner.cend(), rhs.inner.cbegin(), [](std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalWireT> const &a, std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalWireT> const &b) { return (a == b) || (a && b && *a == *b); })) &&
-      (lhs.phases.size() == rhs.phases.size() && std::equal(lhs.phases.cbegin(), lhs.phases.cend(), rhs.phases.cbegin(), [](std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalPhaseT> const &a, std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalPhaseT> const &b) { return (a == b) || (a && b && *a == *b); })) &&
-      (lhs.couplers.size() == rhs.couplers.size() && std::equal(lhs.couplers.cbegin(), lhs.couplers.cend(), rhs.couplers.cbegin(), [](std::unique_ptr<mqt::scpd::flatbuffers::design::CpwCouplerT> const &a, std::unique_ptr<mqt::scpd::flatbuffers::design::CpwCouplerT> const &b) { return (a == b) || (a && b && *a == *b); })) &&
-      (lhs.bridges.size() == rhs.bridges.size() && std::equal(lhs.bridges.cbegin(), lhs.bridges.cend(), rhs.bridges.cbegin(), [](std::unique_ptr<mqt::scpd::flatbuffers::design::BridgeT> const &a, std::unique_ptr<mqt::scpd::flatbuffers::design::BridgeT> const &b) { return (a == b) || (a && b && *a == *b); })) &&
-      (lhs.unresolved == rhs.unresolved);
+      (lhs.phases.size() == rhs.phases.size() && std::equal(lhs.phases.cbegin(), lhs.phases.cend(), rhs.phases.cbegin(), [](std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalPhaseT> const &a, std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalPhaseT> const &b) { return (a == b) || (a && b && *a == *b); }));
 }
 
 inline bool operator!=(const FinalRoutingT &lhs, const FinalRoutingT &rhs) {
@@ -4295,28 +4290,28 @@ inline bool operator!=(const FinalRoutingT &lhs, const FinalRoutingT &rhs) {
 
 
 inline FinalRoutingT::FinalRoutingT(const FinalRoutingT &o)
-      : grid((o.grid) ? new mqt::scpd::flatbuffers::artifacts::GridExtentT(*o.grid) : nullptr),
-        unresolved(o.unresolved) {
+      : unresolved(o.unresolved),
+        grid((o.grid) ? new mqt::scpd::flatbuffers::artifacts::GridExtentT(*o.grid) : nullptr) {
+  couplers.reserve(o.couplers.size());
+  for (const auto &couplers_ : o.couplers) { couplers.emplace_back((couplers_) ? new mqt::scpd::flatbuffers::design::CpwCouplerT(*couplers_) : nullptr); }
+  bridges.reserve(o.bridges.size());
+  for (const auto &bridges_ : o.bridges) { bridges.emplace_back((bridges_) ? new mqt::scpd::flatbuffers::design::BridgeT(*bridges_) : nullptr); }
   wires.reserve(o.wires.size());
   for (const auto &wires_ : o.wires) { wires.emplace_back((wires_) ? new mqt::scpd::flatbuffers::artifacts::FinalWireT(*wires_) : nullptr); }
   inner.reserve(o.inner.size());
   for (const auto &inner_ : o.inner) { inner.emplace_back((inner_) ? new mqt::scpd::flatbuffers::artifacts::FinalWireT(*inner_) : nullptr); }
   phases.reserve(o.phases.size());
   for (const auto &phases_ : o.phases) { phases.emplace_back((phases_) ? new mqt::scpd::flatbuffers::artifacts::FinalPhaseT(*phases_) : nullptr); }
-  couplers.reserve(o.couplers.size());
-  for (const auto &couplers_ : o.couplers) { couplers.emplace_back((couplers_) ? new mqt::scpd::flatbuffers::design::CpwCouplerT(*couplers_) : nullptr); }
-  bridges.reserve(o.bridges.size());
-  for (const auto &bridges_ : o.bridges) { bridges.emplace_back((bridges_) ? new mqt::scpd::flatbuffers::design::BridgeT(*bridges_) : nullptr); }
 }
 
 inline FinalRoutingT &FinalRoutingT::operator=(FinalRoutingT o) FLATBUFFERS_NOEXCEPT {
+  std::swap(couplers, o.couplers);
+  std::swap(bridges, o.bridges);
+  std::swap(unresolved, o.unresolved);
   std::swap(grid, o.grid);
   std::swap(wires, o.wires);
   std::swap(inner, o.inner);
   std::swap(phases, o.phases);
-  std::swap(couplers, o.couplers);
-  std::swap(bridges, o.bridges);
-  std::swap(unresolved, o.unresolved);
   return *this;
 }
 
@@ -4329,13 +4324,13 @@ inline FinalRoutingT *FinalRouting::UnPack(const ::flatbuffers::resolver_functio
 inline void FinalRouting::UnPackTo(FinalRoutingT *_o, const ::flatbuffers::resolver_function_t *_resolver) const {
   (void)_o;
   (void)_resolver;
+  { auto _e = couplers(); if (_e) { _o->couplers.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->couplers[_i]) { _e->Get(_i)->UnPackTo(_o->couplers[_i].get(), _resolver); } else { _o->couplers[_i] = std::unique_ptr<mqt::scpd::flatbuffers::design::CpwCouplerT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->couplers.resize(0); } }
+  { auto _e = bridges(); if (_e) { _o->bridges.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->bridges[_i]) { _e->Get(_i)->UnPackTo(_o->bridges[_i].get(), _resolver); } else { _o->bridges[_i] = std::unique_ptr<mqt::scpd::flatbuffers::design::BridgeT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->bridges.resize(0); } }
+  { auto _e = unresolved(); if (_e) { _o->unresolved.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->unresolved[_i] = *_e->Get(_i); } } else { _o->unresolved.resize(0); } }
   { auto _e = grid(); if (_e) { if(_o->grid) { _e->UnPackTo(_o->grid.get(), _resolver); } else { _o->grid = std::unique_ptr<mqt::scpd::flatbuffers::artifacts::GridExtentT>(_e->UnPack(_resolver)); } } else if (_o->grid) { _o->grid.reset(); } }
   { auto _e = wires(); if (_e) { _o->wires.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->wires[_i]) { _e->Get(_i)->UnPackTo(_o->wires[_i].get(), _resolver); } else { _o->wires[_i] = std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalWireT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->wires.resize(0); } }
   { auto _e = inner(); if (_e) { _o->inner.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->inner[_i]) { _e->Get(_i)->UnPackTo(_o->inner[_i].get(), _resolver); } else { _o->inner[_i] = std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalWireT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->inner.resize(0); } }
   { auto _e = phases(); if (_e) { _o->phases.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->phases[_i]) { _e->Get(_i)->UnPackTo(_o->phases[_i].get(), _resolver); } else { _o->phases[_i] = std::unique_ptr<mqt::scpd::flatbuffers::artifacts::FinalPhaseT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->phases.resize(0); } }
-  { auto _e = couplers(); if (_e) { _o->couplers.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->couplers[_i]) { _e->Get(_i)->UnPackTo(_o->couplers[_i].get(), _resolver); } else { _o->couplers[_i] = std::unique_ptr<mqt::scpd::flatbuffers::design::CpwCouplerT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->couplers.resize(0); } }
-  { auto _e = bridges(); if (_e) { _o->bridges.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { if(_o->bridges[_i]) { _e->Get(_i)->UnPackTo(_o->bridges[_i].get(), _resolver); } else { _o->bridges[_i] = std::unique_ptr<mqt::scpd::flatbuffers::design::BridgeT>(_e->Get(_i)->UnPack(_resolver)); } } } else { _o->bridges.resize(0); } }
-  { auto _e = unresolved(); if (_e) { _o->unresolved.resize(_e->size()); for (::flatbuffers::uoffset_t _i = 0; _i < _e->size(); _i++) { _o->unresolved[_i] = *_e->Get(_i); } } else { _o->unresolved.resize(0); } }
 }
 
 inline ::flatbuffers::Offset<FinalRouting> CreateFinalRouting(::flatbuffers::FlatBufferBuilder &_fbb, const FinalRoutingT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -4346,22 +4341,22 @@ inline ::flatbuffers::Offset<FinalRouting> FinalRouting::Pack(::flatbuffers::Fla
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const FinalRoutingT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _grid = _o->grid ? CreateGridExtent(_fbb, _o->grid.get(), _rehasher) : 0;
-  auto _wires = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->wires.size(), [](size_t i, _VectorArgs *__va) { return CreateFinalWire(*__va->__fbb, __va->__o->wires[i].get(), __va->__rehasher); }, &_va );
-  auto _inner = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->inner.size(), [](size_t i, _VectorArgs *__va) { return CreateFinalWire(*__va->__fbb, __va->__o->inner[i].get(), __va->__rehasher); }, &_va );
-  auto _phases = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>> (_o->phases.size(), [](size_t i, _VectorArgs *__va) { return CreateFinalPhase(*__va->__fbb, __va->__o->phases[i].get(), __va->__rehasher); }, &_va );
   auto _couplers = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>> (_o->couplers.size(), [](size_t i, _VectorArgs *__va) { return CreateCpwCoupler(*__va->__fbb, __va->__o->couplers[i].get(), __va->__rehasher); }, &_va );
   auto _bridges = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>> (_o->bridges.size(), [](size_t i, _VectorArgs *__va) { return CreateBridge(*__va->__fbb, __va->__o->bridges[i].get(), __va->__rehasher); }, &_va );
   auto _unresolved = _fbb.CreateVectorOfStructs(_o->unresolved);
+  auto _grid = _o->grid ? CreateGridExtent(_fbb, _o->grid.get(), _rehasher) : 0;
+  auto _wires = _o->wires.size() ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->wires.size(), [](size_t i, _VectorArgs *__va) { return CreateFinalWire(*__va->__fbb, __va->__o->wires[i].get(), __va->__rehasher); }, &_va ) : 0;
+  auto _inner = _o->inner.size() ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->inner.size(), [](size_t i, _VectorArgs *__va) { return CreateFinalWire(*__va->__fbb, __va->__o->inner[i].get(), __va->__rehasher); }, &_va ) : 0;
+  auto _phases = _o->phases.size() ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>> (_o->phases.size(), [](size_t i, _VectorArgs *__va) { return CreateFinalPhase(*__va->__fbb, __va->__o->phases[i].get(), __va->__rehasher); }, &_va ) : 0;
   return mqt::scpd::flatbuffers::artifacts::CreateFinalRouting(
       _fbb,
+      _couplers,
+      _bridges,
+      _unresolved,
       _grid,
       _wires,
       _inner,
-      _phases,
-      _couplers,
-      _bridges,
-      _unresolved);
+      _phases);
 }
 
 
@@ -5205,30 +5200,30 @@ inline const ::flatbuffers::TypeTable *FinalPhaseTypeTable() {
 
 inline const ::flatbuffers::TypeTable *FinalRoutingTypeTable() {
   static const ::flatbuffers::TypeCode type_codes[] = {
-    { ::flatbuffers::ET_SEQUENCE, 0, 0 },
-    { ::flatbuffers::ET_SEQUENCE, 1, 1 },
+    { ::flatbuffers::ET_SEQUENCE, 1, 0 },
     { ::flatbuffers::ET_SEQUENCE, 1, 1 },
     { ::flatbuffers::ET_SEQUENCE, 1, 2 },
-    { ::flatbuffers::ET_SEQUENCE, 1, 3 },
+    { ::flatbuffers::ET_SEQUENCE, 0, 3 },
+    { ::flatbuffers::ET_SEQUENCE, 1, 4 },
     { ::flatbuffers::ET_SEQUENCE, 1, 4 },
     { ::flatbuffers::ET_SEQUENCE, 1, 5 }
   };
   static const ::flatbuffers::TypeFunction type_refs[] = {
-    mqt::scpd::flatbuffers::artifacts::GridExtentTypeTable,
-    mqt::scpd::flatbuffers::artifacts::FinalWireTypeTable,
-    mqt::scpd::flatbuffers::artifacts::FinalPhaseTypeTable,
     mqt::scpd::flatbuffers::design::CpwCouplerTypeTable,
     mqt::scpd::flatbuffers::design::BridgeTypeTable,
-    mqt::scpd::flatbuffers::design::ConnectionRefTypeTable
+    mqt::scpd::flatbuffers::design::ConnectionRefTypeTable,
+    mqt::scpd::flatbuffers::artifacts::GridExtentTypeTable,
+    mqt::scpd::flatbuffers::artifacts::FinalWireTypeTable,
+    mqt::scpd::flatbuffers::artifacts::FinalPhaseTypeTable
   };
   static const char * const names[] = {
+    "couplers",
+    "bridges",
+    "unresolved",
     "grid",
     "wires",
     "inner",
-    "phases",
-    "couplers",
-    "bridges",
-    "unresolved"
+    "phases"
   };
   static const ::flatbuffers::TypeTable tt = {
     ::flatbuffers::ST_TABLE, 7, type_codes, type_refs, nullptr, nullptr, names

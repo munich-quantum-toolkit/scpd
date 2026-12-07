@@ -13,11 +13,14 @@ releases may include breaking changes.
 ### Added
 
 - ✨ Add pre-feedline routing as the Final stage of MQT SCPD. The stage checks
-  wire clearance, adds meanders to short resonators, and writes the paths to
-  `06-final.fb` for `plot` and `render` ([#197]) ([**@FeldmeierMichael**],
-  [**@marcelwa**])
+  wire clearance and adds meanders to short resonators. Final plots and layout
+  exports use the centerlines in `06-final.fb` up to their grid endpoints
+  ([#197]) ([**@FeldmeierMichael**], [**@marcelwa**])
 
 ### Changed
+
+- A full run now continues through Final. Set `run.stop_after = "detail"` to
+  stop after Detail ([#197]) ([**@FeldmeierMichael**], [**@marcelwa**])
 
 ### Fixed
 

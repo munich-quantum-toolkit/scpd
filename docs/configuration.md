@@ -320,9 +320,16 @@ launchers. Behind a conventional port that stands on an island of artwork in
 front of its component, the router grid closes the gap between island and
 component, so that no wire runs around the island.
 
-The limit of the router grid is 64,000,000 cells. Final uses about 85 bytes per
-router cell, or about 5 GB at the limit. The 69q benchmark routes on about
-29,000,000 cells.
+A launcher feed can start on pad artwork. Its mandatory straight run must reach
+a free cell and then stay clear of obstacles. The input describes artwork as
+polygons without port ownership, so this check uses the connected run of
+occupied cells at the feed. A resonator can start at its assigned feed just
+outside the launcher rectangle when the feed cell is clear of artwork and
+keepout.
+
+The limit of the router grid is 64,000,000 cells. The persistent grids take
+about 85 bytes per cell, or 5.4 GB at the limit. Temporary storage and artifacts
+add to peak memory. The 69q benchmark routes on about 29,000,000 cells.
 
 Every wire starts on the path that Detail drew. Final runs in phases and keeps a
 snapshot of each phase in its artifact. The first phase, `pre-feedline-routing`,
@@ -353,14 +360,17 @@ length. The wires that the ring leaves without a way are searched once more with
 the length points priced at up to `length_point_price` instead of closed, for
 `length_point_pairs` ring neighbors to each side.
 
-Final judges a wire by `min_wire_spacing` itself, measured in cells of the
-router grid. It counts a failure for each wire without a way of its own, each
-wire that comes within `min_wire_spacing` of another wire, and each wire that
-meets itself. Two wires whose ends lie within the clearance of each other meet
-there, and the rule does not bind within one and a half clearances of those
-ends. A resonator is short when it stays shorter than `target_resonator_length`,
-or when the way behind the place where it enters the coupler box is shorter than
-what the coupler leaves to the qubit. It is a verdict of its own, not a failure.
+Final checks `min_wire_spacing` between the occupied cell centers of different
+wires on the router grid. The check uses the smaller cell dimension to convert
+the rule to cells. Continuous clearance between rendered curves requires a
+separate layout check. It counts a failure for each wire without a way of its
+own, each wire that comes within `min_wire_spacing` of another wire, and each
+wire that meets itself. Two wires whose ends lie within the clearance of each
+other meet there, and the rule does not bind within one and a half clearances of
+those ends. A resonator is short when it stays shorter than
+`target_resonator_length`, or when the way behind the place where it enters the
+coupler box is shorter than what the coupler leaves to the qubit. It is a
+verdict of its own, not a failure.
 
 ## `[run]`
 

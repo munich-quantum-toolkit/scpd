@@ -57,9 +57,8 @@ class FinalWire(object):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(4))
         return o == 0
 
-    # The length of the rendered way, in layout units: along the exact curves
-    # of its bends, not along the cells they sweep. Zero for a wire without
-    # cells.
+    # The length of the sampled centerline between router endpoints in layout
+    # units. A wire without cells has length zero.
     # FinalWire
     def Length(self):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(6))

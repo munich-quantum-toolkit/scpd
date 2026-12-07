@@ -48,7 +48,7 @@ constexpr std::uint32_t MAX_OBSTACLE_PENALTY = 255;
 
 /// The highest price of a length point of the Final stage, in the units of
 /// the wire proximity. A search adds the price of a cell, times a hundred and
-/// times the cells a move sweeps, to a 32-bit cost.
+/// times the cells a move sweeps, to the path cost.
 constexpr std::uint32_t MAX_LENGTH_POINT_PRICE = 4000;
 
 /// The most levels the relaxation of the Final stage may have. A wire tries

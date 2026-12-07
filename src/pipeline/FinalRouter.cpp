@@ -24,7 +24,6 @@
 #include "mqt-scpd/pipeline/CapacityPlanner.hpp"
 #include "mqt-scpd/pipeline/Report.hpp"
 #include "mqt-scpd/pipeline/Stages.hpp"
-#include "mqt-scpd/routing/CouplerInsertion.hpp"
 #include "mqt-scpd/routing/DubinsRouter.hpp"
 #include "mqt-scpd/routing/Heading.hpp"
 #include "mqt-scpd/routing/MeanderInsertion.hpp"
@@ -53,6 +52,7 @@
 #include <string_view>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -135,12 +135,12 @@ constexpr double LAUNCHER_LEAD = 10.0;
 /// The shortest run between the two legs of a meander, in layout units.
 constexpr double MEANDER_LEG_SPACING = 250.0;
 
-/// How far behind a conventional port the closed gap may reach, in cells.
-constexpr std::uint32_t GAP_REACH = 120;
+/// How far behind a conventional port the closed gap may reach, in layout
+/// units.
+constexpr double GAP_REACH = 1200.0;
 
-/// How many steps the closed gap behind a conventional port runs on into the
-/// body of its component.
-constexpr std::uint32_t GAP_INTO_BODY = 6;
+/// How far the closed gap extends into the component, in layout units.
+constexpr double GAP_INTO_BODY = 60.0;
 
 // --------------------------------------------------------------- The tuning
 
@@ -167,6 +167,7 @@ struct Tuning {
   /// switches the meander off.
   double targetLength = 0.0;
   double targetLengthUnits = 0.0;
+  fbg::Point cellSize{1.0, 1.0};
   /// The coupler body, in cells: its run along the feedline and its depth
   /// across it.
   std::uint32_t couplerLength = 0;
@@ -255,6 +256,7 @@ struct Tuning {
   tuning.maxRelaxation = params.max_relaxation;
   tuning.targetLengthUnits = std::max(0.0, rules.target_resonator_length);
   tuning.targetLength = tuning.targetLengthUnits / unit;
+  tuning.cellSize = {router.cellWidth / unit, router.cellHeight / unit};
   tuning.couplerLength =
       std::max(1U, grid::cellsFor(params.coupler_length, router));
   tuning.couplerHeight =
@@ -263,7 +265,8 @@ struct Tuning {
   tuning.couplerBoxMargin = grid::cellsFor(COUPLER_BOX_MARGIN, router);
   tuning.couplerLeadStraight = grid::cellsFor(COUPLER_LEAD_STRAIGHT, router);
   tuning.couplerLeadMargin = grid::cellsFor(COUPLER_LEAD_MARGIN, router);
-  tuning.meanderLegSpacing = grid::cellsFor(MEANDER_LEG_SPACING, router);
+  tuning.meanderLegSpacing = grid::cellsFor(
+      std::max(MEANDER_LEG_SPACING, rules.min_wire_spacing), router);
   tuning.lengthPointRadius =
       grid::cellsFor(params.length_point_clearance, router);
   tuning.lengthPointBand = params.length_point_band;
@@ -303,6 +306,11 @@ struct Scene {
   /// launchers, and the approach band of every routable port. Every cell a
   /// search may enter keeps the obstacle spacing.
   grid::BitGrid blocked;
+  /// Artwork, keepouts, the launcher boundary and conventional island gaps.
+  grid::BitGrid obstacles;
+  /// Assigned feeds outside the launcher rectangle whose cells are free of
+  /// artwork and keepout. A wire may start at its own feed there.
+  std::unordered_set<std::size_t> boundaryFeeds;
   /// The cell each routable port is reached at, by port index.
   std::unordered_map<std::uint32_t, std::size_t> targetCell;
   /// The heading a wire arrives at each routable port with, by port index.
@@ -364,7 +372,8 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
 
 /// The router grid of a run and its mask.
 [[nodiscard]] Scene sceneOf(const ChipT& chip, const ConfigT& config,
-                            const grid::GridMetrics& capacity) {
+                            const grid::GridMetrics& capacity,
+                            const AssignmentT& assignment) {
   const auto& rules = *config.rules;
   Scene scene;
   scene.router = routerGridOf(capacity, config);
@@ -407,6 +416,14 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
   const auto raster = grid::rasterizeObstacles(chip, scene.router, options);
   scene.blocked = raster.blocked;
   blockOutsideTheLaunchers(chip, scene);
+  scene.obstacles = scene.blocked;
+  for (const auto& feed : assignment.feeds) {
+    const auto cell = scene.router.clampToCell(feed);
+    const auto slot = scene.router.index(cell.x(), cell.y());
+    if (scene.blocked.test(slot) && !raster.blocked.test(slot)) {
+      scene.boundaryFeeds.insert(slot);
+    }
+  }
 
   // A launcher stands on the cell its center rounds to, which is freed so
   // that a wire can end there.
@@ -489,16 +506,17 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
           .step = step,
           .halfWidth = grid::bandHalfWidth(0.5 * rules.min_wire_spacing,
                                            scene.router, step),
-          .reach = GAP_REACH,
-          .intoBody = GAP_INTO_BODY};
+          .reach = grid::cellsFor(GAP_REACH, scene.router),
+          .intoBody = grid::cellsFor(GAP_INTO_BODY, scene.router)};
       for (const auto cell : grid::gapBehindIsland(raster.blocked, gap)) {
         scene.blocked.set(cell, true);
+        scene.obstacles.set(cell, true);
+        scene.boundaryFeeds.erase(cell);
       }
     }
-    // The mask keeps no copy from before the bands, so the target is dug out
-    // of the band rather than placed on a cell that was free.
-    if (const auto target =
-            grid::digTargetBeyondBand(scene.blocked, stamped, step)) {
+    // Open the target approach while preserving static obstacles.
+    if (const auto target = grid::digTargetBeyondBand(scene.blocked, stamped,
+                                                      step, &scene.obstacles)) {
       scene.targetCell.emplace(index, *target);
       scene.arrival.emplace(index, heading);
     }
@@ -1279,10 +1297,12 @@ private:
           static_cast<double>(
               std::max(tuning.couplerLeadStraight, tuning.straightStart)) +
           tuning.couplerLeadMargin;
-      try {
-        lead = routing::buildDogleg(*primitives, 0, 1, 0).cost + straight;
-      } catch (const std::logic_error&) {
-        lead = straight;
+      lead = straight;
+      for (const auto& move : primitives->of(0)) {
+        if (move.exitHeading == 2) {
+          lead += routing::polylineLength(move.samples, tuning.cellSize);
+          break;
+        }
       }
     }
     return lead;
@@ -1302,10 +1322,12 @@ private:
   /// where it fits.
   [[nodiscard]] std::optional<CouplerEntry>
   couplerEntry(const Path& way) const {
+    const auto width = static_cast<double>(couplerBox.maxX - couplerBox.minX) *
+                       tuning.cellSize.x();
+    const auto height = static_cast<double>(couplerBox.maxY - couplerBox.minY) *
+                        tuning.cellSize.y();
     if (way.size() < 2 || couplerBox.empty() ||
-        static_cast<double>(std::min(couplerBox.maxX - couplerBox.minX,
-                                     couplerBox.maxY - couplerBox.minY)) <
-            tuning.targetLength) {
+        std::min(width, height) < tuning.targetLength) {
       return std::nullopt;
     }
     const auto inset = static_cast<std::int64_t>(tuning.couplerBoxMargin) +
@@ -1313,8 +1335,8 @@ private:
                        (tuning.couplerHeight / 2) + 1;
     Path copy = way;
     std::vector<routing::PathSegment> segments;
-    std::ignore =
-        routing::samplePath(*primitives, copy, copy.front(), segments);
+    std::ignore = routing::samplePath(*primitives, copy, copy.front(), segments,
+                                      tuning.cellSize);
     const auto indices = routing::segmentCellIndices(way, segments);
     for (std::size_t k = 0; k < segments.size(); ++k) {
       const auto& segment = segments[k];
@@ -1334,7 +1356,7 @@ private:
 
   /// The length of a way as the sampler renders it, in cells.
   [[nodiscard]] double lengthOf(const Path& way) const {
-    return routing::renderedLength(*primitives, way);
+    return routing::renderedLength(*primitives, way, tuning.cellSize);
   }
 
   /// What lengthening a way came to, and the words for it.
@@ -1355,7 +1377,8 @@ private:
     routing::MeanderOptions options{.width = scene.router.width,
                                     .height = scene.router.height,
                                     .legSpacing = tuning.meanderLegSpacing,
-                                    .bendPrice = MEANDER_BEND_PRICE};
+                                    .bendPrice = MEANDER_BEND_PRICE,
+                                    .cellSize = tuning.cellSize};
     const auto entry = !wire.resonator || wire.feedsABridge
                            ? std::optional<CouplerEntry>{}
                            : couplerEntry(way);
@@ -1517,6 +1540,21 @@ private:
         continue;
       }
       wire.fixed = router.straightStub(source, false, length);
+      // A feed can start on its own pad. Once the stub leaves that pad it
+      // must stay clear of obstacles for the rest of the reserved run.
+      const auto blocked = [this](const PathPoint& point) {
+        return scene.obstacles.testCell(point.x, point.y);
+      };
+      const auto outside = std::ranges::find_if_not(wire.fixed, blocked);
+      const auto slot = scene.router.index(source.x, source.y);
+      if (std::any_of(outside, wire.fixed.end(), blocked) ||
+          (outside == wire.fixed.end() &&
+           (length > 0 ||
+            (wire.resonator && !scene.boundaryFeeds.contains(slot))))) {
+        wire.feasible = false;
+        wire.fixed.clear();
+        continue;
+      }
       wire.fixed.push_back(wire.objective.target);
       if (!wire.placed) {
         field.charge(wire.fixed);
@@ -2310,21 +2348,16 @@ private:
     const auto& way = wire.way;
     std::vector<double> at(way.size(), 0.0);
     if (wire.drawn) {
-      const auto segmented = routing::reconstructSegments(*primitives, way);
-      std::unordered_map<std::uint64_t, std::size_t> indexOf;
-      indexOf.reserve(way.size() * 2);
-      const auto keyOf = [](const PathPoint& point) {
-        return (static_cast<std::uint64_t>(point.x) << 32U) | point.y;
-      };
-      for (std::size_t r = 0; r < way.size(); ++r) {
-        indexOf.emplace(keyOf(way[r]), r);
-      }
+      Path copy = way;
+      std::vector<routing::PathSegment> segments;
+      std::ignore = routing::samplePath(*primitives, copy, copy.front(),
+                                        segments, tuning.cellSize);
+      const auto indices = routing::segmentCellIndices(way, segments);
       std::vector<double> known(way.size(), -1.0);
-      for (const auto& segment : segmented.segments) {
-        for (std::size_t i = 0; i < segment.cells.size(); ++i) {
-          const auto found = indexOf.find(keyOf(segment.cells[i]));
-          if (found != indexOf.end()) {
-            known[found->second] = segment.lengthAt[i];
+      for (std::size_t k = 0; k < segments.size(); ++k) {
+        for (std::size_t i = 0; i < indices[k].size(); ++i) {
+          if (indices[k][i] < way.size()) {
+            known[indices[k][i]] = segments[k].lengthAt[i];
           }
         }
       }
@@ -2340,8 +2373,10 @@ private:
     } else {
       for (std::size_t r = 1; r < way.size(); ++r) {
         at[r] = at[r - 1] +
-                std::hypot(static_cast<double>(way[r].x) - way[r - 1].x,
-                           static_cast<double>(way[r].y) - way[r - 1].y);
+                std::hypot((static_cast<double>(way[r].x) - way[r - 1].x) *
+                               tuning.cellSize.x(),
+                           (static_cast<double>(way[r].y) - way[r - 1].y) *
+                               tuning.cellSize.y());
       }
     }
     const double overall = at.back();
@@ -2911,9 +2946,10 @@ void measureAnchorGap(Wire& wire, const ChipT& chip, const Scene& scene,
   const auto exact = scene.router.toCell(chip.ports[port]->center);
   const auto dx = static_cast<double>(wire.objective.target.x) - exact.x();
   const auto dy = static_cast<double>(wire.objective.target.y) - exact.y();
-  wire.anchorGap = std::hypot(dx, dy);
   wire.anchorGapUnits =
       std::hypot(dx * scene.router.cellWidth, dy * scene.router.cellHeight);
+  wire.anchorGap = wire.anchorGapUnits /
+                   std::min(scene.router.cellWidth, scene.router.cellHeight);
 }
 
 /// Every wire the stage draws: the ring first, in the order of the
@@ -2931,7 +2967,8 @@ void measureAnchorGap(Wire& wire, const ChipT& chip, const Scene& scene,
                          PathPoint& into) {
     const auto cell = scene.targetCell.find(port);
     const auto heading = scene.arrival.find(port);
-    if (cell == scene.targetCell.end() || heading == scene.arrival.end()) {
+    if (cell == scene.targetCell.end() || heading == scene.arrival.end() ||
+        scene.obstacles.test(cell->second)) {
       return false;
     }
     const auto found = scene.router.cell(cell->second);
@@ -3121,7 +3158,7 @@ public:
     if (const auto problems = finalProblems(chip, config); !problems.empty()) {
       throw std::invalid_argument(problems.front());
     }
-    const auto scene = sceneOf(chip, config, planned.first);
+    const auto scene = sceneOf(chip, config, planned.first, assignment);
     const auto tuning = tuningOf(config, scene.router);
 
     auto wires = wiresOf(chip, global, assignment, detail, scene);

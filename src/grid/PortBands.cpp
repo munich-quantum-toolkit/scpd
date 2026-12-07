@@ -308,8 +308,13 @@ std::optional<std::size_t> placeTargetBeyondBand(BitGrid& mask,
   return found;
 }
 
-std::optional<std::size_t>
-digTargetBeyondBand(BitGrid& mask, const StampedBand& band, const Step step) {
+std::optional<std::size_t> digTargetBeyondBand(BitGrid& mask,
+                                               const StampedBand& band,
+                                               const Step step,
+                                               const BitGrid* obstacles) {
+  if (mask.width() == 0 || mask.height() == 0 || (step.x == 0 && step.y == 0)) {
+    return std::nullopt;
+  }
   const uint32_t width = mask.width();
   const uint32_t height = mask.height();
   const std::unordered_set<std::size_t> own(band.cells.begin(),
@@ -325,6 +330,9 @@ digTargetBeyondBand(BitGrid& mask, const StampedBand& band, const Step step) {
   while (onGrid(width, height, cx, cy)) {
     const std::size_t here =
         (static_cast<std::size_t>(cy) * width) + static_cast<std::size_t>(cx);
+    if (obstacles != nullptr && obstacles->test(here)) {
+      return std::nullopt;
+    }
     if (!own.contains(here)) {
       for (std::size_t k = 0; k <= DX8.size(); ++k) {
         const int64_t nx = k == DX8.size() ? cx : cx + DX8[k];
@@ -334,7 +342,8 @@ digTargetBeyondBand(BitGrid& mask, const StampedBand& band, const Step step) {
         }
         const std::size_t near = (static_cast<std::size_t>(ny) * width) +
                                  static_cast<std::size_t>(nx);
-        if (!own.contains(near)) {
+        if (!own.contains(near) &&
+            (obstacles == nullptr || !obstacles->test(near))) {
           mask.set(near, false);
         }
       }
@@ -344,8 +353,9 @@ digTargetBeyondBand(BitGrid& mask, const StampedBand& band, const Step step) {
     cx += step.x;
     cy += step.y;
   }
-  return nearestCell(width, height, ideal,
-                     [&](const std::size_t cell) { return !mask.test(cell); });
+  return nearestCell(width, height, ideal, [&](const std::size_t cell) {
+    return !mask.test(cell) && (obstacles == nullptr || !obstacles->test(cell));
+  });
 }
 
 std::vector<std::size_t> gapBehindIsland(const BitGrid& artwork,

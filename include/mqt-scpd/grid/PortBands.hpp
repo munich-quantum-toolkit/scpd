@@ -164,10 +164,14 @@ placeTargetBeyondBand(BitGrid& mask, const BitGrid& before,
  * @param mask The mask with the band stamped in.
  * @param band The stamped band.
  * @param step The direction the wire leaves the port.
- * @return The target cell, or nothing when the grid has no free cell.
+ * @param obstacles Optional mask of static obstacles that must stay closed. Its
+ * dimensions must match @p mask.
+ * @return The target cell, or nothing when no target is reachable or the step
+ * has no direction.
  */
 [[nodiscard]] MQT_SCPD_GRID_EXPORT std::optional<std::size_t>
-digTargetBeyondBand(BitGrid& mask, const StampedBand& band, Step step);
+digTargetBeyondBand(BitGrid& mask, const StampedBand& band, Step step,
+                    const BitGrid* obstacles = nullptr);
 
 /// The gap behind the island of artwork that a port stands on.
 struct IslandGap {

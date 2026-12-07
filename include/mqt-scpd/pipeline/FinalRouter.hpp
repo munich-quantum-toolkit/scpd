@@ -32,10 +32,11 @@ inline constexpr std::uint32_t FINAL_BEND_RADIUS = 5;
  * @brief The most cells a router grid may have.
  *
  * The Final stage holds about 85 bytes per router cell, 64 of them for the
- * search states of the eight headings, so the limit stands for about 5 GB.
+ * search states of the eight headings. At the limit, the persistent grids alone
+ * take about 5.4 GB. Working memory and artifacts add to the peak.
  * The largest benchmark chip, 69q, routes on about 29 million cells at the
- * default `router_cell_size`. A `router_cell_size` of a third of the default
- * goes past the limit on that chip.
+ * default `router_cell_size`. Halving the cell size roughly quadruples the
+ * cell count and exceeds the limit on that chip.
  */
 inline constexpr std::uint64_t MAX_ROUTER_CELLS = 64'000'000;
 

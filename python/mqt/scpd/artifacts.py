@@ -182,17 +182,18 @@ def _problems(artifact: ArtifactT) -> list[str]:
             problems.extend(f"grid: {problem}" for problem in _grid_problems(output.grid))
         _check_list(output.wires, "wires", _detail_wire_problems, problems)
         _check_list(output.inner, "inner", _detail_wire_problems, problems)
-    elif isinstance(artifact.output, FinalRoutingT):
-        if artifact.output.grid is None:
-            problems.append("grid is missing")
+    elif isinstance(output, FinalRoutingT):
+        if output.grid is None:
+            if output.wires or output.inner or output.phases:
+                problems.append("grid is missing")
         else:
-            problems.extend(f"grid: {problem}" for problem in _grid_problems(artifact.output.grid))
-        _check_list(artifact.output.wires, "wires", _final_wire_problems, problems)
-        _check_list(artifact.output.inner, "inner", _final_wire_problems, problems)
-        _check_list(artifact.output.phases, "phases", _final_phase_problems, problems)
-        _check_list(artifact.output.couplers, "couplers", _coupler_problems, problems)
-        _check_list(artifact.output.bridges, "bridges", _bridge_problems, problems)
-        if artifact.output.unresolved is None:
+            problems.extend(f"grid: {problem}" for problem in _grid_problems(output.grid))
+            _check_list(output.wires or [], "wires", _final_wire_problems, problems)
+            _check_list(output.inner or [], "inner", _final_wire_problems, problems)
+            _check_list(output.phases or [], "phases", _final_phase_problems, problems)
+        _check_list(output.couplers, "couplers", _coupler_problems, problems)
+        _check_list(output.bridges, "bridges", _bridge_problems, problems)
+        if output.unresolved is None:
             problems.append("unresolved is missing")
     elif isinstance(artifact.output, GeometryT):
         _check_list(artifact.output.wires, "wires", _wire_problems, problems)

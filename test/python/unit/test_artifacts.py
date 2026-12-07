@@ -104,15 +104,13 @@ def test_final_routing_keeps_the_created_ports_and_the_failures() -> None:
     """A coupler carries the port it creates; the failure list survives with zero, one and several entries."""
     for unresolved in ([], [7], [2, 5, 11]):
         routing = FinalRoutingT(
-            grid=GridExtentT(width=2, height=2, origin=PointT(0.0, 0.0), cellWidth=1.0, cellHeight=1.0),
-            wires=[],
-            inner=[],
-            phases=[],
             couplers=[make_coupler(3)],
             bridges=[BridgeT(center=PointT(50.0, 60.0), rotation=Rotation.R45, width=60.0, height=60.0)],
             unresolved=[ConnectionRefT(index=index) for index in unresolved],
         )
 
+        if not unresolved:
+            routing.wires, routing.inner, routing.phases = [], [], []
         back = read_artifact(write_artifact(wrap(StageOutput.FinalRouting, routing)))
 
         assert isinstance(back.output, FinalRoutingT)
@@ -523,10 +521,10 @@ def test_detail_writer_checks_wire_cells() -> None:
         write_artifact(wrap(StageOutput.DetailRouting, routing))
 
 
-def test_final_writer_requires_the_grid_the_wire_lists_and_the_phases() -> None:
-    """A Final artifact carries its grid, both wire lists and its phases, even for an empty routing."""
-    routing = FinalRoutingT(couplers=[], bridges=[], unresolved=[])
-    with pytest.raises(ArtifactError, match="grid is missing; wires is missing; inner is missing; phases is missing"):
+def test_final_writer_requires_a_grid_for_routed_wires() -> None:
+    """Final wire coordinates need a router grid."""
+    routing = FinalRoutingT(wires=[FinalWireT(path=[])], couplers=[], bridges=[], unresolved=[])
+    with pytest.raises(ArtifactError, match="grid is missing"):
         write_artifact(wrap(StageOutput.FinalRouting, routing))
 
 

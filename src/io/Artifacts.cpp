@@ -178,7 +178,8 @@ void validateFinalWires(
     const std::vector<std::unique_ptr<flatbuffers::artifacts::FinalWireT>>&
         wires,
     const flatbuffers::artifacts::GridExtentT* grid,
-    const std::string_view what, Problems& problems) {
+    const std::string_view what, Problems& problems,
+    const bool snapshot = false) {
   constexpr std::uint8_t headings = 8;
   for (std::size_t index = 0; index < wires.size(); ++index) {
     if (wires[index] == nullptr) {
@@ -231,6 +232,10 @@ void validateFinalWires(
           "{} {}: a wire without cells must have length zero", what, index));
     }
     const auto verdict = static_cast<std::uint8_t>(wire.verdict);
+    if (snapshot && verdict != 0) {
+      problems.push_back(
+          std::format("{} {}: a snapshot carries no verdict", what, index));
+    }
     if ((verdict & ~static_cast<std::uint8_t>(
                        flatbuffers::artifacts::FinalVerdict::ANY)) != 0) {
       problems.push_back(
@@ -480,7 +485,8 @@ Problems validate(const ArtifactT& artifact) {
     const auto& routing = *artifact.output.AsFinalRouting();
     if (routing.grid != nullptr) {
       validateGridExtent(*routing.grid, problems);
-    } else {
+    } else if (!routing.wires.empty() || !routing.inner.empty() ||
+               !routing.phases.empty()) {
       problems.emplace_back("grid: missing");
     }
     validateFinalWires(routing.wires, routing.grid.get(), "wire", problems);
@@ -495,10 +501,16 @@ Problems validate(const ArtifactT& artifact) {
       if (phase->name.empty()) {
         problems.push_back(std::format("phase {}: the name is empty", index));
       }
+      if (phase->wires.size() != routing.wires.size() ||
+          phase->inner.size() != routing.inner.size()) {
+        problems.push_back(std::format(
+            "phase {}: wire counts differ from the final routing", index));
+      }
       validateFinalWires(phase->wires, routing.grid.get(),
-                         std::format("phase {} wire", index), problems);
+                         std::format("phase {} wire", index), problems, true);
       validateFinalWires(phase->inner, routing.grid.get(),
-                         std::format("phase {} inner wire", index), problems);
+                         std::format("phase {} inner wire", index), problems,
+                         true);
     }
     validateEach(routing.couplers, "coupler", problems);
     validateEach(routing.bridges, "bridge", problems);

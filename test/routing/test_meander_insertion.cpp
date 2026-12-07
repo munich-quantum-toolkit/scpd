@@ -77,6 +77,24 @@ TEST(MeanderInsertion, LengthensAWayWithOneLoopThatDoesNotMeetTheWay) {
 }
 
 TEST(MeanderInsertion, PrefersTheSideOfTheWayThatCostsLess) {
+  auto stretched = straightWay();
+  auto rectangular = optionsOf();
+  rectangular.cellSize = {2.0, 1.0};
+  const auto enough = insertMeander(primitives(), stretched, 320.0, everywhere,
+                                    rectangular, freePrice);
+  EXPECT_TRUE(enough.reached);
+  EXPECT_FALSE(enough.inserted);
+  EXPECT_EQ(stretched, straightWay());
+
+  rectangular.cellSize = {1.0, 2.0};
+  const CellPredicate narrow = [](const uint32_t, const uint32_t y) {
+    return y >= SIDE / 2 && y <= (SIDE / 2) + 35;
+  };
+  const auto inserted = insertMeander(primitives(), stretched, 320.0, narrow,
+                                      rectangular, freePrice);
+  EXPECT_TRUE(inserted.inserted);
+  EXPECT_GE(renderedLength(primitives(), stretched, rectangular.cellSize),
+            320.0);
   // Every cell above the way costs, none below it.
   const CellPrice price = [](const uint32_t /*x*/, const uint32_t y) {
     return y > SIDE / 2 ? 10U : 0U;
