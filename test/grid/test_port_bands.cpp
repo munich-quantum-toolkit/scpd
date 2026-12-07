@@ -353,9 +353,20 @@ TEST(PortBands, DiggingFreesTheFirstCellBeyondTheBandAndItsNeighbors) {
                       .backward = 2,
                       .halfWidth = 1};
   const StampedBand stamped = stampBand(mask, band);
+  EXPECT_FALSE(digTargetBeyondBand(mask, stamped, {}).has_value());
+  BitGrid empty;
+  EXPECT_FALSE(digTargetBeyondBand(empty, stamped, band.step).has_value());
   const auto target = digTargetBeyondBand(mask, stamped, band.step);
   ASSERT_TRUE(target.has_value());
   EXPECT_EQ(*target, (25U * 50U) + 31U);
+  BitGrid obstacles(50, 50);
+  obstacles.setCell(31, 24, true);
+  mask.setCell(31, 24, true);
+  EXPECT_EQ(digTargetBeyondBand(mask, stamped, band.step, &obstacles), target);
+  EXPECT_TRUE(mask.testCell(31, 24));
+  obstacles.set(*target, true);
+  EXPECT_FALSE(
+      digTargetBeyondBand(mask, stamped, band.step, &obstacles).has_value());
   // The target and its neighbors are free, except the cells of the band,
   // which keep the approach closed up to the target.
   EXPECT_FALSE(mask.testCell(31, 25));

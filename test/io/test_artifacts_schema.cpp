@@ -81,7 +81,7 @@ std::unique_ptr<BridgeT> makeBridge() {
 }
 
 TEST(ArtifactSchema, IdentifierRecordsTheSchemaVersion) {
-  EXPECT_STREQ(ArtifactIdentifier(), "SCP2");
+  EXPECT_STREQ(ArtifactIdentifier(), "SCP3");
   EXPECT_STREQ(ArtifactExtension(), "fb");
 }
 
@@ -724,6 +724,8 @@ TEST(ArtifactSchema, FinalRoutingKeepsTheCreatedPortsAndTheFailures) {
 }
 
 TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
+  EXPECT_EQ(validate(wrap(FinalRoutingT{})),
+            (std::vector<std::string>{"grid: missing"}));
   // A wire of the Final stage stays on its grid, steps to a neighbor, carries
   // one of the eight headings in every cell and a length that is a length,
   // zero without cells, and verdicts that are verdicts; a phase has a name.
@@ -740,8 +742,8 @@ TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
     routing.wires.back()->length = length;
     routing.phases.push_back(std::make_unique<FinalPhaseT>());
     routing.phases.back()->name = std::move(name);
-    routing.phases.back()->inner.push_back(std::make_unique<FinalWireT>());
-    routing.phases.back()->inner.back()->path = std::move(path);
+    routing.phases.back()->wires.push_back(std::make_unique<FinalWireT>());
+    routing.phases.back()->wires.back()->path = std::move(path);
     return wrap(std::move(routing));
   };
   EXPECT_TRUE(validate(routingOf({RCoord(0, 0, 6), RCoord(1, 1, 7)}, 1.5,
@@ -749,18 +751,18 @@ TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
                   .empty());
   EXPECT_EQ(validate(routingOf({RCoord(3, 0, 6)}, 0.0, "phase")),
             (std::vector<std::string>{"wire 0 leaves the router grid",
-                                      "phase 0 inner wire 0 leaves the router "
+                                      "phase 0 wire 0 leaves the router "
                                       "grid"}));
-  EXPECT_EQ(validate(routingOf({RCoord(0, 0, 6), RCoord(2, 0, 6)}, 2.0, "x")),
-            (std::vector<std::string>{
-                "wire 0 jumps from (0, 0) to (2, 0)",
-                "phase 0 inner wire 0 jumps from (0, 0) to (2, 0)"}));
+  EXPECT_EQ(
+      validate(routingOf({RCoord(0, 0, 6), RCoord(2, 0, 6)}, 2.0, "x")),
+      (std::vector<std::string>{"wire 0 jumps from (0, 0) to (2, 0)",
+                                "phase 0 wire 0 jumps from (0, 0) to (2, 0)"}));
   EXPECT_EQ(validate(routingOf({RCoord(0, 0, 8)}, -1.0, "")),
             (std::vector<std::string>{
                 "wire 0 has a cell without one of the eight headings",
                 "wire 0: the length must be finite and not negative",
                 "phase 0: the name is empty",
-                "phase 0 inner wire 0 has a cell without one of the eight "
+                "phase 0 wire 0 has a cell without one of the eight "
                 "headings"}));
   EXPECT_EQ(validate(routingOf({}, 2.0, "x")),
             (std::vector<std::string>{
@@ -769,6 +771,17 @@ TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
   auto& wire = *flagged.output.AsFinalRouting()->wires.front();
   wire.verdict = FinalVerdict::Unrouted;
   EXPECT_TRUE(validate(flagged).empty());
+  auto& phase = *flagged.output.AsFinalRouting()->phases.front();
+  phase.wires.front()->verdict = FinalVerdict::Short;
+  EXPECT_EQ(validate(flagged),
+            (std::vector<std::string>{
+                "phase 0 wire 0: a snapshot carries no verdict"}));
+  phase.inner = std::move(phase.wires);
+  phase.inner.front()->verdict = FinalVerdict::NONE;
+  EXPECT_EQ(validate(flagged),
+            (std::vector<std::string>{
+                "phase 0: wire counts differ from the final routing"}));
+  phase.wires = std::move(phase.inner);
   // A byte read from a file can hold any bits, also those of no verdict.
   wire.verdict = std::bit_cast<FinalVerdict>(std::uint8_t{0x11});
   EXPECT_EQ(validate(flagged),
@@ -893,7 +906,7 @@ TEST(ArtifactSchema, ReadArtifactRejectsForeignAndTruncatedBuffers) {
 
   // The identifier sits at byte offset 4, after the root offset.
   std::vector<std::uint8_t> foreign = bytes;
-  constexpr std::array<std::uint8_t, 4> foreignIdentifier{'X', 'X', 'X', 'X'};
+  constexpr std::array<std::uint8_t, 4> foreignIdentifier{'S', 'C', 'P', '2'};
   std::ranges::copy(foreignIdentifier, std::next(foreign.begin(), 4));
   EXPECT_FALSE(ArtifactBufferHasIdentifier(foreign.data()));
   EXPECT_THROW(static_cast<void>(readArtifact(foreign)), std::invalid_argument);

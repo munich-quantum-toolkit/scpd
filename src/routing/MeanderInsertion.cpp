@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -126,12 +127,34 @@ struct Chain {
 /// The headings a chain may end on, one flag per heading.
 using Targets = std::array<bool, NUM_HEADINGS>;
 
+/// Lengths of the moves in the metric used for the resonator target.
+class MoveLengths {
+public:
+  MoveLengths(const MovePrimitives& primitives, const Point cellSize) {
+    if (cellSize.x() == 1.0 && cellSize.y() == 1.0) {
+      return;
+    }
+    for (Heading heading = 0; heading < NUM_HEADINGS; ++heading) {
+      for (const auto& move : primitives.of(heading)) {
+        scaled.emplace(&move, polylineLength(move.samples, cellSize));
+      }
+    }
+  }
+
+  [[nodiscard]] double operator()(const Primitive& move) const {
+    return scaled.empty() ? move.cost : scaled.at(&move);
+  }
+
+private:
+  std::unordered_map<const Primitive*, double> scaled;
+};
+
 /// Every chain that leaves a cell of the path and ends on a target heading
 /// inside the box: each single move that does, and the cheapest pair of moves
 /// per target heading.
 std::vector<Chain> chainsFrom(const MovePrimitives& primitives,
                               const Spot& from, const Targets& target,
-                              const Box& box) {
+                              const Box& box, const MoveLengths& lengths) {
   std::vector<Chain> chains;
   std::array<std::optional<Chain>, NUM_HEADINGS> bestPair;
   for (const Primitive& first : primitives.of(from.heading)) {
@@ -139,7 +162,7 @@ std::vector<Chain> chainsFrom(const MovePrimitives& primitives,
     one.from = from;
     appendMove(one.cells, from, first);
     one.to = after(from, first);
-    one.cost = first.cost;
+    one.cost = lengths(first);
     if (!box.holds(one.to.x, one.to.y)) {
       continue;
     }
@@ -151,7 +174,7 @@ std::vector<Chain> chainsFrom(const MovePrimitives& primitives,
       if (!box.holds(end.x, end.y)) {
         continue;
       }
-      const double cost = first.cost + second.cost;
+      const double cost = lengths(first) + lengths(second);
       auto& best = bestPair.at(end.heading);
       if (best.has_value() && best->cost <= cost) {
         continue;
@@ -178,7 +201,8 @@ std::vector<Chain> chainsFrom(const MovePrimitives& primitives,
 /// cell of the path on the heading of the path there: each single move that
 /// does, and the cheapest pair of moves per target heading.
 std::vector<Chain> chainsInto(const MovePrimitives& primitives, const Spot& to,
-                              const Targets& target, const Box& box) {
+                              const Targets& target, const Box& box,
+                              const MoveLengths& lengths) {
   std::vector<Chain> chains;
   std::array<std::optional<Chain>, NUM_HEADINGS> bestPair;
   for (Heading heading = 0; heading < NUM_HEADINGS; ++heading) {
@@ -195,7 +219,7 @@ std::vector<Chain> chainsInto(const MovePrimitives& primitives, const Spot& to,
           Chain one;
           one.from = start;
           one.to = to;
-          one.cost = first.cost;
+          one.cost = lengths(first);
           appendMove(one.cells, start, first);
           chains.push_back(std::move(one));
         }
@@ -215,7 +239,7 @@ std::vector<Chain> chainsInto(const MovePrimitives& primitives, const Spot& to,
         if (!box.holds(middle.x, middle.y) || !box.holds(start.x, start.y)) {
           continue;
         }
-        const double cost = first.cost + second.cost;
+        const double cost = lengths(first) + lengths(second);
         auto& best = bestPair.at(heading);
         if (best.has_value() && best->cost <= cost) {
           continue;
@@ -273,6 +297,7 @@ struct LoopShape {
 /// and the difference between the first and the last leg.
 std::optional<Piece> buildLoop(const MovePrimitives& primitives, const Spot& a,
                                const Spot& b, const LoopShape& shape,
+                               const MoveLengths& lengths,
                                MeanderResult::Refusals& why) {
   if (b.heading != reverse(a.heading)) {
     ++why.headingsApart;
@@ -309,8 +334,10 @@ std::optional<Piece> buildLoop(const MovePrimitives& primitives, const Spot& a,
   // One step along a heading: one cell along an axis, two along a diagonal,
   // in squared length. The step out and the step across have the same.
   const int64_t norm = (along.dx * along.dx) + (along.dy * along.dy);
-  const double stepLength =
-      primitives.cost(a.heading, primitives.straight(a.heading));
+  const double outStep =
+      lengths(*primitives.find(a.heading, primitives.straight(a.heading)));
+  const double acrossStep =
+      lengths(*primitives.find(across, primitives.straight(across)));
   // The heads of the fingers and the feet between them.
   const auto heads = static_cast<int64_t>((shape.fingers + 1) / 2);
   const int64_t feet = heads - 1;
@@ -318,11 +345,12 @@ std::optional<Piece> buildLoop(const MovePrimitives& primitives, const Spot& a,
   // What the straight runs have to cover once every turn is made.
   int64_t restX = dx - (heads * (first->dx + second->dx));
   int64_t restY = dy - (heads * (first->dy + second->dy));
-  double turns = static_cast<double>(heads) * (first->cost + second->cost);
+  double turns =
+      static_cast<double>(heads) * (lengths(*first) + lengths(*second));
   if (feet > 0) {
     restX -= feet * (third->dx + fourth->dx);
     restY -= feet * (third->dy + fourth->dy);
-    turns += static_cast<double>(feet) * (third->cost + fourth->cost);
+    turns += static_cast<double>(feet) * (lengths(*third) + lengths(*fourth));
   }
   const int64_t alongRest = (restX * along.dx) + (restY * along.dy);
   const int64_t acrossRest = (restX * v.dx) + (restY * v.dy);
@@ -335,7 +363,7 @@ std::optional<Piece> buildLoop(const MovePrimitives& primitives, const Spot& a,
   const int64_t forward = alongRest / norm;
   const int64_t acrossSteps = acrossRest / norm;
   const int64_t narrowest = acrossSteps < 0 ? -1 : acrossSteps / runs;
-  if (narrowest < 0 || static_cast<double>(narrowest) * stepLength <
+  if (narrowest < 0 || static_cast<double>(narrowest) * acrossStep <
                            static_cast<double>(shape.legSpacing)) {
     ++why.tooClose;
     return std::nullopt;
@@ -345,10 +373,11 @@ std::optional<Piece> buildLoop(const MovePrimitives& primitives, const Spot& a,
   // last is the first less the forward difference, so each step deeper adds
   // one step per leg. Rounded up, so that the length is not undershot.
   const auto legs = static_cast<double>(shape.fingers + 1);
-  const double out = std::ceil((((shape.wanted - turns) / stepLength) -
-                                static_cast<double>(acrossSteps) +
-                                static_cast<double>(forward)) /
-                               legs);
+  const double legSteps =
+      (shape.wanted - turns - (static_cast<double>(acrossSteps) * acrossStep)) /
+      outStep;
+  const double out =
+      std::ceil((legSteps + static_cast<double>(forward)) / legs);
   // No leg of a meander is shorter than nothing.
   if (out < static_cast<double>(std::max<int64_t>(0, forward))) {
     ++why.noDepth;
@@ -442,8 +471,10 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
   }
   Path path = original;
   std::vector<PathSegment> segments;
-  const auto samples = samplePath(primitives, path, path.front(), segments);
-  result.lengthBefore = polylineLength(samples);
+  std::ignore =
+      samplePath(primitives, path, path.front(), segments, options.cellSize);
+  result.lengthBefore =
+      segments.empty() ? 0.0 : segments.back().lengthAt.back();
   result.lengthAfter = result.lengthBefore;
   if (result.lengthBefore >= required) {
     result.reached = true;
@@ -454,6 +485,7 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
     wanted += options.smallDeficitMargin;
   }
   const double deficit = wanted - result.lengthBefore;
+  const MoveLengths lengths(primitives, options.cellSize);
 
   // The cells of the straight runs. The sampler has just cut the path into
   // its segments, so each cell is found again in the path in order. A run of
@@ -527,7 +559,7 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
                            const Targets& target) -> const Chains& {
     auto& slot = heads[at].at(key);
     if (!slot.has_value()) {
-      slot = chainsFrom(primitives, straights[at].spot, target, box);
+      slot = chainsFrom(primitives, straights[at].spot, target, box, lengths);
     }
     return *slot;
   };
@@ -535,7 +567,7 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
                            const Targets& target) -> const Chains& {
     auto& slot = tails[at].at(key);
     if (!slot.has_value()) {
-      slot = chainsInto(primitives, straights[at].spot, target, box);
+      slot = chainsInto(primitives, straights[at].spot, target, box, lengths);
     }
     return *slot;
   };
@@ -551,7 +583,7 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
                                  .safety = options.safety,
                                  .legSpacing = options.legSpacing,
                                  .fingers = fingers},
-                                result.refusals);
+                                lengths, result.refusals);
     if (!loop.has_value()) {
       return std::nullopt;
     }
@@ -632,7 +664,8 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
       if (candidate.empty()) {
         return false;
       }
-      const double rendered = renderedLength(primitives, candidate);
+      const double rendered =
+          renderedLength(primitives, candidate, options.cellSize);
       if (rendered >= required) {
         original = std::move(candidate);
         result.reached = true;
@@ -653,43 +686,34 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
   for (std::size_t at = 0; at < path.size(); ++at) {
     priceUpTo[at + 1] = priceUpTo[at] + price(path[at].x, path[at].y);
     bendsUpTo[at + 1] = bendsUpTo[at];
-    if (at >= 2 &&
-        (static_cast<int64_t>(path[at].x) - path[at - 1].x !=
-             static_cast<int64_t>(path[at - 1].x) - path[at - 2].x ||
-         static_cast<int64_t>(path[at].y) - path[at - 1].y !=
-             static_cast<int64_t>(path[at - 1].y) - path[at - 2].y)) {
+    if (at > 0 && path[at].heading != path[at - 1].heading) {
       ++bendsUpTo[at + 1];
     }
   }
   // The score of the spliced path: the price of every cell, and the bend
   // price per change of direction. The changes at the seams are counted on
-  // the piece with its neighbors on either side.
+  // the piece and at both splice boundaries.
   const auto scoreOf = [&](const Straight& g0, const Straight& g1,
                            const Piece& piece) {
     double total =
         priceUpTo[g0.index] + (priceUpTo.back() - priceUpTo[g1.index]);
-    Path seam;
-    seam.reserve(piece.size() + 4);
-    for (std::size_t back = std::min<std::size_t>(2, g0.index); back > 0;
-         --back) {
-      seam.push_back(path[g0.index - back]);
+    auto bends =
+        bendsUpTo[g0.index] + (bendsUpTo.back() - bendsUpTo[g1.index + 1]);
+    std::optional<Heading> previous;
+    if (g0.index > 0) {
+      previous = path[g0.index - 1].heading;
     }
     for (const Spot& spot : piece) {
       total +=
           price(static_cast<uint32_t>(spot.x), static_cast<uint32_t>(spot.y));
-      seam.push_back({.x = static_cast<uint32_t>(spot.x),
-                      .y = static_cast<uint32_t>(spot.y),
-                      .heading = spot.heading,
-                      .primitive = spot.primitive});
+      if (previous.has_value() && *previous != spot.heading) {
+        ++bends;
+      }
+      previous = spot.heading;
     }
-    for (std::size_t ahead = 0; ahead < 2 && g1.index + ahead < path.size();
-         ++ahead) {
-      seam.push_back(path[g1.index + ahead]);
+    if (previous.has_value() && *previous != path[g1.index].heading) {
+      ++bends;
     }
-    const std::size_t suffixFrom = std::min(path.size(), g1.index + 2);
-    const auto bends = bendsUpTo[g0.index] +
-                       (bendsUpTo.back() - bendsUpTo[suffixFrom]) +
-                       countBends(seam);
     return total + (options.bendPrice * bends);
   };
 

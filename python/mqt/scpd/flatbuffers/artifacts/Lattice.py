@@ -23,7 +23,7 @@ class Lattice(object):
 
     @classmethod
     def LatticeBufferHasIdentifier(cls, buf, offset, size_prefixed=False):
-        return flatbuffers.util.BufferHasIdentifier(buf, offset, b"\x53\x43\x50\x32", size_prefixed=size_prefixed)
+        return flatbuffers.util.BufferHasIdentifier(buf, offset, b"\x53\x43\x50\x33", size_prefixed=size_prefixed)
 
     # Lattice
     def Init(self, buf: bytes, pos: int):

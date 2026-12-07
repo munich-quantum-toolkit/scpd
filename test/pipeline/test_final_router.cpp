@@ -189,6 +189,38 @@ TEST(FinalRouter, DrawsEveryWireOfTheFixture) {
   EXPECT_TRUE(routing.unresolved.empty());
 }
 
+TEST(FinalRouter, RejectsArtworkAcrossTheSourceOfAWire) {
+  const auto original = planMini();
+  const auto baseline = routeMini(original);
+  const auto grid = gridOf(baseline);
+  for (const bool resonator : {false, true}) {
+    auto planned = planMini();
+    const auto connection = std::ranges::find_if(
+        planned.assignment.connections, [resonator](const auto& entry) {
+          return (entry->target_role == AssignedRole::ResonatorTarget) ==
+                 resonator;
+        });
+    ASSERT_NE(connection, planned.assignment.connections.end());
+    const auto slot = static_cast<std::size_t>(
+        connection - planned.assignment.connections.begin());
+    const auto& path = baseline.wires[slot]->path;
+    const auto index = resonator ? 0U : 5U;
+    ASSERT_GT(path.size(), index);
+    const auto center = grid.toLayout(path[index].x(), path[index].y());
+    auto obstacle = std::make_unique<flatbuffers::geometry::PolygonT>();
+    const double dx = grid.cellWidth;
+    const double dy = grid.cellHeight;
+    obstacle->vertices = {{center.x() - dx, center.y() - dy},
+                          {center.x() + dx, center.y() - dy},
+                          {center.x() + dx, center.y() + dy},
+                          {center.x() - dx, center.y() + dy}};
+    planned.chip.obstacles.push_back(std::move(obstacle));
+
+    const auto blocked = routeMini(planned);
+    EXPECT_TRUE(holds(*blocked.wires[slot], FinalVerdict::Unrouted));
+  }
+}
+
 TEST(FinalRouter, LaysTheRouterGridOnTheLatticeOfItsSnap) {
   const auto planned = planMini();
   const auto routing = routeMini(planned);

@@ -123,7 +123,8 @@ SegmentedPath segmentsFromMoves(const MovePrimitives& primitives,
 std::vector<Point> render(const MovePrimitives& primitives, const Path& path,
                           const PathPoint start,
                           std::vector<PathSegment>& segments,
-                          std::vector<std::pair<std::size_t, bool>>* bounds) {
+                          std::vector<std::pair<std::size_t, bool>>* bounds,
+                          const Point cellSize) {
   const auto moves = decodePath(primitives, path);
   segments = segmentsFromMoves(primitives, path, moves).segments;
   if (bounds != nullptr) {
@@ -137,9 +138,10 @@ std::vector<Point> render(const MovePrimitives& primitives, const Path& path,
   double accumulated = 0.0;
   const auto append = [&](const double x, const double y) {
     const Point& previous = points.back();
-    const double distance = std::hypot(x - previous.x(), y - previous.y());
-    if (distance > 1e-9) {
-      accumulated += distance;
+    const double dx = x - previous.x();
+    const double dy = y - previous.y();
+    if (std::hypot(dx, dy) > 1e-9) {
+      accumulated += std::hypot(dx * cellSize.x(), dy * cellSize.y());
       points.emplace_back(x, y);
     }
   };
@@ -186,9 +188,10 @@ SegmentedPath reconstructSegments(const MovePrimitives& primitives,
 
 std::vector<Point> samplePath(const MovePrimitives& primitives, Path& path,
                               const PathPoint start,
-                              std::vector<PathSegment>& segments) {
+                              std::vector<PathSegment>& segments,
+                              const Point cellSize) {
   path.erase(std::ranges::unique(path).begin(), path.end());
-  return render(primitives, path, start, segments, nullptr);
+  return render(primitives, path, start, segments, nullptr, cellSize);
 }
 
 std::vector<Point>
@@ -199,7 +202,7 @@ samplePathFromSecond(const MovePrimitives& primitives, Path path,
       primitives.isStraight(path.front().heading, path.front().primitive)) {
     path.erase(path.begin());
   }
-  return render(primitives, path, start, segments, segmentBounds);
+  return render(primitives, path, start, segments, segmentBounds, {1.0, 1.0});
 }
 
 std::vector<std::vector<std::size_t>>
@@ -224,22 +227,25 @@ segmentCellIndices(const Path& path,
   return indices;
 }
 
-double polylineLength(const std::span<const Point> points) {
+double polylineLength(const std::span<const Point> points,
+                      const Point cellSize) {
   double total = 0.0;
   for (std::size_t i = 1; i < points.size(); ++i) {
-    total += std::hypot(points[i].x() - points[i - 1].x(),
-                        points[i].y() - points[i - 1].y());
+    total += std::hypot((points[i].x() - points[i - 1].x()) * cellSize.x(),
+                        (points[i].y() - points[i - 1].y()) * cellSize.y());
   }
   return total;
 }
 
-double renderedLength(const MovePrimitives& primitives, const Path& path) {
+double renderedLength(const MovePrimitives& primitives, const Path& path,
+                      const Point cellSize) {
   if (path.empty()) {
     return 0.0;
   }
   Path copy = path;
   std::vector<PathSegment> segments;
-  return polylineLength(samplePath(primitives, copy, copy.front(), segments));
+  std::ignore = samplePath(primitives, copy, copy.front(), segments, cellSize);
+  return segments.empty() ? 0.0 : segments.back().lengthAt.back();
 }
 
 uint32_t countBends(const Path& path) {

@@ -714,14 +714,11 @@ def test_the_detail_picture_without_an_assignment_draws_plain_wires(run: RunDire
     assert not geometry.clearance
 
 
-def test_the_final_picture_draws_every_wire_into_its_ports(run: RunDirectory) -> None:
-    """Every wire of the end state runs into the ports of its connection, told apart by its role."""
+def test_the_final_picture_draws_the_routed_centerlines(run: RunDirectory) -> None:
+    """The plot and layout export use the samples stored for each wire."""
     chip = chip_of(run)
-    ports = chip.ports or []
     assignment = read_artifact(run.artifact("assign").read_bytes()).output
     assert isinstance(assignment, AssignmentT)
-    inner = read_artifact(run.artifact("global").read_bytes()).output
-    assert isinstance(inner, GlobalRoutingT)
     routing = read_artifact(run.artifact("final").read_bytes()).output
     assert isinstance(routing, FinalRoutingT)
     assert all(wire is not None and len(wire.path) for wire in [*(routing.wires or []), *(routing.inner or [])])
@@ -735,43 +732,18 @@ def test_the_final_picture_draws_every_wire_into_its_ports(run: RunDirectory) ->
         clearance=185.0,
     )
 
-    connections = assignment.connections or []
-    resonators = [
-        connection for connection in connections if int(connection.sourceRole or 0) == AssignedRole.ResonatorSource
+    ring = [[(p.x, p.y) for p in wire.samples or []] for wire in routing.wires or []]
+    roles = [int(c.sourceRole or 0) for c in assignment.connections or []]
+    assert geometry.resonators == [
+        points for points, role in zip(ring, roles, strict=True) if role == AssignedRole.ResonatorSource
     ]
-    plain = [connection for connection in connections if connection not in resonators]
-    assert len(geometry.resonators) == len(resonators)
-    assert len(geometry.wires) == len(plain)
-    assert len(geometry.inner_wires) == len(inner.connections or [])
-    # Final judges two wires by the rule itself, so the band is the rule.
+    assert geometry.wires == [
+        points for points, role in zip(ring, roles, strict=True) if role != AssignedRole.ResonatorSource
+    ]
+    assert geometry.inner_wires == [[(p.x, p.y) for p in wire.samples or []] for wire in routing.inner or []]
     assert geometry.clearance == pytest.approx(185.0)
     assert not geometry.partitions
     assert not geometry.corridors
-
-    def center(index: int) -> tuple[float, float]:
-        port = ports[index]
-        assert port is not None
-        assert port.center is not None
-        return (port.center.x, port.center.y)
-
-    # A wire ends in the center of its target port, and its last leg runs along the direction of
-    # the port.
-    drawn = [
-        *zip(geometry.resonators, resonators, strict=True),
-        *zip(geometry.wires, plain, strict=True),
-        *zip(geometry.inner_wires, inner.connections or [], strict=True),
-    ]
-    for points, connection in drawn:
-        target = center(connection.target.index)
-        before, end = points[-2:]
-        assert end == target
-        if connection.source is not None:
-            assert points[0] == center(connection.source.index)
-        port = ports[connection.target.index]
-        assert port is not None
-        angle = math.radians(port.orientation)
-        dx, dy = before[0] - end[0], before[1] - end[1]
-        assert abs(dx * math.sin(angle) - dy * math.cos(angle)) < 1e-6
 
 
 @pytest.mark.parametrize(("rule", "kept"), [(25.0, 2), (30.0, 2), (31.0, 3)])

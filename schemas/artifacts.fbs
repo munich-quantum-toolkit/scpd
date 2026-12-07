@@ -288,9 +288,8 @@ enum FinalVerdict : ubyte (bit_flags) {
 /// wire that the stage could not draw carries no cells.
 table FinalWire {
   path: [geometry.RCoord] (required);
-  /// The length of the rendered way, in layout units: along the exact curves
-  /// of its bends, not along the cells they sweep. Zero for a wire without
-  /// cells.
+  /// The length of the sampled centerline between router endpoints in layout
+  /// units. A wire without cells has length zero.
   length: double;
   /// The verdicts against the wire, on the end state of the stage only. A
   /// phase snapshot carries none.
@@ -372,5 +371,5 @@ root_type Artifact;
 // The identifier records the schema version. Change the digit on an
 // incompatible schema change, so that loading an artifact written by an
 // incompatible version fails with a clear message rather than misreading it.
-file_identifier "SCP2";
+file_identifier "SCP3";
 file_extension "fb";

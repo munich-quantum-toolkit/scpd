@@ -39,7 +39,6 @@ if TYPE_CHECKING:
     from .flatbuffers.artifacts.FinalWire import FinalWireT
     from .flatbuffers.artifacts.GridExtent import GridExtentT
     from .flatbuffers.design.Chip import ChipT
-    from .flatbuffers.design.Connection import ConnectionT
 
 __all__ = ["PLANNING_STAGES", "CorridorPath", "Feedline", "PlanningError", "PlanningGeometry", "planning_geometry"]
 
@@ -763,19 +762,9 @@ def _detail(routing: DetailRoutingT, geometry: PlanningGeometry, wire_spacing: f
 
 
 def _final(
-    routing: FinalRoutingT,
-    chip: ChipT,
-    assignment: AssignmentT | None,
-    inner: GlobalRoutingT | None,
-    geometry: PlanningGeometry,
-    wire_spacing: float,
+    routing: FinalRoutingT, assignment: AssignmentT | None, geometry: PlanningGeometry, wire_spacing: float
 ) -> None:
-    """Fill the layers the end state of a final routing carries.
-
-    The assignment tells a resonator from a plain wire and names the ports of every wire of the
-    ring; the global routing names the ports of every wire of the inner circuit. Each wire is drawn
-    into the ports its connection names.
-    """
+    """Draw the routed centerlines, with separate layers for resonators and inner wires."""
     grid = routing.grid
     if grid is None or grid.origin is None or not grid.width or not grid.height:
         return
@@ -789,27 +778,16 @@ def _final(
             float(grid.origin.y) + y * float(grid.cellHeight),
         )
 
-    def drawn(wire: FinalWireT, connection: ConnectionT | None) -> list[Point]:
-        points = [(point.x, point.y) for point in _entries(wire.samples)]
-        if not points:
-            points = _bends(_entries(wire.path), to_layout)
-        if connection is not None and points:
-            if connection.source is not None:
-                points[:0] = reversed(_stub(chip, int(connection.source.index), points[0])[1:])
-            if connection.target is not None:
-                points.extend(_stub(chip, int(connection.target.index), points[-1])[1:])
-        return points
+    def drawn(wire: FinalWireT) -> list[Point]:
+        samples = [(point.x, point.y) for point in _entries(wire.samples)]
+        return samples or _bends(_entries(wire.path), to_layout)
 
     resonators = _resonator_slots(assignment)
-    ring = _entries(assignment.connections) if assignment is not None else []
     for index, wire in enumerate(_entries(routing.wires)):
-        points = drawn(wire, ring[index] if index < len(ring) else None)
-        if points:
+        if points := drawn(wire):
             (geometry.resonators if index in resonators else geometry.wires).append(points)
-    circuit = _entries(inner.connections) if inner is not None else []
-    for index, wire in enumerate(_entries(routing.inner)):
-        points = drawn(wire, circuit[index] if index < len(circuit) else None)
-        if points:
+    for wire in _entries(routing.inner):
+        if points := drawn(wire):
             geometry.inner_wires.append(points)
 
 
@@ -920,14 +898,7 @@ def planning_geometry(
             msg = "the artifact is not a final routing"
             raise PlanningError(msg)
         chosen = _assignment_of(assignment) if assignment is not None else None
-        _final(
-            output,
-            chip,
-            chosen,
-            _routing_of(global_routing) if global_routing is not None else None,
-            geometry,
-            clearance,
-        )
+        _final(output, chosen, geometry, clearance)
     elif stage == "detail":
         if not isinstance(output, DetailRoutingT):
             msg = "the artifact is not a detail routing"

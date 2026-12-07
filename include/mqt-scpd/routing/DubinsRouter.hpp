@@ -401,8 +401,7 @@ public:
    *
    * The router reads the penalties through a view and does not copy them. A
    * move adds 100 times the penalty of its end cell times one plus the cells
-   * it sweeps to the cost of a path, in 32 bits, so the caller keeps the
-   * penalties low enough for the cost of every path to fit.
+   * it sweeps to the 64-bit path cost.
    *
    * @param penalty One penalty per cell in row-major order, or @c nullptr to
    * detach the wire proximity.

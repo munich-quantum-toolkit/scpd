@@ -89,6 +89,7 @@ test = [
   "pytest-xdist>=3.8",
 ]
 docs = [
+  "breathe>=4.36",
   "furo>=2025.12.19",
   "ipywidgets>=8.1.7",
   "myst-nb>=1.4",
@@ -206,7 +207,7 @@ docstring-code-format = true
 [tool.ruff.lint.per-file-ignores]
 "test/python/**" = [ "INP001", "T20" ]
 "python/mqt/scpd/cli.py" = [ "T20" ]
-"docs/**" = [ "INP001", "T20" ]
+"docs/**" = [ "INP001", "S603", "T20" ]
 "noxfile.py" = [ "T20", "TID251" ]
 "*.pyi" = [ "D301", "D418", "E501", "PYI021" ]
 "*.ipynb" = [

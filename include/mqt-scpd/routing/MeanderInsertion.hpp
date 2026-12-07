@@ -56,6 +56,9 @@ struct MeanderOptions {
   double smallDeficitMargin = 50.0;
   /// What one change of direction costs, against the price of the cells.
   double bendPrice = 10.0;
+  /// Cell dimensions relative to the smaller grid step, used for length
+  /// measurements.
+  flatbuffers::geometry::Point cellSize{1.0, 1.0};
 };
 
 /// What an insertion came to.

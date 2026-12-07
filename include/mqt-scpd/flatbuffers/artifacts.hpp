@@ -2508,9 +2508,8 @@ struct FinalWire FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::geometry::RCoord *> *path() const {
     return GetPointer<const ::flatbuffers::Vector<const mqt::scpd::flatbuffers::geometry::RCoord *> *>(VT_PATH);
   }
-  /// The length of the rendered way, in layout units: along the exact curves
-  /// of its bends, not along the cells they sweep. Zero for a wire without
-  /// cells.
+  /// The length of the sampled centerline between router endpoints in layout
+  /// units. A wire without cells has length zero.
   double length() const {
     return GetField<double>(VT_LENGTH, 0.0);
   }
@@ -5306,7 +5305,7 @@ inline const mqt::scpd::flatbuffers::artifacts::Artifact *GetSizePrefixedArtifac
 }
 
 inline const char *ArtifactIdentifier() {
-  return "SCP2";
+  return "SCP3";
 }
 
 inline bool ArtifactBufferHasIdentifier(const void *buf) {
