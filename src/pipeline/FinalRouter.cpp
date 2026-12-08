@@ -3021,7 +3021,7 @@ private:
     if (price == 0 || searchBox.empty() || openBox.empty()) {
       return;
     }
-    constexpr std::int32_t FAR = 1'000'000;
+    constexpr std::int32_t unreached = 1'000'000;
     // The open cells grown by one. The ring around them is closed, and no
     // distance passes a closed cell, so the box gives the distances that the
     // whole grid would give.
@@ -3031,8 +3031,8 @@ private:
     const auto highY = std::min(searchBox.maxY, openBox.maxY + 1);
     const auto boxWidth = highX - lowX + 1;
     const auto cells = static_cast<std::size_t>(boxWidth * (highY - lowY + 1));
-    wall.assign(cells, FAR);
-    middle.assign(cells, FAR);
+    wall.assign(cells, unreached);
+    middle.assign(cells, unreached);
     const auto width = static_cast<std::int64_t>(scene.router.width);
     const auto local = [&](const std::int64_t x, const std::int64_t y) {
       return static_cast<std::size_t>(((y - lowY) * boxWidth) + (x - lowX));
@@ -3102,7 +3102,7 @@ private:
         const auto cell = local(x, y);
         const auto toWall = wall[cell];
         const auto toMiddle = middle[cell];
-        if (toWall == 0 || toMiddle >= FAR) {
+        if (toWall == 0 || toMiddle >= unreached) {
           continue;
         }
         const auto span = toMiddle + toWall;
