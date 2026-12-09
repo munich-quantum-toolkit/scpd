@@ -382,7 +382,9 @@ price of the room when the way found has no room for its meander. That search
 keeps the length points as the search before left them, closed or priced. A wire
 takes the way found only when that way comes within `min_wire_spacing` of other
 wires in no more cells than the way it had, and only of wires that the way it
-had came within `min_wire_spacing` of. Otherwise it keeps its way.
+had came within `min_wire_spacing` of. At spacing below one router cell, the
+refinement also checks for crossing diagonals. It keeps the old way if the new
+way adds crossings or crosses a wire the old way did not cross.
 `refinement_rounds = 0` turns the phase off, and the artifact then holds the
 snapshot of the first phase alone.
 

@@ -65,10 +65,10 @@ pytestmark = pytest.mark.skipif(DATA is None, reason="MQT_SCPD_BENCHMARKS names 
 #: The objective of the assignment on the chips that are small enough to know it by heart.
 OBJECTIVES = {"4q": 5.02, "9q": 15.27}
 
-#: The largest SVG a planning step of a benchmark chip may take, in bytes. The refinement moves
-#: each ring wire to the middle of its room, which gives it more bends at about the same length;
-#: every wire is drawn in four layers, so the final SVG of the 69-qubit chip takes about 12 MB.
-SVG_LIMIT = 16_000_000
+#: The largest SVG for stages up through Detail.
+SVG_LIMIT = 10_000_000
+#: The Final refinement adds bends, which the SVG draws on four wire layers.
+FINAL_SVG_LIMIT = 16_000_000
 
 Point = tuple[float, float]
 
@@ -524,7 +524,8 @@ def test_a_chip_plans_into_a_plan_the_later_stages_can_follow(chip: str, tmp_pat
         assert not geometry.is_empty(), stage
         if stage == "corridor":
             assert geometry.feedlines, stage
-        assert len(layout_svg(model, stage=stage, planning=geometry).encode("utf-8")) < SVG_LIMIT, stage
+        svg_limit = FINAL_SVG_LIMIT if stage == "final" else SVG_LIMIT
+        assert len(layout_svg(model, stage=stage, planning=geometry).encode("utf-8")) < svg_limit, stage
         if HAS_KLAYOUT:
             from mqt.scpd.export import write_layout  # ruff: ignore[import-outside-top-level]  # needs the optional dependency
 

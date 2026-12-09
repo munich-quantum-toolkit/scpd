@@ -112,8 +112,9 @@ finalProblems(const ChipT& chip, const ConfigT& config);
  * searched once more without the price of the room when the way found has no
  * room for its meander. A wire takes the way found only when it comes within
  * the wire spacing of other wires in no more cells than the way it had, and
- * only of wires that the way it had came within the wire spacing of;
- * otherwise it keeps that way.
+ * only of wires the old way came within the wire spacing of. At spacing
+ * below one router cell, a new way can neither add crossings nor cross a
+ * wire the old way did not cross.
  *
  * A wire fails when it has no way of its own, when its way comes within
  * `[design_rules] min_wire_spacing` of another wire, or when its way meets

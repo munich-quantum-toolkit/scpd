@@ -270,7 +270,9 @@ public:
  * second phase refines the ring: it draws every wire of the ring again, priced
  * by the room around it, and keeps a new way only when that way comes within
  * the wire spacing of other wires in no more cells than the old one and of no
- * wire that the old one kept clear of.
+ * wire that the old one kept clear of. At spacing below one router cell,
+ * the new way can neither add crossings nor cross a wire the old way did
+ * not cross.
  */
 class MQT_SCPD_PIPELINE_EXPORT IFinalRouter {
 public:

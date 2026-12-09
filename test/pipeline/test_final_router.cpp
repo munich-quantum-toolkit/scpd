@@ -37,6 +37,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -343,6 +344,98 @@ TEST(FinalRouter, KeepsTheWireSpacingWithoutTheProximityPrice) {
   config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
   config.stages->final->wire_proximity_penalty_norm = 0.0;
   expectTheWireSpacing(config);
+}
+
+TEST(FinalRouter,
+     RefinementKeepsTheRingClearOfTheInnerCircuitAtSubcellSpacing) {
+  auto config = test::miniConfig();
+  config.rules->min_wire_spacing = 8.0;
+  config.rules->min_obstacle_spacing = 1.0;
+  config.rules->min_straight_length = 10.0;
+  config.grid->capacity_cells_x = 20;
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  auto& params = *config.stages->final;
+  params.router_grid_snap = 10.0;
+  params.corridor_spacings = 4;
+  params.refinement_corridor_spacings = 50;
+  params.wire_proximity_penalty_norm = 0.0;
+
+  using flatbuffers::artifacts::DetailWireT;
+  using flatbuffers::artifacts::GridExtentT;
+  using flatbuffers::design::ConnectionT;
+  using flatbuffers::design::PortT;
+  using flatbuffers::design::UnassignedRole;
+  using flatbuffers::geometry::Point;
+  Planned planned;
+  const auto port = [&](const std::string_view label, const Point center,
+                        const double orientation, const UnassignedRole role) {
+    auto entry = std::make_unique<PortT>();
+    entry->label = label;
+    entry->center = center;
+    entry->orientation = orientation;
+    entry->role = role;
+    planned.chip.ports.push_back(std::move(entry));
+  };
+  port("launcher", {155.0, 155.0}, 45.0, UnassignedRole::Launcher);
+  port("ring target", {655.0, 655.0}, 225.0, UnassignedRole::Conventional);
+  port("inner source", {505.0, 315.0}, 135.0, UnassignedRole::Conventional);
+  port("inner target", {315.0, 505.0}, 315.0, UnassignedRole::Conventional);
+  // Set the grid bounds beyond the wire paths.
+  for (const double at : {0.0, 800.0}) {
+    auto obstacle = std::make_unique<flatbuffers::geometry::PolygonT>();
+    obstacle->vertices = {{at, at}, {at + 1.0, at}, {at, at + 1.0}};
+    planned.chip.obstacles.push_back(std::move(obstacle));
+  }
+
+  planned.capacity = makeWatershedPlanner()->run(planned.chip, config, {});
+  const auto& extent = *planned.capacity.detail_grid;
+  const grid::GridMetrics grid{.width = extent.width,
+                               .height = extent.height,
+                               .origin = extent.origin,
+                               .cellWidth = extent.cell_width,
+                               .cellHeight = extent.cell_height};
+  planned.detail.grid = std::make_unique<GridExtentT>(extent);
+  auto ring = std::make_unique<ConnectionT>();
+  ring->target = flatbuffers::design::PortRef(1);
+  ring->target_role = AssignedRole::ConventionalTarget;
+  planned.assignment.connections.push_back(std::move(ring));
+  planned.assignment.launchers.emplace_back(0);
+  planned.assignment.feeds.emplace_back(155.0, 155.0);
+  auto inner = std::make_unique<ConnectionT>();
+  inner->source = std::make_unique<flatbuffers::design::PortRef>(2);
+  inner->target = flatbuffers::design::PortRef(3);
+  planned.global.connections.push_back(std::move(inner));
+
+  const auto detailWire = [&](const std::initializer_list<Point> points) {
+    auto wire = std::make_unique<DetailWireT>();
+    for (const auto& point : points) {
+      wire->path.push_back(grid.clampToCell(point));
+    }
+    return wire;
+  };
+  // The initial corridor takes the ring wire around the inner wire. The
+  // wider refinement corridor includes the direct route across that wire.
+  planned.detail.wires.push_back(detailWire({{155.0, 155.0},
+                                             {225.0, 225.0},
+                                             {555.0, 225.0},
+                                             {615.0, 285.0},
+                                             {615.0, 595.0},
+                                             {655.0, 655.0}}));
+  planned.detail.inner.push_back(detailWire({{505.0, 315.0}, {315.0, 505.0}}));
+  params.refinement_rounds = 0;
+  const auto initial = routeMini(planned, {}, config);
+  ASSERT_FALSE(initial.wires.front()->path.empty());
+  ASSERT_FALSE(initial.inner.front()->path.empty());
+  ASSERT_FALSE(holds(*initial.wires.front(), FinalVerdict::Open));
+  ASSERT_FALSE(holds(*initial.inner.front(), FinalVerdict::Open));
+  params.refinement_rounds = 1;
+  const auto routing = routeMini(planned, {}, config);
+  ASSERT_EQ(routing.phases.size(), 2U);
+  ASSERT_FALSE(routing.wires.front()->path.empty());
+  ASSERT_FALSE(routing.inner.front()->path.empty());
+  EXPECT_EQ(routing.wires.front()->path, initial.wires.front()->path);
+  EXPECT_FALSE(holds(*routing.wires.front(), FinalVerdict::Open));
+  EXPECT_FALSE(holds(*routing.inner.front(), FinalVerdict::Open));
 }
 
 TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
