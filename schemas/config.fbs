@@ -264,7 +264,7 @@ table FinalParams {
   refinement_corridor_spacings: uint32 = 6;
   /// How many ring neighbors to each side fence a wire in the refinement. At
   /// least one.
-  fence_pairs: uint32 = 3;
+  refinement_fence_pairs: uint32 = 3;
 }
 
 /// Algorithm and solver parameters for the planning stages.

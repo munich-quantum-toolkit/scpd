@@ -488,7 +488,7 @@ TEST(ConfigValidation, FinalParametersFitTheirRanges) {
   params.length_point_price = 4001;
   params.length_point_pairs = 0;
   params.refinement_corridor_spacings = 0;
-  params.fence_pairs = 0;
+  params.refinement_fence_pairs = 0;
   params.coupler_length = 0.0;
   params.coupler_height = -1.0;
   params.coupler_bias = 0.4;
@@ -517,7 +517,8 @@ TEST(ConfigValidation, FinalParametersFitTheirRanges) {
   EXPECT_TRUE(names("stages.final: length_point_pairs must be at least one"));
   EXPECT_TRUE(
       names("stages.final: refinement_corridor_spacings must be at least one"));
-  EXPECT_TRUE(names("stages.final: fence_pairs must be at least one"));
+  EXPECT_TRUE(
+      names("stages.final: refinement_fence_pairs must be at least one"));
   EXPECT_TRUE(names("stages.final: coupler_length must be positive"));
   EXPECT_TRUE(names("stages.final: coupler_height must be positive"));
   EXPECT_TRUE(names("stages.final: coupler_bias must lie between 0.5 and 1"));

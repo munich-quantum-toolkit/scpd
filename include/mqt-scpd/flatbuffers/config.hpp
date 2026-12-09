@@ -1400,7 +1400,7 @@ struct FinalParamsT : public ::flatbuffers::NativeTable {
   double router_grid_snap = 50.0;
   uint32_t refinement_rounds = 2;
   uint32_t refinement_corridor_spacings = 6;
-  uint32_t fence_pairs = 3;
+  uint32_t refinement_fence_pairs = 3;
 };
 
 /// What the Final stage may do.
@@ -1438,7 +1438,7 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_ROUTER_GRID_SNAP = 40,
     VT_REFINEMENT_ROUNDS = 42,
     VT_REFINEMENT_CORRIDOR_SPACINGS = 44,
-    VT_FENCE_PAIRS = 46
+    VT_REFINEMENT_FENCE_PAIRS = 46
   };
   /// The implementation, by the name it is registered under. Empty selects
   /// the default.
@@ -1552,8 +1552,8 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   }
   /// How many ring neighbors to each side fence a wire in the refinement. At
   /// least one.
-  uint32_t fence_pairs() const {
-    return GetField<uint32_t>(VT_FENCE_PAIRS, 3);
+  uint32_t refinement_fence_pairs() const {
+    return GetField<uint32_t>(VT_REFINEMENT_FENCE_PAIRS, 3);
   }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
@@ -1580,7 +1580,7 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            VerifyField<double>(verifier, VT_ROUTER_GRID_SNAP, 8) &&
            VerifyField<uint32_t>(verifier, VT_REFINEMENT_ROUNDS, 4) &&
            VerifyField<uint32_t>(verifier, VT_REFINEMENT_CORRIDOR_SPACINGS, 4) &&
-           VerifyField<uint32_t>(verifier, VT_FENCE_PAIRS, 4) &&
+           VerifyField<uint32_t>(verifier, VT_REFINEMENT_FENCE_PAIRS, 4) &&
            verifier.EndTable();
   }
   FinalParamsT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -1655,8 +1655,8 @@ struct FinalParamsBuilder {
   void add_refinement_corridor_spacings(uint32_t refinement_corridor_spacings) {
     fbb_.AddElement<uint32_t>(FinalParams::VT_REFINEMENT_CORRIDOR_SPACINGS, refinement_corridor_spacings, 6);
   }
-  void add_fence_pairs(uint32_t fence_pairs) {
-    fbb_.AddElement<uint32_t>(FinalParams::VT_FENCE_PAIRS, fence_pairs, 3);
+  void add_refinement_fence_pairs(uint32_t refinement_fence_pairs) {
+    fbb_.AddElement<uint32_t>(FinalParams::VT_REFINEMENT_FENCE_PAIRS, refinement_fence_pairs, 3);
   }
   explicit FinalParamsBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
@@ -1692,7 +1692,7 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(
     double router_grid_snap = 50.0,
     uint32_t refinement_rounds = 2,
     uint32_t refinement_corridor_spacings = 6,
-    uint32_t fence_pairs = 3) {
+    uint32_t refinement_fence_pairs = 3) {
   FinalParamsBuilder builder_(_fbb);
   builder_.add_router_grid_snap(router_grid_snap);
   builder_.add_router_cell_size(router_cell_size);
@@ -1705,7 +1705,7 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(
   builder_.add_static_proximity_penalty_norm(static_proximity_penalty_norm);
   builder_.add_wire_proximity_penalty_norm(wire_proximity_penalty_norm);
   builder_.add_bend_penalty_norm(bend_penalty_norm);
-  builder_.add_fence_pairs(fence_pairs);
+  builder_.add_refinement_fence_pairs(refinement_fence_pairs);
   builder_.add_refinement_corridor_spacings(refinement_corridor_spacings);
   builder_.add_refinement_rounds(refinement_rounds);
   builder_.add_length_point_pairs(length_point_pairs);
@@ -1747,7 +1747,7 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParamsDirect(
     double router_grid_snap = 50.0,
     uint32_t refinement_rounds = 2,
     uint32_t refinement_corridor_spacings = 6,
-    uint32_t fence_pairs = 3) {
+    uint32_t refinement_fence_pairs = 3) {
   auto router__ = router ? _fbb.CreateString(router) : 0;
   return mqt::scpd::flatbuffers::config::CreateFinalParams(
       _fbb,
@@ -1772,7 +1772,7 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParamsDirect(
       router_grid_snap,
       refinement_rounds,
       refinement_corridor_spacings,
-      fence_pairs);
+      refinement_fence_pairs);
 }
 
 ::flatbuffers::Offset<FinalParams> CreateFinalParams(::flatbuffers::FlatBufferBuilder &_fbb, const FinalParamsT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -2688,7 +2688,7 @@ inline bool operator==(const FinalParamsT &lhs, const FinalParamsT &rhs) {
       (lhs.router_grid_snap == rhs.router_grid_snap) &&
       (lhs.refinement_rounds == rhs.refinement_rounds) &&
       (lhs.refinement_corridor_spacings == rhs.refinement_corridor_spacings) &&
-      (lhs.fence_pairs == rhs.fence_pairs);
+      (lhs.refinement_fence_pairs == rhs.refinement_fence_pairs);
 }
 
 inline bool operator!=(const FinalParamsT &lhs, const FinalParamsT &rhs) {
@@ -2726,7 +2726,7 @@ inline void FinalParams::UnPackTo(FinalParamsT *_o, const ::flatbuffers::resolve
   { auto _e = router_grid_snap(); _o->router_grid_snap = _e; }
   { auto _e = refinement_rounds(); _o->refinement_rounds = _e; }
   { auto _e = refinement_corridor_spacings(); _o->refinement_corridor_spacings = _e; }
-  { auto _e = fence_pairs(); _o->fence_pairs = _e; }
+  { auto _e = refinement_fence_pairs(); _o->refinement_fence_pairs = _e; }
 }
 
 inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(::flatbuffers::FlatBufferBuilder &_fbb, const FinalParamsT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -2758,7 +2758,7 @@ inline ::flatbuffers::Offset<FinalParams> FinalParams::Pack(::flatbuffers::FlatB
   auto _router_grid_snap = _o->router_grid_snap;
   auto _refinement_rounds = _o->refinement_rounds;
   auto _refinement_corridor_spacings = _o->refinement_corridor_spacings;
-  auto _fence_pairs = _o->fence_pairs;
+  auto _refinement_fence_pairs = _o->refinement_fence_pairs;
   return mqt::scpd::flatbuffers::config::CreateFinalParams(
       _fbb,
       _router,
@@ -2782,7 +2782,7 @@ inline ::flatbuffers::Offset<FinalParams> FinalParams::Pack(::flatbuffers::FlatB
       _router_grid_snap,
       _refinement_rounds,
       _refinement_corridor_spacings,
-      _fence_pairs);
+      _refinement_fence_pairs);
 }
 
 
@@ -3225,7 +3225,7 @@ inline const ::flatbuffers::TypeTable *FinalParamsTypeTable() {
     "router_grid_snap",
     "refinement_rounds",
     "refinement_corridor_spacings",
-    "fence_pairs"
+    "refinement_fence_pairs"
   };
   static const ::flatbuffers::TypeTable tt = {
     ::flatbuffers::ST_TABLE, 22, type_codes, nullptr, nullptr, nullptr, names

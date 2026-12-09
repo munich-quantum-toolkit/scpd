@@ -406,8 +406,9 @@ Problems validate(const ConfigT& config) {
         problems.emplace_back(
             "stages.final: refinement_corridor_spacings must be at least one");
       }
-      if (routing.fence_pairs == 0) {
-        problems.emplace_back("stages.final: fence_pairs must be at least one");
+      if (routing.refinement_fence_pairs == 0) {
+        problems.emplace_back(
+            "stages.final: refinement_fence_pairs must be at least one");
       }
       requirePositive(routing.coupler_length, "stages.final: coupler_length",
                       problems);

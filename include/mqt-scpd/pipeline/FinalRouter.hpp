@@ -102,15 +102,18 @@ finalProblems(const ChipT& chip, const ConfigT& config);
  * The second phase, the pre-feedline refinement, sweeps the wires of the ring
  * again for `refinement_rounds` rounds, inside a band of
  * `refinement_corridor_spacings` wire spacings around the way each wire has.
- * Its `fence_pairs` ring neighbors to each side fence the search, and the
- * length points of its two ring neighbors stay closed. Each cell costs more
- * the closer it lies to the edge of the room the search may enter, so that a
- * wire moves to the middle of its room. A wire that finds no way is searched
- * once more with the length points priced. A resonator that has no way long
- * enough yet is searched once more without the price of the room when the
- * way found has no room for its meander. A wire takes the way found only
- * when it comes within the wire spacing of other wires in no more cells than
- * the way it had; otherwise it keeps that way.
+ * The `refinement_fence_pairs` nearest ring neighbors of the wire to each side
+ * fence the search, and the length points of its two ring neighbors stay
+ * closed. Each cell costs more the closer it lies to the edge of the room
+ * that the band, the fences, the artwork and the closed length points leave,
+ * so that a wire moves to the middle of its room. A wire that finds no way is
+ * searched once more with the length points priced, when they have a
+ * clearance and a price. A resonator that has no way long enough yet is
+ * searched once more without the price of the room when the way found has no
+ * room for its meander. A wire takes the way found only when it comes within
+ * the wire spacing of other wires in no more cells than the way it had, and
+ * only of wires that the way it had came within the wire spacing of;
+ * otherwise it keeps that way.
  *
  * A wire fails when it has no way of its own, when its way comes within
  * `[design_rules] min_wire_spacing` of another wire, or when its way meets

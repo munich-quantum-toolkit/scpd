@@ -297,7 +297,7 @@ a Corridor failure.
 | `router_grid_snap`              | `50.0`    | The pitch of the lattice that the router grid lies on, in layout units; `0` or a whole multiple of `router_cell_size`               |
 | `refinement_rounds`             | `2`       | Number of sweeps of the refinement over the wires of the ring; `0` turns the refinement off                                         |
 | `refinement_corridor_spacings`  | `6`       | How far a wire of the ring may move to either side of its way in the refinement, in wire spacings; at least one                     |
-| `fence_pairs`                   | `3`       | How many ring neighbors to each side fence a wire in the refinement; at least one                                                   |
+| `refinement_fence_pairs`        | `3`       | How many ring neighbors to each side fence a wire in the refinement; at least one                                                   |
 
 Final draws every wire as a sequence of moves with a bend radius of five router
 cells, on the router grid of `router_cell_size` layout units. With snapping
@@ -366,17 +366,23 @@ the length points priced at up to `length_point_price` instead of closed, for
 The second phase, `pre-feedline-refinement`, sweeps the wires of the ring again
 for `refinement_rounds` rounds, forward and backward in turn, and releases no
 wire. Each wire gets one search inside a band of `refinement_corridor_spacings`
-wire spacings around its way. Its `fence_pairs` ring neighbors to each side
-fence the search, and the length points of its two ring neighbors stay closed. A
-cell costs up to the price that `wire_proximity_penalty_norm` sets: nothing in
-the middle of the room the search may enter and the full price at its edge, so
-that a wire moves to the middle of its room. A wire that finds no way is
-searched once more with the length points priced. A resonator that has no way
-long enough yet is searched once more without the price of the room when the way
-found has no room for its meander, until it takes a way long enough. That search
+wire spacings around its way. The `refinement_fence_pairs` nearest ring
+neighbors of the wire to each side fence the search, and the length points of
+its two ring neighbors stay closed. The room of the wire is the part of the band
+that the fences, the artwork and the closed length points leave open. The wires
+of the inner circuit and the ring wires beyond the fenced ones do not bound the
+room. A cell costs up to the price that `wire_proximity_penalty_norm` sets:
+nothing in the middle of the room and the full price at its edge, so that a wire
+moves to the middle of its room. The edge of the band is also an edge of the
+room, so a wider band lets a wire move farther in one round. When
+`length_point_clearance` and `length_point_price` are not zero, a wire that
+finds no way is searched once more with the length points priced. In each round,
+a resonator that has no way long enough yet is searched once more without the
+price of the room when the way found has no room for its meander. That search
 keeps the length points as the search before left them, closed or priced. A wire
 takes the way found only when that way comes within `min_wire_spacing` of other
-wires in no more cells than the way it had. Otherwise it keeps its way.
+wires in no more cells than the way it had, and only of wires that the way it
+had came within `min_wire_spacing` of. Otherwise it keeps its way.
 `refinement_rounds = 0` turns the phase off, and the artifact then holds the
 snapshot of the first phase alone.
 

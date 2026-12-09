@@ -269,7 +269,8 @@ public:
  * meander in every resonator that is shorter than the target length. The
  * second phase refines the ring: it draws every wire of the ring again, priced
  * by the room around it, and keeps a new way only when that way comes within
- * the wire spacing of other wires in no more cells than the old one.
+ * the wire spacing of other wires in no more cells than the old one and of no
+ * wire that the old one kept clear of.
  */
 class MQT_SCPD_PIPELINE_EXPORT IFinalRouter {
 public:

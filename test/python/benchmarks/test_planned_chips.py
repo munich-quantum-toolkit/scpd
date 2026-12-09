@@ -65,7 +65,9 @@ pytestmark = pytest.mark.skipif(DATA is None, reason="MQT_SCPD_BENCHMARKS names 
 #: The objective of the assignment on the chips that are small enough to know it by heart.
 OBJECTIVES = {"4q": 5.02, "9q": 15.27}
 
-#: The largest SVG a planning step of a benchmark chip may take, in bytes.
+#: The largest SVG a planning step of a benchmark chip may take, in bytes. The refinement moves
+#: each ring wire to the middle of its room, which gives it more bends at about the same length;
+#: every wire is drawn in four layers, so the final SVG of the 69-qubit chip takes about 12 MB.
 SVG_LIMIT = 16_000_000
 
 Point = tuple[float, float]
