@@ -468,13 +468,15 @@ TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
 }
 
 TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
-  // A length point closed over the whole fixture leaves a wire of the ring
-  // no way, and the recovery prices the length points instead of closing
-  // them.
+  // Length points closed over the whole target length leave the short
+  // resonator of the fixture no way in the refinement. The recovery and the
+  // refinement then price the length points instead of closing them.
   auto config = test::miniConfig();
+  config.rules->target_resonator_length = 2450.0;
   config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
-  config.stages->final->length_point_clearance = 3000.0;
+  config.stages->final->length_point_clearance = 1000.0;
   config.stages->final->length_point_band = 1.0;
+  config.stages->final->wire_proximity_penalty_norm = 0.01;
   const auto planned = planMini(config);
   Spoken spoken;
   const auto routing = routeMini(planned, spoken.report(), config);
@@ -482,9 +484,45 @@ TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
   EXPECT_TRUE(std::ranges::any_of(spoken.entries, [](const auto& entry) {
     return entry.second == "outer recovery";
   }));
+  for (const auto* const round : {"round 1 forward", "round 2 backward"}) {
+    const auto priced = std::format(
+        "outer refinement {}: 1 of 1 wire found a way with the length points "
+        "priced",
+        round);
+    EXPECT_NE(std::ranges::find(spoken.lines, priced), spoken.lines.end())
+        << priced;
+  }
   ASSERT_EQ(spoken.fails.size(), 1U);
   EXPECT_EQ(spoken.fails.front(), 0U);
   EXPECT_TRUE(routing.unresolved.empty());
+  for (const auto& [name, wire] : wiresOf(routing)) {
+    EXPECT_FALSE(wire->path.empty()) << name;
+  }
+}
+
+TEST(FinalRouter, LengthensAResonatorWithoutThePriceOfTheRoomWhenItMustBe) {
+  // At this target length, the way that the price of the room gives
+  // resonator 0 in the refinement has no room for its meander. The search
+  // without the price of the room finds a way long enough, so the refinement
+  // leaves the resonator at its target length.
+  auto config = test::miniConfig();
+  config.rules->target_resonator_length = 3200.0;
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  config.stages->final->length_point_clearance = 1000.0;
+  config.stages->final->length_point_band = 1.0;
+  const auto planned = planMini(config);
+  Spoken spoken;
+  const auto routing = routeMini(planned, spoken.report(), config);
+
+  const std::string taken("outer refinement round 1 forward: 1 of 2 "
+                          "resonators long enough without the price of the "
+                          "room");
+  EXPECT_NE(std::ranges::find(spoken.lines, taken), spoken.lines.end());
+  ASSERT_EQ(planned.assignment.connections.front()->target_role,
+            AssignedRole::ResonatorTarget);
+  const auto& resonator = *routing.wires.front();
+  ASSERT_FALSE(resonator.path.empty());
+  EXPECT_FALSE(holds(resonator, FinalVerdict::Short));
 }
 
 TEST(FinalRouter, LeavesAWireWithoutADetailPathUnroutedAndDrawsTheOthers) {
