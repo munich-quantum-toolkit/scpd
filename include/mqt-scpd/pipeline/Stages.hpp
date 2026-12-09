@@ -268,8 +268,8 @@ public:
  * wires before any feedline stands: the inner circuit, then the ring, with a
  * meander in every resonator that is shorter than the target length. The
  * second phase refines the ring: it draws every wire of the ring again, priced
- * by the room around it, and keeps a new way only when that way comes no
- * closer to other wires than the old one.
+ * by the room around it, and keeps a new way only when that way comes within
+ * the wire spacing of other wires in no more cells than the old one.
  */
 class MQT_SCPD_PIPELINE_EXPORT IFinalRouter {
 public:

@@ -283,12 +283,12 @@ a Corridor failure.
 | `inner_rounds`                  | `4`       | Maximum number of sweeps over the wires of the inner circuit; at least one                                                          |
 | `max_relaxation`                | `6`       | Maximum number of levels of the relaxation in each direction; `0` turns it off; at most 1000, and the disc limit below may set less |
 | `bend_penalty_norm`             | `2.5`     | The price of one eighth turn, as a share of the width plus the height of the router grid; at most 65535 after scaling; not negative |
-| `wire_proximity_penalty_norm`   | `0.00125` | The price of a cell outside the lane of a wire, as the same share, at most 127 after scaling; not negative                          |
+| `wire_proximity_penalty_norm`   | `0.00125` | The price of a cell outside the lane of a wire or at a room edge, as the same share, at most 127 after scaling; not negative        |
 | `static_proximity_penalty_norm` | `0.00033` | The price of a cell next to the artwork, as the same share, at most 127 after scaling; not negative                                 |
 | `obstacle_penalty_reach`        | `100.0`   | How far the price of running next to the artwork reaches, in layout units; `0` turns it off                                         |
 | `length_point_clearance`        | `400.0`   | How far a ring neighbor keeps away from the length point of a resonator, in layout units; `0` turns it off                          |
 | `length_point_band`             | `0.1`     | How far a length point reaches along its resonator, as a share of `target_resonator_length`; from 0 to 1                            |
-| `length_point_price`            | `48`      | The price of a cell next to a length point for the wires the recovery draws again; at most 4000                                     |
+| `length_point_price`            | `48`      | The price of a cell next to a length point for the wires the recovery and the refinement search again; at most 4000                 |
 | `length_point_pairs`            | `2`       | How many ring neighbors to each side a priced length point holds off; at least one                                                  |
 | `coupler_length`                | `200.0`   | The length of the coupler body along the feedline, in layout units; positive                                                        |
 | `coupler_height`                | `26.0`    | The height of the coupler body across the feedline, in layout units; positive                                                       |
@@ -368,15 +368,17 @@ for `refinement_rounds` rounds, forward and backward in turn, and releases no
 wire. Each wire gets one search inside a band of `refinement_corridor_spacings`
 wire spacings around its way. Its `fence_pairs` ring neighbors to each side
 fence the search, and the length points of its two ring neighbors stay closed. A
-cell costs up to `wire_proximity_penalty_norm`, nothing in the middle of the
-room the search may enter and the full price at its edge, so that a wire moves
-to the middle of its room. A wire that finds no way is searched once more with
-the length points priced. A resonator whose way has no room for its meander is
-searched once more without the price of the room, until it takes a way long
-enough. A wire takes the way found only when that way comes within
-`min_wire_spacing` of other wires in no more cells than the way it had.
-Otherwise it keeps its way. `refinement_rounds = 0` turns the phase off, and the
-artifact then holds the snapshot of the first phase alone.
+cell costs up to the price that `wire_proximity_penalty_norm` sets: nothing in
+the middle of the room the search may enter and the full price at its edge, so
+that a wire moves to the middle of its room. A wire that finds no way is
+searched once more with the length points priced. A resonator that has no way
+long enough yet is searched once more without the price of the room when the way
+found has no room for its meander, until it takes a way long enough. That search
+keeps the length points as the search before left them, closed or priced. A wire
+takes the way found only when that way comes within `min_wire_spacing` of other
+wires in no more cells than the way it had. Otherwise it keeps its way.
+`refinement_rounds = 0` turns the phase off, and the artifact then holds the
+snapshot of the first phase alone.
 
 Final checks `min_wire_spacing` between the occupied cell centers of different
 wires on the router grid. The check uses the smaller cell dimension to convert

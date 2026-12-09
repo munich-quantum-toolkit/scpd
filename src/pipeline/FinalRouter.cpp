@@ -1092,10 +1092,17 @@ public:
                     counted(pass.rounds, "round"), FIGURE_SEPARATOR,
                     counted(pass.reach, "cell"), FIGURE_SEPARATOR,
                     counted(fenced, "ring neighbor")));
-    // Whether a resonator took a way long enough in this pass. A way it
-    // keeps is then long enough too, so a search without the price of the
-    // room buys nothing.
+    // Whether a resonator has a way long enough, from the pass before or
+    // from this one. A way it keeps is then long enough too, so a search
+    // without the price of the room buys nothing.
     std::vector<std::uint8_t> fitted(wires.size(), 0);
+    for (const auto member : members) {
+      const auto& wire = wires[member];
+      fitted[wire.key] = (wire.drawn && needsLength(wire) &&
+                          lengthOf(wire.way) >= requiredLength(wire, wire.way))
+                             ? 1
+                             : 0;
+    }
     Fails fails;
     for (std::uint32_t round = 0; round < pass.rounds; ++round) {
       const bool forward = (round % 2) == 0;
@@ -1951,7 +1958,8 @@ private:
     std::uint32_t pricedTried = 0;
     std::uint32_t pricedFound = 0;
     /// Resonators searched again without the price of the room, and how
-    /// many of them took the way found.
+    /// many of them found a way long enough. The check against the wires
+    /// close by can still keep the old way.
     std::uint32_t roomlessTried = 0;
     std::uint32_t roomlessTaken = 0;
   };
@@ -1960,10 +1968,12 @@ private:
   /// the wire, fenced by `fencePairs` ring neighbors to each side, the
   /// length points of its two ring neighbors closed, and every cell priced
   /// by the room it leaves. While the length points are priced, they are
-  /// priced on top of the room.
+  /// priced on top of the room. Without `roomPriced`, the length points keep
+  /// their price and every other cell is free.
   void closeRefinement(const std::vector<Wire>& wires,
                        const std::vector<std::uint32_t>& members,
-                       const std::uint32_t slot, const Pass& pass) {
+                       const std::uint32_t slot, const Pass& pass,
+                       const bool roomPriced = true) {
     const auto total = static_cast<std::uint32_t>(members.size());
     const auto& wire = wires[members[slot]];
     const auto& before = wires[ringNeighbour(members, slot, -1)];
@@ -1981,7 +1991,11 @@ private:
                    &wires[ringNeighbour(members, slot, pair)]});
     }
     closeLengthBands(wire, {&before, &after});
-    priceRoom();
+    if (roomPriced) {
+      priceRoom();
+    } else {
+      resetPrices(0);
+    }
     priceLengthBands(wire, {&before, &after});
     priceFartherLengthBands(wires, members, slot);
   }
@@ -1991,8 +2005,9 @@ private:
   /// The search runs on the ground of closeRefinement(). When it finds no
   /// way, the wire is searched once more with the length points priced
   /// rather than closed. A resonator is lengthened as in the sweep. When its
-  /// way has no room for the meander and it has taken no way long enough in
-  /// this pass, it is searched once more without the price of the room.
+  /// way has no room for the meander and it has no way long enough yet, it
+  /// is searched once more without the price of the room. The length points
+  /// stay as the search before left them, closed or priced.
   void refineWire(std::vector<Wire>& wires,
                   const std::vector<std::uint32_t>& members,
                   const std::uint32_t slot, const bool forward,
@@ -2007,9 +2022,11 @@ private:
     closeRefinement(wires, members, slot, pass);
     auto found = search(wire, pass.straightStart);
     std::string note;
+    bool priced = false;
     if (found.empty() && tuning.lengthPointRadius != 0 &&
         tuning.lengthPointPrice != 0) {
       ++counts.pricedTried;
+      priced = true;
       pricedLengthPoints = true;
       closeRefinement(wires, members, slot, pass);
       pricedLengthPoints = false;
@@ -2019,16 +2036,22 @@ private:
     }
     bool atLength = false;
     if (needsLength(wire)) {
+      // A search without the price of the room enters no cell that the
+      // search before could not enter, so it helps only a way too short.
+      bool tooShort = false;
       if (!found.empty()) {
         const auto made = lengthen(wire, found);
         note += std::string(FIGURE_SEPARATOR) + made.note;
         if (!made.reached) {
           found.clear();
+          tooShort = true;
         }
       }
-      if (found.empty() && fitted[wire.key] == 0) {
+      if (tooShort && fitted[wire.key] == 0) {
         ++counts.roomlessTried;
-        resetPrices(0);
+        pricedLengthPoints = priced;
+        closeRefinement(wires, members, slot, pass, false);
+        pricedLengthPoints = false;
         auto again = search(wire, pass.straightStart);
         std::string said("no way");
         bool reached = false;
@@ -3022,13 +3045,17 @@ private:
       return;
     }
     constexpr std::int32_t unreached = 1'000'000;
-    // The open cells grown by one. The ring around them is closed, and no
-    // distance passes a closed cell, so the box gives the distances that the
-    // whole grid would give.
-    const auto lowX = std::max(searchBox.minX, openBox.minX - 1);
-    const auto lowY = std::max(searchBox.minY, openBox.minY - 1);
-    const auto highX = std::min(searchBox.maxX, openBox.maxX + 1);
-    const auto highY = std::min(searchBox.maxY, openBox.maxY + 1);
+    // The open cells grown by one and cut to the grid. The ring around them
+    // is closed, and no distance passes a closed cell, so the box gives the
+    // distances that the whole grid would give. The band can reach the edge
+    // of the search box, so the ring may lie outside it; the ring is only
+    // read. At the edge of the grid, the outermost cells are the ring.
+    const auto lowX = std::max<std::int64_t>(0, openBox.minX - 1);
+    const auto lowY = std::max<std::int64_t>(0, openBox.minY - 1);
+    const auto highX =
+        std::min<std::int64_t>(scene.router.width - 1, openBox.maxX + 1);
+    const auto highY =
+        std::min<std::int64_t>(scene.router.height - 1, openBox.maxY + 1);
     const auto boxWidth = highX - lowX + 1;
     const auto cells = static_cast<std::size_t>(boxWidth * (highY - lowY + 1));
     wall.assign(cells, unreached);

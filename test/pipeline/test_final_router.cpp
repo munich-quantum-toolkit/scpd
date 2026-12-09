@@ -392,15 +392,19 @@ TEST(FinalRouter, SnapshotsEachPhase) {
   EXPECT_EQ(refined.name, PRE_FEEDLINE_REFINEMENT);
   checkWires(refined.wires, routing.wires);
   checkWires(refined.inner, routing.inner);
-  // The refinement draws the ring again and releases none of its wires. It
-  // leaves the inner circuit as the first phase drew it.
+  // The refinement draws the ring again, moves wires of it to the middle of
+  // their room and releases none of its wires. It leaves the inner circuit
+  // as the first phase drew it.
   checkWires(refined.inner, routed.inner);
   ASSERT_EQ(refined.wires.size(), routed.wires.size());
+  std::size_t moved = 0;
   for (std::size_t i = 0; i < routed.wires.size(); ++i) {
     if (!routed.wires[i]->path.empty()) {
       EXPECT_FALSE(refined.wires[i]->path.empty()) << i;
     }
+    moved += refined.wires[i]->path == routed.wires[i]->path ? 0 : 1;
   }
+  EXPECT_GT(moved, 0U);
 }
 
 TEST(FinalRouter, WritesAnArtifactThatPassesValidation) {
@@ -500,11 +504,12 @@ TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
   }
 }
 
-TEST(FinalRouter, LengthensAResonatorWithoutThePriceOfTheRoomWhenItMustBe) {
+TEST(FinalRouter, SearchesOnlyAShortResonatorWithoutThePriceOfTheRoom) {
   // At this target length, the way that the price of the room gives
-  // resonator 0 in the refinement has no room for its meander. The search
-  // without the price of the room finds a way long enough, so the refinement
-  // leaves the resonator at its target length.
+  // resonator 0 in the refinement has no room for its meander. The way that
+  // the first phase gave it is long enough, so it keeps that way and needs no
+  // search without the price of the room. The other resonator is short after
+  // the first phase and gets that search.
   auto config = test::miniConfig();
   config.rules->target_resonator_length = 3200.0;
   config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
@@ -514,15 +519,29 @@ TEST(FinalRouter, LengthensAResonatorWithoutThePriceOfTheRoomWhenItMustBe) {
   Spoken spoken;
   const auto routing = routeMini(planned, spoken.report(), config);
 
-  const std::string taken("outer refinement round 1 forward: 1 of 2 "
-                          "resonators long enough without the price of the "
-                          "room");
-  EXPECT_NE(std::ranges::find(spoken.lines, taken), spoken.lines.end());
   ASSERT_EQ(planned.assignment.connections.front()->target_role,
             AssignedRole::ResonatorTarget);
+  ASSERT_EQ(routing.phases.size(), 2U);
+  const auto& routed = *routing.phases.front();
   const auto& resonator = *routing.wires.front();
-  ASSERT_FALSE(resonator.path.empty());
+  EXPECT_EQ(resonator.path, routed.wires.front()->path);
   EXPECT_FALSE(holds(resonator, FinalVerdict::Short));
+  const auto shortOne =
+      std::ranges::find_if(routing.wires, [](const auto& wire) {
+        return holds(*wire, FinalVerdict::Short);
+      });
+  ASSERT_NE(shortOne, routing.wires.end());
+  const auto searchedWithoutRoom = [&spoken](const std::size_t index) {
+    const auto refined =
+        std::format("wire {}{}round ", index, FIGURE_SEPARATOR);
+    return std::ranges::any_of(spoken.lines, [&](const std::string& line) {
+      return line.starts_with(refined) &&
+             line.find("without the price of the room") != std::string::npos;
+    });
+  };
+  EXPECT_FALSE(searchedWithoutRoom(0));
+  EXPECT_TRUE(searchedWithoutRoom(
+      static_cast<std::size_t>(shortOne - routing.wires.begin())));
 }
 
 TEST(FinalRouter, LeavesAWireWithoutADetailPathUnroutedAndDrawsTheOthers) {
