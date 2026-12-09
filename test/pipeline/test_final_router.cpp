@@ -267,11 +267,14 @@ TEST(FinalRouter, RunsEveryWireOverNeighboringCellsFromItsFeedToItsTarget) {
   }
 }
 
-TEST(FinalRouter, KeepsTheWireSpacingBetweenWiresThatDoNotMeet) {
-  const auto planned = planMini();
-  const auto routing = routeMini(planned);
+/// The wire spacing that a routing keeps between wires that do not meet.
+/// With `meetingPairs`, it also counts the pairs of wires that meet.
+void expectTheWireSpacing(const ConfigT& config,
+                          std::size_t* const meetingPairs = nullptr) {
+  const auto planned = planMini(config);
+  const auto routing = routeMini(planned, {}, config);
   const auto router = gridOf(routing);
-  const auto spacing = test::miniConfig().rules->min_wire_spacing /
+  const auto spacing = config.rules->min_wire_spacing /
                        std::min(router.cellWidth, router.cellHeight);
   const auto wires = wiresOf(routing);
   // Two wires meet where an end of one lies within the clearance of an end
@@ -294,6 +297,9 @@ TEST(FinalRouter, KeepsTheWireSpacingBetweenWiresThatDoNotMeet) {
           }
         }
       }
+      if (meetingPairs != nullptr && !meetings.empty()) {
+        ++*meetingPairs;
+      }
       for (const auto& p : one) {
         for (const auto& q : two) {
           const auto dx = static_cast<double>(p.x()) - q.x();
@@ -314,6 +320,29 @@ TEST(FinalRouter, KeepsTheWireSpacingBetweenWiresThatDoNotMeet) {
       }
     }
   }
+}
+
+TEST(FinalRouter, KeepsTheWireSpacingBetweenWiresThatDoNotMeet) {
+  expectTheWireSpacing(test::miniConfig());
+}
+
+TEST(FinalRouter, KeepsTheWireSpacingWhereTheEndsOfWiresMeet) {
+  // At this spacing, the ends of ring neighbors lie within the clearance of
+  // each other, so the wires meet there.
+  auto config = test::miniConfig();
+  config.rules->min_wire_spacing = 600.0;
+  std::size_t meetingPairs = 0;
+  expectTheWireSpacing(config, &meetingPairs);
+  EXPECT_GT(meetingPairs, 0U);
+}
+
+TEST(FinalRouter, KeepsTheWireSpacingWithoutTheProximityPrice) {
+  // The fences of the ring neighbors keep the spacing. The proximity price
+  // only steers a way within the room the fences leave.
+  auto config = test::miniConfig();
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  config.stages->final->wire_proximity_penalty_norm = 0.0;
+  expectTheWireSpacing(config);
 }
 
 TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
