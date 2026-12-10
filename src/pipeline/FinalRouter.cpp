@@ -1569,11 +1569,11 @@ public:
   /// from the heading of the nearest launcher, from either corner of the
   /// near edge, plain or with a jog of `coupler_jog` to either side. Two
   /// neighbors of a chain whose edge no plain wire crosses get options built
-  /// as one unit. Every chain is then searched on its own: the greedy search weighs
-  /// every option of one coupler after the other, its edges routed against
-  /// the edges of the chain that stand, and takes the cheapest, until a pass
-  /// moves no coupler. The chosen options are committed, each resonator cut
-  /// back to its coupler, and the edges drawn.
+  /// as one unit. Every chain is then searched on its own: the greedy search
+  /// weighs every option of one coupler after the other, its edges routed
+  /// against the edges of the chain that stand, and takes the cheapest, until a
+  /// pass moves no coupler. The chosen options are committed, each resonator
+  /// cut back to its coupler, and the edges drawn.
   void insertCouplers(std::vector<Wire>& wires, const AssignmentT& assignment) {
     couplers.clear();
     chains.clear();
@@ -4187,8 +4187,7 @@ private:
         return way;
       };
       const auto alongNorm = (along.dx * along.dx) + (along.dy * along.dy);
-      const auto acrossNorm =
-          (across.dx * across.dx) + (across.dy * across.dy);
+      const auto acrossNorm = (across.dx * across.dx) + (across.dy * across.dy);
       const std::int64_t side = ask.secondPort ? 1 : -1;
       const auto padX = place.x - offsetOf(lead.tip.x) + shiftX +
                         ((halfDepth + 1) * across.dx) +
@@ -4532,9 +4531,9 @@ private:
         for (const auto& [secondStraight, secondReverse] : doglegs) {
           std::string why;
           const OptionAsk ask{.secondPort = secondPort,
-                        .secondStraight = secondStraight,
-                        .secondReverse = secondReverse,
-                        .offset = offset};
+                              .secondStraight = secondStraight,
+                              .secondReverse = secondReverse,
+                              .offset = offset};
           std::optional<CouplerOption> found;
           for (const auto& place : places) {
             found = makeOption(resonator, place, ask, why);
@@ -5647,8 +5646,8 @@ private:
 
   // ------------------------------------------------ The greedy search
 
-  /// What the greedy search priced a run of options at: the price, the ways of the
-  /// edges it laid from `firstEdge` on, empty where an edge found none, and
+  /// What the greedy search priced a run of options at: the price, the ways of
+  /// the edges it laid from `firstEdge` on, empty where an edge found none, and
   /// how many found none.
   struct GreedyCost {
     std::uint64_t cost = UNREACHABLE;
@@ -5793,8 +5792,8 @@ private:
     return out;
   }
 
-  /// The passes of the greedy search over one chain, until one moves no coupler or
-  /// GREEDY_PASSES are done. In each pass every coupler of the chain is
+  /// The passes of the greedy search over one chain, until one moves no coupler
+  /// or GREEDY_PASSES are done. In each pass every coupler of the chain is
   /// weighed on every option it offers, its own first, with its neighbors
   /// as they stand, and takes the cheapest valid one. A tie moves it too,
   /// so that the search can walk sideways off a plateau. The ways that the
@@ -5855,8 +5854,8 @@ private:
     return improved;
   }
 
-  /// What the greedy search made of one chain: the option of each of its couplers
-  /// and the way of each of its edges.
+  /// What the greedy search made of one chain: the option of each of its
+  /// couplers and the way of each of its edges.
   struct ChainAnswer {
     std::vector<std::size_t> chosen;
     std::vector<Path> ways;
@@ -6029,10 +6028,10 @@ private:
 
   // -------------------------------------------------------- The commit
 
-  /// Commits what the greedy search chose: every coupler on its option, and every
-  /// edge as a wire of its own. A way that the greedy search laid is kept where it
-  /// still runs between the ports of its edge and lies in the corridor that
-  /// holds now; every other edge is searched again against everything
+  /// Commits what the greedy search chose: every coupler on its option, and
+  /// every edge as a wire of its own. A way that the greedy search laid is kept
+  /// where it still runs between the ports of its edge and lies in the corridor
+  /// that holds now; every other edge is searched again against everything
   /// committed before it.
   void commitInsertion(std::vector<Wire>& wires) {
     for (std::uint32_t index = 0; index < couplers.size(); ++index) {
@@ -6085,13 +6084,14 @@ private:
           FIGURE_SEPARATOR, edge.chain, edge.from, edge.to,
           edge.terminal ? std::format("{}terminal", FIGURE_SEPARATOR)
                         : std::string{},
-          wire.drawn ? std::format(
-                           "{}{}{}{} eighth turns{}{}", FIGURE_SEPARATOR,
-                           counted(wire.way.size(), "cell"), FIGURE_SEPARATOR,
-                           angleCostOf(wire.way, wire.objective.target.heading),
-                           FIGURE_SEPARATOR,
-                           fits ? "as the greedy search laid it" : "searched again")
-                     : std::format("{}no way", FIGURE_SEPARATOR)));
+          wire.drawn
+              ? std::format(
+                    "{}{}{}{} eighth turns{}{}", FIGURE_SEPARATOR,
+                    counted(wire.way.size(), "cell"), FIGURE_SEPARATOR,
+                    angleCostOf(wire.way, wire.objective.target.heading),
+                    FIGURE_SEPARATOR,
+                    fits ? "as the greedy search laid it" : "searched again")
+              : std::format("{}no way", FIGURE_SEPARATOR)));
     }
     report.progress("feedline insertion", "edges", edges.size(), edges.size());
     for (const auto& edge : edges) {
@@ -6150,8 +6150,8 @@ private:
   std::vector<Edge> edges;
   std::vector<MergePair> merges;
   std::unordered_map<std::uint32_t, std::uint32_t> couplerOfWire;
-  /// The way of every edge of every chain as the greedy search holds it, and the
-  /// wire that draws it once it is committed.
+  /// The way of every edge of every chain as the greedy search holds it, and
+  /// the wire that draws it once it is committed.
   std::vector<std::vector<Path>> chainEdgePaths;
   std::vector<std::vector<std::uint32_t>> edgeWireOf;
   /// The ring by key, the place of each wire in it by slot, and for every
