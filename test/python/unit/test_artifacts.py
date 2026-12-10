@@ -30,6 +30,7 @@ from mqt.scpd.flatbuffers.artifacts.CorridorRouting import CorridorRoutingT
 from mqt.scpd.flatbuffers.artifacts.DetailRouting import DetailRoutingT
 from mqt.scpd.flatbuffers.artifacts.DetailWire import DetailWireT
 from mqt.scpd.flatbuffers.artifacts.FeedlineChain import FeedlineChainT
+from mqt.scpd.flatbuffers.artifacts.FeedlineEdge import FeedlineEdgeT
 from mqt.scpd.flatbuffers.artifacts.FinalPhase import FinalPhaseT
 from mqt.scpd.flatbuffers.artifacts.FinalRouting import FinalRoutingT
 from mqt.scpd.flatbuffers.artifacts.FinalVerdict import FinalVerdict
@@ -93,7 +94,7 @@ def test_round_trip_keeps_the_producer_and_the_identifier() -> None:
     """A written artifact starts with the identifier and reads back complete."""
     data = write_artifact(wrap(StageOutput.GlobalRouting, _global_routing()))
 
-    assert data[4:8] == b"SCP3"
+    assert data[4:8] == b"SCP4"
     back = read_artifact(data)
     assert back.producer == "mqt-scpd test"
     assert back.outputType == StageOutput.GlobalRouting
@@ -107,6 +108,8 @@ def test_final_routing_keeps_the_created_ports_and_the_failures() -> None:
             grid=GridExtentT(width=2, height=2, origin=PointT(0.0, 0.0), cellWidth=1.0, cellHeight=1.0),
             wires=[],
             inner=[],
+            feedlines=[],
+            feedlineEdges=[],
             phases=[],
             couplers=[make_coupler(3)],
             bridges=[BridgeT(center=PointT(50.0, 60.0), rotation=Rotation.R45, width=60.0, height=60.0)],
@@ -189,7 +192,7 @@ def test_read_rejects_foreign_bytes() -> None:
     """Bytes without the identifier, or too short to decode, are not an artifact."""
     data = bytearray(write_artifact(wrap(StageOutput.GlobalRouting, _global_routing())))
     data[4:8] = b"SCP2"
-    with pytest.raises(ArtifactError, match=r"expected artifact identifier SCP3\. Regenerate the run"):
+    with pytest.raises(ArtifactError, match=r"expected artifact identifier SCP4\. Regenerate the run"):
         read_artifact(bytes(data))
     with pytest.raises(ArtifactError):
         read_artifact(IDENTIFIER)
@@ -507,7 +510,10 @@ def test_detail_writer_requires_the_grid_and_both_wire_lists() -> None:
 @pytest.mark.parametrize(
     ("stage", "field"),
     [(StageOutput.DetailRouting, field) for field in ("grid", "wires", "inner")]
-    + [(StageOutput.FinalRouting, field) for field in ("grid", "wires", "inner", "phases")],
+    + [
+        (StageOutput.FinalRouting, field)
+        for field in ("grid", "wires", "inner", "feedlines", "feedlineEdges", "phases")
+    ],
 )
 def test_routing_reader_checks_each_required_field(stage: int, field: str) -> None:
     """Even with no routes, the serialized artifact must contain each field."""
@@ -515,7 +521,17 @@ def test_routing_reader_checks_each_required_field(stage: int, field: str) -> No
     routing = (
         DetailRoutingT(grid=grid, wires=[], inner=[])
         if stage == StageOutput.DetailRouting
-        else FinalRoutingT(grid=grid, wires=[], inner=[], phases=[], couplers=[], bridges=[], unresolved=[])
+        else FinalRoutingT(
+            grid=grid,
+            wires=[],
+            inner=[],
+            feedlines=[],
+            feedlineEdges=[],
+            phases=[],
+            couplers=[],
+            bridges=[],
+            unresolved=[],
+        )
     )
     setattr(routing, field, None)
     builder = flatbuffers.Builder()
@@ -533,9 +549,15 @@ def test_detail_writer_checks_wire_cells() -> None:
 
 
 def test_final_writer_requires_the_grid_the_wire_lists_and_the_phases() -> None:
-    """Even an empty Final routing carries its grid, wire lists, and phases."""
+    """Even an empty Final routing carries its grid, wire and feedline lists, and phases."""
     routing = FinalRoutingT(couplers=[], bridges=[], unresolved=[])
-    with pytest.raises(ArtifactError, match="grid is missing; wires is missing; inner is missing; phases is missing"):
+    with pytest.raises(
+        ArtifactError,
+        match=(
+            "grid is missing; wires is missing; inner is missing; feedlines is missing; "
+            "feedline_edges is missing; phases is missing"
+        ),
+    ):
         write_artifact(wrap(StageOutput.FinalRouting, routing))
 
 
@@ -545,10 +567,20 @@ def test_final_writer_checks_wire_cells_and_phase_names() -> None:
 
     def routing(path: list[RCoordT], name: str = "pre-feedline-routing") -> ArtifactT:
         wire = FinalWireT(path=path, length=1.0)
-        phase = FinalPhaseT(name=name, wires=[FinalWireT(path=path)], inner=[])
+        phase = FinalPhaseT(name=name, wires=[FinalWireT(path=path)], inner=[], feedlines=[], couplers=[])
         return wrap(
             StageOutput.FinalRouting,
-            FinalRoutingT(grid=grid, wires=[wire], inner=[], phases=[phase], couplers=[], bridges=[], unresolved=[]),
+            FinalRoutingT(
+                grid=grid,
+                wires=[wire],
+                inner=[],
+                feedlines=[],
+                feedlineEdges=[],
+                phases=[phase],
+                couplers=[],
+                bridges=[],
+                unresolved=[],
+            ),
         )
 
     with pytest.raises(ArtifactError, match="leaves the router grid"):
@@ -566,14 +598,30 @@ def test_final_wire_round_trips() -> None:
     grid = GridExtentT(width=2, height=2, origin=PointT(0.0, 0.0), cellWidth=10.0, cellHeight=10.0)
     path = [RCoordT(0, 1, 6), RCoordT(1, 1, 6)]
     wire = FinalWireT(path=path, length=10.0, verdict=FinalVerdict.Short)
-    phase = FinalPhaseT(name="pre-feedline-routing", wires=[FinalWireT(path=path, length=10.0)], inner=[])
-    routing = FinalRoutingT(grid=grid, wires=[wire], inner=[], phases=[phase], couplers=[], bridges=[], unresolved=[])
+    phase = FinalPhaseT(
+        name="pre-feedline-routing", wires=[FinalWireT(path=path, length=10.0)], inner=[], feedlines=[], couplers=[]
+    )
+    edge = FeedlineEdgeT(chain=1, from_=PortRefT(index=4), to=PortRefT(index=9), terminal=True)
+    routing = FinalRoutingT(
+        grid=grid,
+        wires=[wire],
+        inner=[],
+        feedlines=[FinalWireT(path=path, length=10.0)],
+        feedlineEdges=[edge],
+        phases=[phase],
+        couplers=[],
+        bridges=[],
+        unresolved=[],
+    )
     output = read_artifact(write_artifact(wrap(StageOutput.FinalRouting, routing))).output
     assert isinstance(output, FinalRoutingT)
     assert [(cell.x, cell.y, cell.heading) for cell in output.wires[0].path] == [(0, 1, 6), (1, 1, 6)]
     assert output.wires[0].length == pytest.approx(10.0)
     assert output.wires[0].verdict == FinalVerdict.Short
     assert output.phases[0].name == "pre-feedline-routing"
+    assert [(cell.x, cell.y) for cell in output.feedlines[0].path] == [(0, 1), (1, 1)]
+    back = output.feedlineEdges[0]
+    assert (back.chain, back.from_.index, back.to.index, back.terminal) == (1, 4, 9, True)
 
 
 def test_detail_wire_round_trips() -> None:

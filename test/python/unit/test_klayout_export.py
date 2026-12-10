@@ -120,25 +120,31 @@ def test_nested_planning_rings_preserve_holes_and_filled_regions(
 
 
 def test_every_feedline_chain_is_one_path_on_the_feedline_layer(tmp_path: Path) -> None:
-    """A feedline chain is written as the line from its first launcher to its last."""
+    """A feedline chain and a routed feedline edge are paths, and a coupler pad is a polygon."""
     config_path = FIXTURE / "config.toml"
     chip = decode_chip(load_chip(load_config(config_path), config_path))
     geometry = PlanningGeometry(
         feedlines=[
             Feedline(points=[(0.0, 0.0), (50.0, 0.0), (100.0, 0.0)], terminals=[(50.0, 0.0)]),
             Feedline(points=[(0.0, 50.0), (60.0, 50.0)], terminals=[(60.0, 50.0)], terminations=[(60.0, 50.0)]),
-        ]
+        ],
+        feedline_edges=[[(0.0, 100.0), (80.0, 100.0)]],
+        couplers=[[(0.0, 0.0), (20.0, 0.0), (20.0, 5.0), (0.0, 5.0)]],
     )
 
     summary = write_layout(chip, tmp_path / "feedlines.gds", planning=geometry)
 
-    assert summary.planning == 2
+    assert summary.planning == 4
     layout = kdb.Layout()
     layout.read(str(summary.path))
     number, datatype, _ = PLANNING_LAYERS["feedlines"]
     shapes = layout.top_cell().shapes(layout.layer(number, datatype))
-    assert shapes.size() == 2
+    assert shapes.size() == 3
     assert all(shape.is_path() for shape in shapes.each())
+    number, datatype, _ = PLANNING_LAYERS["couplers"]
+    pads = layout.top_cell().shapes(layout.layer(number, datatype))
+    assert pads.size() == 1
+    assert all(shape.is_polygon() or shape.is_box() for shape in pads.each())
 
 
 def test_the_stubs_the_blocked_cells_and_the_budgets_are_written(tmp_path: Path) -> None:

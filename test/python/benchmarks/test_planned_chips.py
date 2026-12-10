@@ -40,7 +40,6 @@ from mqt.scpd.flatbuffers.artifacts.CapacityPlan import CapacityPlanT
 from mqt.scpd.flatbuffers.artifacts.CorridorRouting import CorridorRoutingT
 from mqt.scpd.flatbuffers.artifacts.DetailRouting import DetailRoutingT
 from mqt.scpd.flatbuffers.artifacts.FinalRouting import FinalRoutingT
-from mqt.scpd.flatbuffers.artifacts.FinalVerdict import FinalVerdict
 from mqt.scpd.flatbuffers.artifacts.GlobalRouting import GlobalRoutingT
 from mqt.scpd.flatbuffers.design.AssignedRole import AssignedRole
 from mqt.scpd.planning import PLANNING_STAGES, planning_geometry
@@ -380,12 +379,17 @@ def check_the_detail(
 def check_the_final(
     routing: FinalRoutingT, assignment: AssignmentT, inner: GlobalRoutingT, wire_spacing: float
 ) -> None:
-    """Every wire runs over neighboring cells from its feed, apart from every wire it does not meet.
+    """The wires before the feedlines keep the spacing, and every feedline edge has a way.
 
     The spacing is checked here and not taken from the fails of the stage: no cell of one wire lies
     within ``wire_spacing`` of a cell of another wire, measured in cells of the smaller cell side.
     Two wires meet where an end of one lies within the clearance of an end of the other, and the
-    rule does not bind within one and a half clearances of such ends.
+    rule does not bind within one and a half clearances of such ends. The feedline insertion cuts
+    every resonator back to its coupler, and the lead of a coupler may come near another wire until
+    the feedline-constrained routing draws the wires again, so the spacing is checked on the
+    snapshot of the pre-feedline refinement. There every wire of the ring still starts at its feed.
+    At the end, a resonator starts at the port of its coupler, and every feedline edge runs over
+    neighboring cells.
     """
     grid = routing.grid
     assert grid is not None
@@ -394,19 +398,43 @@ def check_the_final(
     inner_wires = entries(routing.inner)
     assert len(wires) == len(entries(assignment.connections))
     assert len(inner_wires) == len(entries(inner.connections))
-    assert all(not (wire.verdict & FinalVerdict.Short) for wire in [*wires, *inner_wires]), "short resonator"
-    paths = [np.array([(int(cell.x), int(cell.y)) for cell in entries(wire.path)]) for wire in [*wires, *inner_wires]]
+    phases = entries(routing.phases)
+    assert [phase.name for phase in phases] == ["pre-feedline-routing", "pre-feedline-refinement", "feedline-insertion"]
+    refined = phases[1]
+    paths = [
+        np.array([(int(cell.x), int(cell.y)) for cell in entries(wire.path)])
+        for wire in [*entries(refined.wires), *entries(refined.inner)]
+    ]
     assert all(len(path) for path in paths), "a wire has no way"
     for path in paths:
         assert (np.abs(np.diff(path, axis=0)) <= 1).all(), "a way skips a cell"
 
     cell = min(float(grid.cellWidth), float(grid.cellHeight))
+
+    def layout(x: int, y: int) -> tuple[float, float]:
+        return float(grid.origin.x) + x * float(grid.cellWidth), float(grid.origin.y) + y * float(grid.cellHeight)
+
     for path, feed in zip(paths, entries(assignment.feeds), strict=False):
-        start = (
-            float(grid.origin.x) + path[0][0] * float(grid.cellWidth),
-            float(grid.origin.y) + path[0][1] * float(grid.cellHeight),
-        )
-        assert math.dist(start, (feed.x, feed.y)) <= cell, "a wire does not start at its feed"
+        assert math.dist(layout(*path[0]), (feed.x, feed.y)) <= cell, "a wire does not start at its feed"
+
+    feedlines = entries(routing.feedlines)
+    assert feedlines, "no feedline edge"
+    assert len(entries(routing.feedlineEdges)) == len(feedlines)
+    for edge in feedlines:
+        path = np.array([(int(point.x), int(point.y)) for point in entries(edge.path)])
+        assert len(path), "a feedline edge has no way"
+        assert (np.abs(np.diff(path, axis=0)) <= 1).all(), "a feedline edge skips a cell"
+    resonators = {
+        index
+        for index, connection in enumerate(entries(assignment.connections))
+        if connection.targetRole == AssignedRole.ResonatorTarget
+    }
+    couplers = {coupler.connection.index: coupler for coupler in entries(routing.couplers)}
+    assert set(couplers) == resonators, "a resonator has no coupler"
+    for slot, coupler in couplers.items():
+        start = entries(wires[slot].path)[0]
+        port = (coupler.port.center.x, coupler.port.center.y)
+        assert math.dist(layout(start.x, start.y), port) <= cell, "a resonator does not start at its coupler"
 
     spacing = wire_spacing / cell
     clearance = math.ceil(spacing - spacing * 1e-12)

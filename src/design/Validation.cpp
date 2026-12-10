@@ -410,6 +410,12 @@ Problems validate(const ConfigT& config) {
         problems.emplace_back(
             "stages.final: refinement_fence_pairs must be at least one");
       }
+      requireShare(routing.coupler_max_shortfall, 0.0, 1.0,
+                   "stages.final: coupler_max_shortfall", problems);
+      requireNonNegative(routing.coupler_shift, "stages.final: coupler_shift",
+                         problems);
+      requireNonNegative(routing.coupler_jog, "stages.final: coupler_jog",
+                         problems);
       requirePositive(routing.coupler_length, "stages.final: coupler_length",
                       problems);
       requirePositive(routing.coupler_height, "stages.final: coupler_height",

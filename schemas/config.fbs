@@ -265,6 +265,17 @@ table FinalParams {
   /// How many ring neighbors to each side fence a wire in the refinement. At
   /// least one.
   refinement_fence_pairs: uint32 = 3;
+  /// The share of `[design_rules] target_resonator_length` that the feedline
+  /// insertion may leave a resonator short by, its lead included, when it cuts
+  /// the resonator at its coupler. From 0 to 1.
+  coupler_max_shortfall: double = 0.3;
+  /// How far the feedline insertion moves the two couplers of a merged pair
+  /// off the middle between their resonators, in layout units. Not negative.
+  coupler_shift: double = 200.0;
+  /// The straight of the second quarter turn of a jog, which moves a coupler
+  /// pad to the side of the place it is fed at, in layout units. Zero offers
+  /// no jog.
+  coupler_jog: double = 200.0;
 }
 
 /// Algorithm and solver parameters for the planning stages.

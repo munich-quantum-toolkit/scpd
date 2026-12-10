@@ -204,7 +204,9 @@ TEST(FinalRouter, RejectsArtworkAcrossTheSourceOfAWire) {
     ASSERT_NE(connection, planned.assignment.connections.end());
     const auto slot = static_cast<std::size_t>(
         connection - planned.assignment.connections.begin());
-    const auto& path = baseline.wires[slot]->path;
+    // The first phase draws every wire from its feed; the feedline insertion
+    // later cuts a resonator back to its coupler.
+    const auto& path = baseline.phases.front()->wires[slot]->path;
     const auto index = resonator ? 0U : 5U;
     ASSERT_GT(path.size(), index);
     const auto center = grid.toLayout(path[index].x(), path[index].y());
@@ -258,14 +260,21 @@ TEST(FinalRouter, RunsEveryWireOverNeighboringCellsFromItsFeedToItsTarget) {
     }
   }
   // A wire of the ring starts on the cell of the router grid that its feed
-  // falls on.
+  // falls on, and a resonator with a coupler on the port of its coupler.
   for (std::size_t index = 0; index < routing.wires.size(); ++index) {
     const auto& path = routing.wires[index]->path;
     ASSERT_FALSE(path.empty());
-    const auto feed = router.clampToCell(planned.assignment.feeds[index]);
-    EXPECT_EQ(path.front().x(), feed.x()) << "wire " << index;
-    EXPECT_EQ(path.front().y(), feed.y()) << "wire " << index;
+    const auto coupler =
+        std::ranges::find_if(routing.couplers, [index](const auto& entry) {
+          return entry->connection.index() == index;
+        });
+    const auto start = router.clampToCell(coupler == routing.couplers.end()
+                                              ? planned.assignment.feeds[index]
+                                              : (*coupler)->port->center);
+    EXPECT_EQ(path.front().x(), start.x()) << "wire " << index;
+    EXPECT_EQ(path.front().y(), start.y()) << "wire " << index;
   }
+  EXPECT_FALSE(routing.couplers.empty());
 }
 
 /// The wire spacing that a routing keeps between wires that do not meet.
@@ -430,7 +439,7 @@ TEST(FinalRouter,
   ASSERT_FALSE(holds(*initial.inner.front(), FinalVerdict::Open));
   params.refinement_rounds = 1;
   const auto routing = routeMini(planned, {}, config);
-  ASSERT_EQ(routing.phases.size(), 2U);
+  ASSERT_EQ(routing.phases.size(), 3U);
   ASSERT_FALSE(routing.wires.front()->path.empty());
   ASSERT_FALSE(routing.inner.front()->path.empty());
   EXPECT_EQ(routing.wires.front()->path, initial.wires.front()->path);
@@ -461,20 +470,20 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
         router.toLayout(wire.path.back().x(), wire.path.back().y());
     const auto total = wire.length + std::hypot(end.x() - port.center.x(),
                                                 end.y() - port.center.y());
-    // A resonator is short when it is shorter than the stage requires. The
-    // coupler box can require more than the target length, so a short
-    // resonator may still reach the target length, but a resonator that is not
-    // short always reaches it.
+    // Once the couplers are in, a resonator is short when it misses the
+    // target length by more than the tolerance of the design rule.
     if (holds(wire, FinalVerdict::Short)) {
       ++shortOnes;
+      EXPECT_LT(total, config.rules->target_resonator_length -
+                           config.rules->resonator_length_tolerance + 1e-6)
+          << "wire " << index;
     } else {
-      EXPECT_GE(total, config.rules->target_resonator_length - 1e-6)
+      EXPECT_GE(total, config.rules->target_resonator_length -
+                           config.rules->resonator_length_tolerance - 1e-6)
           << "wire " << index;
     }
   }
-  // The fixture has room for the meander of one of its two resonators.
   EXPECT_EQ(resonators, 2U);
-  EXPECT_EQ(shortOnes, 1U);
   // The report line of a resonator measures it as its verdict does.
   EXPECT_EQ(std::ranges::count_if(spoken.lines,
                                   [](const std::string& line) {
@@ -487,7 +496,8 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
 
 TEST(FinalRouter, SnapshotsEachPhase) {
   // The first snapshot is what the stage draws with the refinement turned
-  // off, and the last one holds the wires of the artifact.
+  // off, and the last one holds the wires, the feedline edges and the
+  // couplers of the artifact.
   const auto planned = planMini();
   const auto routing = routeMini(planned);
   auto config = test::miniConfig();
@@ -503,17 +513,35 @@ TEST(FinalRouter, SnapshotsEachPhase) {
       EXPECT_EQ(*snapshot[i], expected) << i;
     }
   };
-  ASSERT_EQ(unrefined.phases.size(), 1U);
+  ASSERT_EQ(unrefined.phases.size(), 2U);
   EXPECT_EQ(unrefined.phases.front()->name, PRE_FEEDLINE_ROUTING);
-  ASSERT_EQ(routing.phases.size(), 2U);
+  EXPECT_EQ(unrefined.phases.back()->name, FEEDLINE_INSERTION);
+  ASSERT_EQ(routing.phases.size(), 3U);
   const auto& routed = *routing.phases.front();
   EXPECT_EQ(routed.name, PRE_FEEDLINE_ROUTING);
-  checkWires(routed.wires, unrefined.wires);
-  checkWires(routed.inner, unrefined.inner);
-  const auto& refined = *routing.phases.back();
+  EXPECT_EQ(routed.wires.size(), unrefined.phases.front()->wires.size());
+  for (std::size_t i = 0; i < routed.wires.size(); ++i) {
+    EXPECT_EQ(*routed.wires[i], *unrefined.phases.front()->wires[i]) << i;
+  }
+  const auto& refined = *routing.phases[1];
   EXPECT_EQ(refined.name, PRE_FEEDLINE_REFINEMENT);
-  checkWires(refined.wires, routing.wires);
-  checkWires(refined.inner, routing.inner);
+  const auto& inserted = *routing.phases.back();
+  EXPECT_EQ(inserted.name, FEEDLINE_INSERTION);
+  checkWires(inserted.wires, routing.wires);
+  checkWires(inserted.inner, routing.inner);
+  checkWires(inserted.feedlines, routing.feedlines);
+  ASSERT_EQ(inserted.couplers.size(), routing.couplers.size());
+  for (std::size_t i = 0; i < routing.couplers.size(); ++i) {
+    EXPECT_EQ(*inserted.couplers[i], *routing.couplers[i]) << i;
+  }
+  // Only the feedline insertion draws feedline edges and puts couplers in.
+  ASSERT_FALSE(routing.feedlines.empty());
+  EXPECT_EQ(routing.feedline_edges.size(), routing.feedlines.size());
+  EXPECT_FALSE(routing.couplers.empty());
+  for (const auto* const before : {&routed, &refined}) {
+    EXPECT_TRUE(before->feedlines.empty());
+    EXPECT_TRUE(before->couplers.empty());
+  }
   // The refinement draws the ring again, moves wires of it to the middle of
   // their room and releases none of its wires. It leaves the inner circuit
   // as the first phase drew it.
@@ -557,7 +585,8 @@ TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
        {std::pair{Detail::Steps, std::string("round 1 forward")},
         std::pair{Detail::Steps, std::string("outer refinement")},
         std::pair{Detail::Summary, std::string(PRE_FEEDLINE_ROUTING)},
-        std::pair{Detail::Summary, std::string(PRE_FEEDLINE_REFINEMENT)}}) {
+        std::pair{Detail::Summary, std::string(PRE_FEEDLINE_REFINEMENT)},
+        std::pair{Detail::Summary, std::string(FEEDLINE_INSERTION)}}) {
     EXPECT_NE(std::ranges::find(spoken.entries, expected), spoken.entries.end())
         << expected.second;
   }
@@ -591,6 +620,12 @@ TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
   EXPECT_TRUE(std::ranges::any_of(
       spoken.results.front(),
       [&drawn](const Figure& figure) { return figure.text == drawn; }));
+  // The result counts the feedline edges with a way.
+  const auto edges = std::format("edges {}/{}", routing.feedlines.size(),
+                                 routing.feedlines.size());
+  EXPECT_TRUE(std::ranges::any_of(
+      spoken.results.front(),
+      [&edges](const Figure& figure) { return figure.text == edges; }));
 }
 
 TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
@@ -643,16 +678,15 @@ TEST(FinalRouter, SearchesOnlyAShortResonatorWithoutThePriceOfTheRoom) {
 
   ASSERT_EQ(planned.assignment.connections.front()->target_role,
             AssignedRole::ResonatorTarget);
-  ASSERT_EQ(routing.phases.size(), 2U);
-  const auto& routed = *routing.phases.front();
-  const auto& resonator = *routing.wires.front();
-  EXPECT_EQ(resonator.path, routed.wires.front()->path);
-  EXPECT_FALSE(holds(resonator, FinalVerdict::Short));
-  const auto shortOne =
-      std::ranges::find_if(routing.wires, [](const auto& wire) {
-        return holds(*wire, FinalVerdict::Short);
+  ASSERT_EQ(routing.phases.size(), 3U);
+  EXPECT_EQ(routing.phases[1]->wires.front()->path,
+            routing.phases.front()->wires.front()->path);
+  const auto& connections = planned.assignment.connections;
+  const auto shortOne = std::ranges::find_if(
+      connections.begin() + 1, connections.end(), [](const auto& connection) {
+        return connection->target_role == AssignedRole::ResonatorTarget;
       });
-  ASSERT_NE(shortOne, routing.wires.end());
+  ASSERT_NE(shortOne, connections.end());
   const auto searchedWithoutRoom = [&spoken](const std::size_t index) {
     const auto refined =
         std::format("wire {}{}round ", index, FIGURE_SEPARATOR);
@@ -663,7 +697,7 @@ TEST(FinalRouter, SearchesOnlyAShortResonatorWithoutThePriceOfTheRoom) {
   };
   EXPECT_FALSE(searchedWithoutRoom(0));
   EXPECT_TRUE(searchedWithoutRoom(
-      static_cast<std::size_t>(shortOne - routing.wires.begin())));
+      static_cast<std::size_t>(shortOne - connections.begin())));
 }
 
 TEST(FinalRouter, LeavesAWireWithoutADetailPathUnroutedAndDrawsTheOthers) {

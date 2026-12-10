@@ -30,6 +30,10 @@ inline constexpr std::string_view PRE_FEEDLINE_ROUTING = "pre-feedline-routing";
 inline constexpr std::string_view PRE_FEEDLINE_REFINEMENT =
     "pre-feedline-refinement";
 
+/// The name of the third phase of the Final stage, as FinalPhase.name
+/// carries it.
+inline constexpr std::string_view FEEDLINE_INSERTION = "feedline-insertion";
+
 /// The bend radius of every wire the Final stage draws, in router cells.
 inline constexpr std::uint32_t FINAL_BEND_RADIUS = 5;
 
@@ -116,10 +120,32 @@ finalProblems(const ChipT& chip, const ConfigT& config);
  * below one router cell, a new way can neither add crossings nor cross a
  * wire the old way did not cross.
  *
+ * The third phase, the feedline insertion, puts a coupler on every
+ * resonator and draws the feedline chains of the assignment through them.
+ * Every resonator gets its options: a pad at the place of its way where what
+ * is left to the qubit, the lead off the pad included, comes closest to the
+ * target length times `coupler_bias`, turned by each offset of the insertion,
+ * left from either corner of the pad, plain or with a jog of `coupler_jog`.
+ * An option that leaves the resonator longer than the target and its
+ * tolerance, or shorter by more than `coupler_max_shortfall`, is refused, and
+ * so is one whose pad, lead or feedline run meets the artwork or the approach
+ * of a port. Two neighbors of a chain that no plain wire runs between get
+ * options built as one unit, moved up to `coupler_shift`. Every chain is then
+ * searched greedy and on its own: every coupler is weighed on every option,
+ * its feedline edges routed against the other edges of the chain, and takes
+ * the one whose edges turn least. A chain that runs through what a chain
+ * before it left standing is searched again. Last, every resonator is cut
+ * back to its coupler and every edge is drawn.
+ *
  * A wire fails when it has no way of its own, when its way comes within
  * `[design_rules] min_wire_spacing` of another wire, or when its way meets
  * itself. A resonator whose way stays shorter than the target is short; it
- * is no fail but a verdict of its own.
+ * is no fail but a verdict of its own. Once the couplers are in, a resonator
+ * is short when it misses the target by more than
+ * `[design_rules] resonator_length_tolerance`. The lead or the pad of a
+ * coupler can come within the wire spacing of another wire, which keeps its
+ * verdict; the stage then counts as fails the wires that the pre-feedline
+ * phases leave failing and the feedline edges without a way.
  *
  * @return The router.
  */

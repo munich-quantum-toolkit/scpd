@@ -272,7 +272,10 @@ public:
  * the wire spacing of other wires in no more cells than the old one and of no
  * wire that the old one kept clear of. At spacing below one router cell,
  * the new way can neither add crossings nor cross a wire the old way did
- * not cross.
+ * not cross. The third phase inserts the feedlines: a coupler on every
+ * resonator, chosen greedy chain by chain so that the feedline edges through
+ * the couplers turn least, every resonator cut back to its coupler, and
+ * every edge drawn.
  */
 class MQT_SCPD_PIPELINE_EXPORT IFinalRouter {
 public:
@@ -297,7 +300,8 @@ public:
    * that design::validate() accepts.
    * @param report Where the stage reports what it does.
    * @return One wire per connection of the assignment, one per connection of
-   * the global routing, and a snapshot of both per phase.
+   * the global routing, one per edge of the feedline chains, the couplers,
+   * and a snapshot of the wires per phase.
    * @throws std::invalid_argument When the capacity plan has no detail grid
    * or was made on another detail grid than the configuration gives, when the
    * detail routing was drawn on another grid, or when the detail routing or

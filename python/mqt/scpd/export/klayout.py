@@ -62,6 +62,7 @@ PLANNING_LAYERS: dict[str, tuple[int, int, str]] = {
     "wires": (40, 0, "route.wire"),
     "resonators": (41, 0, "route.resonator"),
     "inner_wires": (42, 0, "route.inner-wire"),
+    "couplers": (43, 0, "route.coupler"),
     "clearance": (44, 0, "route.clearance"),
 }
 
@@ -247,4 +248,11 @@ def _write_planning(layout: kdb.Layout, top: kdb.Cell, planning: PlanningGeometr
         if len(feedline.points) >= 2:
             top.shapes(layer("feedlines")).insert(path(feedline.points))
             written += 1
+    for edge in planning.feedline_edges:
+        if len(edge) >= 2:
+            top.shapes(layer("feedlines")).insert(path(edge))
+            written += 1
+    for pad in planning.couplers:
+        top.shapes(layer("couplers")).insert(kdb.DPolygon(list(starmap(kdb.DPoint, pad))))
+        written += 1
     return written

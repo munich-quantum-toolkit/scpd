@@ -408,6 +408,15 @@ def _planning_layers(
             )
         parts.append(f'<g class="l-feedline">{"".join(chains)}</g>')
     _wire_layers(planning, parts, polyline, to_view, stage)
+    if planning.feedline_edges or planning.couplers:
+        # The feedline edges of the Final stage run as they were routed, over the wires they cross,
+        # with the pads of the couplers they couple to.
+        data = "".join(polyline(edge) for edge in planning.feedline_edges)
+        pads = "".join(f'<path class="pad" d="{polyline(pad, close=True)}"/>' for pad in planning.couplers)
+        parts.append(
+            f'<g class="l-feedline">{pads}<path class="casing" d="{data}"/><path d="{data}"/>'
+            f'<path class="core" d="{data}"/></g>'
+        )
     return "".join(parts)
 
 
@@ -498,6 +507,7 @@ def _planning_style(font: float, clearance: float = 0.0) -> str:
         "stroke-linecap:round;vector-effect:non-scaling-stroke}"
         "g.l-feedline path.casing{stroke:#ffffff;stroke-width:9.6}"
         "g.l-feedline path.core{stroke:#ffffff;stroke-width:1.3;stroke-opacity:.9}"
+        f"g.l-feedline path.pad{{fill:{FEEDLINE_COLOR};stroke:#ffffff;stroke-width:1.2}}"
         f"g.l-feedline circle,g.l-feedline rect{{fill:{FEEDLINE_COLOR};stroke:#ffffff;stroke-width:1.2;"
         "vector-effect:non-scaling-stroke}"
     )
