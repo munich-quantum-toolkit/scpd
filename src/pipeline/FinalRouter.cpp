@@ -1595,7 +1595,9 @@ public:
       if (!wire.resonator || !wire.feasible || !wire.drawn || wire.inner) {
         continue;
       }
-      Coupler coupler{.wire = wire.key, .outerWay = wire.way};
+      Coupler coupler;
+      coupler.wire = wire.key;
+      coupler.outerWay = wire.way;
       coupler.options = optionsOf(wire);
       if (coupler.options.empty()) {
         ++withoutOptions;
@@ -1668,7 +1670,9 @@ public:
         }
         const auto coupler = couplerOfWire.find(key->second);
         if (coupler != couplerOfWire.end()) {
-          points.push_back({.coupler = coupler->second});
+          Waypoint point;
+          point.coupler = coupler->second;
+          points.push_back(point);
         }
       }
       if (const auto end = launcher(chain->end.get())) {
@@ -3896,7 +3900,8 @@ private:
       Path places = wire.resonator ? Path{} : wire.fixed;
       const auto& target = wire.objective.target;
       const auto v = routing::headingVector(target.heading);
-      for (std::int64_t k = 0; k <= tuning.straightStart; ++k) {
+      for (std::int64_t k = 0; std::cmp_less_equal(k, tuning.straightStart);
+           ++k) {
         const auto x = static_cast<std::int64_t>(target.x) - (k * v.dx);
         const auto y = static_cast<std::int64_t>(target.y) - (k * v.dy);
         if (!scene.router.contains(x, y)) {
@@ -4140,15 +4145,16 @@ private:
     const auto portHeading = ask.secondPort
                                  ? routing::reverse(option.orientation)
                                  : option.orientation;
-    routing::DoglegGeometry lead;
+    routing::DoglegGeometry leadTurn;
     routing::DoglegGeometry jog;
     try {
       const auto turnSign =
           routing::turned(portHeading, 2) == option.couplerOrientation ? 1 : -1;
-      lead = routing::buildDogleg(*primitives, portHeading, turnSign,
-                                  leadStraightOn(option.couplerOrientation));
+      leadTurn =
+          routing::buildDogleg(*primitives, portHeading, turnSign,
+                               leadStraightOn(option.couplerOrientation));
       if (ask.secondStraight > 0) {
-        jog = routing::buildDogleg(*primitives, lead.tip.heading,
+        jog = routing::buildDogleg(*primitives, leadTurn.tip.heading,
                                    ask.secondReverse ? -turnSign : turnSign,
                                    ask.secondStraight);
       }
@@ -4167,7 +4173,7 @@ private:
       const auto tipX = place.x + shiftX;
       const auto tipY = place.y + shiftY;
       if (!scene.router.contains(tipX, tipY)) {
-        return refuse("the moved tip of the lead leaves the grid");
+        return refuse("the moved tip of the leadTurn leaves the grid");
       }
       const auto joined = [&](const std::size_t join, std::size_t& cells) {
         Path way{{.x = static_cast<std::uint32_t>(tipX),
@@ -4189,10 +4195,10 @@ private:
       const auto alongNorm = (along.dx * along.dx) + (along.dy * along.dy);
       const auto acrossNorm = (across.dx * across.dx) + (across.dy * across.dy);
       const std::int64_t side = ask.secondPort ? 1 : -1;
-      const auto padX = place.x - offsetOf(lead.tip.x) + shiftX +
+      const auto padX = place.x - offsetOf(leadTurn.tip.x) + shiftX +
                         ((halfDepth + 1) * across.dx) +
                         (side * halfRun * along.dx);
-      const auto padY = place.y - offsetOf(lead.tip.y) + shiftY +
+      const auto padY = place.y - offsetOf(leadTurn.tip.y) + shiftY +
                         ((halfDepth + 1) * across.dy) +
                         (side * halfRun * along.dy);
       const auto onPad = [&](const std::int64_t x, const std::int64_t y) {
@@ -4217,13 +4223,13 @@ private:
       }
       // The lead, from the corner to the tip.
       Path leadWay;
-      const auto portX = place.x - offsetOf(lead.tip.x) + shiftX;
-      const auto portY = place.y - offsetOf(lead.tip.y) + shiftY;
-      for (const auto& move : lead.path) {
+      const auto portX = place.x - offsetOf(leadTurn.tip.x) + shiftX;
+      const auto portY = place.y - offsetOf(leadTurn.tip.y) + shiftY;
+      for (const auto& move : leadTurn.path) {
         const auto x = portX + offsetOf(move.x);
         const auto y = portY + offsetOf(move.y);
         if (!scene.router.contains(x, y)) {
-          return refuse("the resonator's lead leaves the grid");
+          return refuse("the resonator's leadTurn leaves the grid");
         }
         leadWay.push_back({.x = static_cast<std::uint32_t>(x),
                            .y = static_cast<std::uint32_t>(y),
@@ -4324,9 +4330,9 @@ private:
     // The corner the resonator leaves from is the place less the whole
     // lead; the center of the pad lies half a depth across from it and half
     // a run along the pad.
-    const auto tipX = offsetOf(lead.tip.x) +
+    const auto tipX = offsetOf(leadTurn.tip.x) +
                       (ask.secondStraight > 0 ? offsetOf(jog.tip.x) : 0);
-    const auto tipY = offsetOf(lead.tip.y) +
+    const auto tipY = offsetOf(leadTurn.tip.y) +
                       (ask.secondStraight > 0 ? offsetOf(jog.tip.y) : 0);
     const auto portX = place.x - tipX + shiftX;
     const auto portY = place.y - tipY + shiftY;
@@ -4421,7 +4427,7 @@ private:
     // An edge leaves and enters a pad on the run of the pad itself, which is
     // longer than the stub tested above.
     for (std::int64_t k = static_cast<std::int64_t>(tuning.straightStart) + 1;
-         k <= static_cast<std::int64_t>(option.run); ++k) {
+         std::cmp_less_equal(k, option.run); ++k) {
       for (const std::int64_t sign : {-1, 1}) {
         const auto x = edgeX + (sign * (halfRun + k) * along.dx);
         const auto y = edgeY + (sign * (halfRun + k) * along.dy);
@@ -4457,14 +4463,14 @@ private:
         .heading = ask.secondPort ? routing::reverse(option.orientation)
                                   : option.orientation,
         .primitive = 0};
-    if (lead.tip.heading != option.couplerOrientation) {
+    if (leadTurn.tip.heading != option.couplerOrientation) {
       return refuse("the first arc does not reach the coupler's orientation");
     }
     // The lead: the first dogleg from the corner, and the second laid on its
     // tip. The tip is the first cell of the way left, not of the lead.
     std::vector<std::pair<PathPoint, bool>> leadCells;
-    leadCells.reserve(lead.path.size() + jog.path.size());
-    for (const auto& move : lead.path) {
+    leadCells.reserve(leadTurn.path.size() + jog.path.size());
+    for (const auto& move : leadTurn.path) {
       leadCells.emplace_back(move, false);
     }
     for (const auto& move : jog.path) {
@@ -4474,15 +4480,16 @@ private:
     for (std::size_t step = 0; step < leadCells.size(); ++step) {
       const auto& [move, onJog] = leadCells[step];
       const auto x =
-          portX + (onJog ? offsetOf(lead.tip.x) : 0) + offsetOf(move.x);
+          portX + (onJog ? offsetOf(leadTurn.tip.x) : 0) + offsetOf(move.x);
       const auto y =
-          portY + (onJog ? offsetOf(lead.tip.y) : 0) + offsetOf(move.y);
+          portY + (onJog ? offsetOf(leadTurn.tip.y) : 0) + offsetOf(move.y);
       if (!scene.router.contains(x, y)) {
-        return refuse("the resonator's lead leaves the grid");
+        return refuse("the resonator's leadTurn leaves the grid");
       }
       const auto cell = static_cast<std::size_t>((y * width) + x);
       if (!pad.contains(cell) && !free(cell)) {
-        return refuse(std::format("the resonator's lead meets {}", blocker));
+        return refuse(
+            std::format("the resonator's leadTurn meets {}", blocker));
       }
       const PathPoint here{.x = static_cast<std::uint32_t>(x),
                            .y = static_cast<std::uint32_t>(y),
@@ -4495,10 +4502,10 @@ private:
       }
     }
     if (option.arc.empty()) {
-      return refuse("the lead has no cells");
+      return refuse("the leadTurn has no cells");
     }
-    option.firstLead = ask.secondStraight > 0 && !lead.path.empty()
-                           ? lead.path.size() - 1
+    option.firstLead = ask.secondStraight > 0 && !leadTurn.path.empty()
+                           ? leadTurn.path.size() - 1
                            : option.arc.size();
     option.arcEnd = tip;
     Path spliced = option.arc;
@@ -4600,9 +4607,9 @@ private:
     coupler.chosen = option;
     const auto& chosen = coupler.options[option];
     lift(wire);
-    auto lead = leadOf(chosen);
-    wire.arc = std::move(lead.arc);
-    wire.objective.source = lead.source;
+    auto kept = leadOf(chosen);
+    wire.arc = std::move(kept.arc);
+    wire.objective.source = kept.source;
     wire.startStub = 0U;
     wire.fixed.clear();
     wire.couplerAtSource = index;
@@ -4866,6 +4873,7 @@ private:
     };
     const auto bodyCells = [&](const CouplerOption& option) {
       std::vector<Cell> cells;
+      cells.reserve(option.body.size());
       for (const auto cell : option.body) {
         cells.push_back({static_cast<std::int64_t>(cell) % width,
                          static_cast<std::int64_t>(cell) / width});
@@ -4874,6 +4882,7 @@ private:
     };
     const auto leadCells = [](const CouplerOption& option) {
       std::vector<Cell> cells;
+      cells.reserve(option.arc.size());
       for (const auto& point : option.arc) {
         cells.push_back({static_cast<std::int64_t>(point.x),
                          static_cast<std::int64_t>(point.y)});
@@ -4942,7 +4951,8 @@ private:
             if (!probeA.has_value()) {
               continue;
             }
-            for (const std::int8_t turn : {0, 1, -1, 2, -2}) {
+            for (const std::int8_t turn :
+                 std::array<std::int8_t, 5>{0, 1, -1, 2, -2}) {
               const auto heading = probeA->out.heading;
               const auto turned = routing::turned(heading, turn);
               // The corners of the link from the first pad as its probe lies.
@@ -5426,9 +5436,10 @@ private:
           continue;
         }
         corridor.set(cell, false);
-        slotLeftBox = slotLeftBox || point.x < edgeBox.minX ||
-                      point.x > edgeBox.maxX || point.y < edgeBox.minY ||
-                      point.y > edgeBox.maxY;
+        slotLeftBox = slotLeftBox || std::cmp_less(point.x, edgeBox.minX) ||
+                      std::cmp_greater(point.x, edgeBox.maxX) ||
+                      std::cmp_less(point.y, edgeBox.minY) ||
+                      std::cmp_greater(point.y, edgeBox.maxY);
       }
     };
     reopen(router.straightStub(objective.source, false, slotFrom));
@@ -6585,6 +6596,16 @@ public:
     };
     // With `judged`, the snapshot also gives the artifact its wires, each
     // with its verdict, and its couplers and feedline edges.
+    // The list of a phase or of the artifact that a wire goes in.
+    using FinalWires = std::vector<std::unique_ptr<fba::FinalWireT>>;
+    const auto listOf = [](const Wire& wire, FinalWires& wiresList,
+                           FinalWires& innerList,
+                           FinalWires& feedlineList) -> FinalWires& {
+      if (wire.feedline) {
+        return feedlineList;
+      }
+      return wire.inner ? innerList : wiresList;
+    };
     const auto snapshot = [&](const std::string_view name,
                               const Fails* const judged = nullptr) {
       auto phase = std::make_unique<fba::FinalPhaseT>();
@@ -6595,15 +6616,13 @@ public:
           auto held = std::make_unique<fba::FinalWireT>(*drawn);
           held->verdict =
               static_cast<fba::FinalVerdict>(judged->verdicts[wire.key]);
-          (wire.feedline ? routing.feedlines
-                         : (wire.inner ? routing.inner : routing.wires))
+          listOf(wire, routing.wires, routing.inner, routing.feedlines)
               .push_back(std::move(held));
           if (!wire.drawn && !wire.inner && !wire.feedline) {
             routing.unresolved.emplace_back(wire.slot);
           }
         }
-        (wire.feedline ? phase->feedlines
-                       : (wire.inner ? phase->inner : phase->wires))
+        listOf(wire, phase->wires, phase->inner, phase->feedlines)
             .push_back(std::move(drawn));
       }
       phase->couplers = couplersOf(driver, wires, chip, scene);

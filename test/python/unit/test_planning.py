@@ -748,7 +748,8 @@ def test_the_final_picture_draws_the_routed_centerlines(run: RunDirectory) -> No
         assert math.dist(pad[0], pad[1]) == pytest.approx(coupler.length)
         assert math.dist(pad[1], pad[2]) == pytest.approx(coupler.height)
     svg = layout_svg(chip, stage="final", planning=geometry)
-    assert svg.count('class="pad"') == len(couplers)
+    assert svg.count('class="l-coupler"') == 1
+    assert svg.count('class="l-wire-feedline cpw"') == 1
 
 
 @pytest.mark.parametrize(("rule", "kept"), [(25.0, 2), (30.0, 2), (31.0, 3)])

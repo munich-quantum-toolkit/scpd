@@ -628,6 +628,64 @@ TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
       [&edges](const Figure& figure) { return figure.text == edges; }));
 }
 
+TEST(FinalRouter, CountsAFeedlineEdgeWithoutAWayAsAFail) {
+  // At this target length both resonators of the fixture get a coupler. The
+  // two couplers are neighbors of the chain with no wire between them, so the
+  // insertion tries to place them as one unit, and the edge from the second
+  // coupler to the launcher finds no way.
+  auto config = test::miniConfig();
+  config.rules->target_resonator_length = 650.0;
+  const auto planned = planMini(config);
+  Spoken spoken;
+  const auto routing = routeMini(planned, spoken.report(), config);
+
+  ASSERT_EQ(routing.couplers.size(), 2U);
+  ASSERT_EQ(routing.feedlines.size(), routing.feedline_edges.size());
+  ASSERT_EQ(routing.feedlines.size(), 2U);
+  std::size_t without = 0;
+  for (std::size_t index = 0; index < routing.feedlines.size(); ++index) {
+    const auto& edge = *routing.feedlines[index];
+    EXPECT_EQ(edge.path.empty(), holds(edge, FinalVerdict::Unrouted)) << index;
+    without += edge.path.empty() ? 1 : 0;
+  }
+  ASSERT_GT(without, 0U);
+  // An edge without a way is a fail of the stage, and the result says how
+  // many edges have a way.
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), without);
+  const auto edges =
+      std::format("edges {}/{}", routing.feedlines.size() - without,
+                  routing.feedlines.size());
+  EXPECT_TRUE(std::ranges::any_of(
+      spoken.results.front(),
+      [&edges](const Figure& figure) { return figure.text == edges; }));
+  EXPECT_TRUE(std::ranges::any_of(spoken.lines, [](const std::string& line) {
+    return line.find("merges the couplers") != std::string::npos;
+  }));
+}
+
+TEST(FinalRouter, InsertsNoCouplerOnAResonatorThatNoOptionFits) {
+  // At this target length, what is left of either resonator behind any place
+  // of a coupler is longer than the target, so neither gets a coupler and no
+  // chain has a feedline edge.
+  auto config = test::miniConfig();
+  config.rules->target_resonator_length = 500.0;
+  const auto planned = planMini(config);
+  Spoken spoken;
+  const auto routing = routeMini(planned, spoken.report(), config);
+
+  EXPECT_TRUE(routing.couplers.empty());
+  EXPECT_TRUE(routing.feedlines.empty());
+  EXPECT_TRUE(routing.feedline_edges.empty());
+  EXPECT_EQ(std::ranges::count_if(spoken.lines,
+                                  [](const std::string& line) {
+                                    return line.ends_with("no option fits");
+                                  }),
+            2);
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 0U);
+}
+
 TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
   // Length points closed over the whole target length leave the short
   // resonator of the fixture no way in the refinement. The recovery and the

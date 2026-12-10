@@ -800,7 +800,10 @@ TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
   routing.feedlines.push_back(std::make_unique<FinalWireT>());
   EXPECT_EQ(validate(flagged),
             (std::vector<std::string>{"0 feedline edges for 1 feedline"}));
-  routing.feedline_edges.push_back(std::make_unique<FeedlineEdgeT>());
+  routing.feedline_edges.emplace_back();
+  EXPECT_EQ(validate(flagged),
+            (std::vector<std::string>{"feedline edge 0: missing"}));
+  routing.feedline_edges.back() = std::make_unique<FeedlineEdgeT>();
   phase.feedlines.push_back(std::make_unique<FinalWireT>());
   phase.feedlines.push_back(std::make_unique<FinalWireT>());
   EXPECT_EQ(validate(flagged),
