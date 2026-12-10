@@ -154,13 +154,13 @@ mqt-scpd plan 17q → runs/17q  ·  HiGHS 1.16.0
    drawn 72/72 · 7 rounds · unrouted 0 · too close 0               0.33s
    ✓ 05-detail.fb  76.8 kB · fails 0
 🧷 final
-   pre-feedline-routing drawn 72/72 · short 0 · bad 0              1.43s
-   pre-feedline-refinement drawn 72/72 · short 0 · bad 0           2.82s
-   feedline-insertion drawn 72/72 · edges 20/20 · turns 52 · short 3 · open 6 · bad 0  27.06s
-   drawn 72/72 · edges 20/20 · turns 52 · short 3 · open 6 · bad 0  27.06s
-   ✓ 06-final.fb  1.8 MB · fails 0
+   pre-feedline-routing drawn 72/72 · short 0 · bad 0              1.53s
+   pre-feedline-refinement drawn 72/72 · short 0 · bad 0           3.02s
+   feedline-insertion drawn 72/72 · edges 20/20 · turns 52 · short 3 · open 6 · bad 0  28.67s
+   drawn 72/72 · edges 20/20 · turns 52 · short 3 · open 6 · bad 0  28.67s
+   ✓ 06-final.fb  2.2 MB · fails 0
 
-✓ 6 stages · 30.73s · stopped after final · fails 0
+✓ 6 stages · 29.78s · stopped after final · fails 0
 ```
 
 With `--stage`, the header shows the run directory in place of the chip name.
