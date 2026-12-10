@@ -492,6 +492,19 @@ Problems validate(const ArtifactT& artifact) {
     validateFinalWires(routing.wires, routing.grid.get(), "wire", problems);
     validateFinalWires(routing.inner, routing.grid.get(), "inner wire",
                        problems);
+    validateFinalWires(routing.feedlines, routing.grid.get(), "feedline",
+                       problems);
+    if (routing.feedline_edges.size() != routing.feedlines.size()) {
+      problems.push_back(std::format(
+          "{} for {}", counted(routing.feedline_edges.size(), "feedline edge"),
+          counted(routing.feedlines.size(), "feedline")));
+    }
+    for (std::size_t index = 0; index < routing.feedline_edges.size();
+         ++index) {
+      if (routing.feedline_edges[index] == nullptr) {
+        problems.push_back(std::format("feedline edge {}: missing", index));
+      }
+    }
     for (std::size_t index = 0; index < routing.phases.size(); ++index) {
       const auto* phase = routing.phases[index].get();
       if (phase == nullptr) {
@@ -511,6 +524,16 @@ Problems validate(const ArtifactT& artifact) {
       validateFinalWires(phase->inner, routing.grid.get(),
                          std::format("phase {} inner wire", index), problems,
                          true);
+      if (!phase->feedlines.empty() &&
+          phase->feedlines.size() != routing.feedlines.size()) {
+        problems.push_back(std::format(
+            "phase {}: feedline count differs from the final routing", index));
+      }
+      validateFinalWires(phase->feedlines, routing.grid.get(),
+                         std::format("phase {} feedline", index), problems,
+                         true);
+      validateEach(phase->couplers, std::format("phase {} coupler", index),
+                   problems);
     }
     validateEach(routing.couplers, "coupler", problems);
     validateEach(routing.bridges, "bridge", problems);

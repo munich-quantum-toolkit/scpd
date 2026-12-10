@@ -123,6 +123,8 @@ role as the datatype. Planning layers start at 20. Key layers include
 30 contains the coarse routes and separate paths that illustrate the approaches
 to their target ports. Detail and Final write `route.wire` (40),
 `route.resonator` (41), `route.inner-wire` (42), and `route.clearance` (44).
+Final also writes its feedline edges to `plan.feedline` (32) and the pads of its
+couplers to `route.coupler` (43).
 
 The published routed layouts and Table I metrics come from the research
 prototype.

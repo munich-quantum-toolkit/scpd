@@ -45,6 +45,7 @@ from mqt.scpd.flatbuffers.geometry.DCoord import DCoordT
 from mqt.scpd.flatbuffers.geometry.Point import PointT
 from mqt.scpd.flatbuffers.geometry.Polygon import PolygonT
 from mqt.scpd.planning import Feedline, PlanningError, PlanningGeometry, planning_geometry
+from mqt.scpd.plot import layout_svg
 from mqt.scpd.run import RunDirectory
 from mqt.scpd.steps import STEPS
 
@@ -734,6 +735,21 @@ def test_the_final_picture_draws_the_routed_centerlines(run: RunDirectory) -> No
     assert geometry.clearance == pytest.approx(185.0)
     assert not geometry.partitions
     assert not geometry.corridors
+    # The feedline edges run as they were routed, and every coupler is a pad of its length and height
+    # around its center.
+    assert geometry.feedline_edges
+    assert geometry.feedline_edges == [[(p.x, p.y) for p in wire.samples or []] for wire in routing.feedlines or []]
+    couplers = routing.couplers or []
+    assert len(geometry.couplers) == len(couplers)
+    for pad, coupler in zip(geometry.couplers, couplers, strict=True):
+        assert len(pad) == 4
+        assert sum(x for x, _ in pad) / 4 == pytest.approx(coupler.center.x)
+        assert sum(y for _, y in pad) / 4 == pytest.approx(coupler.center.y)
+        assert math.dist(pad[0], pad[1]) == pytest.approx(coupler.length)
+        assert math.dist(pad[1], pad[2]) == pytest.approx(coupler.height)
+    svg = layout_svg(chip, stage="final", planning=geometry)
+    assert svg.count('class="l-coupler"') == 1
+    assert svg.count('class="l-wire-feedline cpw"') == 1
 
 
 @pytest.mark.parametrize(("rule", "kept"), [(25.0, 2), (30.0, 2), (31.0, 3)])

@@ -33,6 +33,7 @@ from mqt.scpd.flatbuffers.artifacts.CorridorRouting import CorridorRoutingT
 from mqt.scpd.flatbuffers.artifacts.DetailRouting import DetailRoutingT
 from mqt.scpd.flatbuffers.artifacts.DetailWire import DetailWireT
 from mqt.scpd.flatbuffers.artifacts.FeedlineChain import FeedlineChainT
+from mqt.scpd.flatbuffers.artifacts.FeedlineEdge import FeedlineEdgeT
 from mqt.scpd.flatbuffers.artifacts.FinalPhase import FinalPhaseT
 from mqt.scpd.flatbuffers.artifacts.FinalRouting import FinalRoutingT
 from mqt.scpd.flatbuffers.artifacts.FinalVerdict import FinalVerdict
@@ -229,11 +230,15 @@ STAGE_OUTPUTS = [
             grid=GridExtentT(width=4, height=3, origin=PointT(1.5, -2.0), cellWidth=10.0, cellHeight=10.0),
             wires=[FinalWireT(path=[RCoordT(1, 2, 6), RCoordT(2, 2, 6)], length=10.0, verdict=FinalVerdict.Short)],
             inner=[],
+            feedlines=[FinalWireT(path=[RCoordT(2, 1, 4)], length=0.0)],
+            feedlineEdges=[FeedlineEdgeT(chain=0, from_=PortRefT(1), to=PortRefT(5), terminal=True)],
             phases=[
                 FinalPhaseT(
                     name="pre-feedline-routing",
                     wires=[FinalWireT(path=[RCoordT(1, 2, 6), RCoordT(2, 2, 6)], length=10.0)],
                     inner=[],
+                    feedlines=[],
+                    couplers=[],
                 )
             ],
             couplers=[coupler(3)],
@@ -256,6 +261,8 @@ STAGE_OUTPUTS = [
                 }
             ],
             "inner": [],
+            "feedlines": [{"path": [{"x": 2, "y": 1, "heading": 4}]}],
+            "feedline_edges": [{"from": {"index": 1}, "to": {"index": 5}, "terminal": True}],
             "phases": [
                 {
                     "name": "pre-feedline-routing",
@@ -266,6 +273,8 @@ STAGE_OUTPUTS = [
                         }
                     ],
                     "inner": [],
+                    "feedlines": [],
+                    "couplers": [],
                 }
             ],
             "couplers": [

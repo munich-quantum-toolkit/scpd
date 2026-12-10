@@ -492,11 +492,14 @@ TEST(ConfigValidation, FinalParametersFitTheirRanges) {
   params.coupler_length = 0.0;
   params.coupler_height = -1.0;
   params.coupler_bias = 0.4;
+  params.coupler_max_shortfall = 1.5;
+  params.coupler_shift = -1.0;
+  params.coupler_jog = std::numeric_limits<double>::quiet_NaN();
   const auto problems = validate(config);
   const auto names = [&problems](const std::string& problem) {
     return std::ranges::find(problems, problem) != problems.end();
   };
-  EXPECT_EQ(problems.size(), 16U);
+  EXPECT_EQ(problems.size(), 19U);
   EXPECT_TRUE(names("stages.final: rounds must be at least one"));
   EXPECT_TRUE(names("stages.final: inner_rounds must be at least one"));
   EXPECT_TRUE(
@@ -522,6 +525,10 @@ TEST(ConfigValidation, FinalParametersFitTheirRanges) {
   EXPECT_TRUE(names("stages.final: coupler_length must be positive"));
   EXPECT_TRUE(names("stages.final: coupler_height must be positive"));
   EXPECT_TRUE(names("stages.final: coupler_bias must lie between 0.5 and 1"));
+  EXPECT_TRUE(
+      names("stages.final: coupler_max_shortfall must lie between 0 and 1"));
+  EXPECT_TRUE(names("stages.final: coupler_shift must not be negative"));
+  EXPECT_TRUE(names("stages.final: coupler_jog must be finite"));
 }
 
 } // namespace

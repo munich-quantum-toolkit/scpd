@@ -231,8 +231,37 @@ class FinalParams(object):
             return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
         return 3
 
+    # The share of `[design_rules] target_resonator_length` that the feedline
+    # insertion may leave a resonator short by, its lead included, when it cuts
+    # the resonator at its coupler. From 0 to 1.
+    # FinalParams
+    def CouplerMaxShortfall(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(48))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
+        return 0.3
+
+    # How far the feedline insertion moves the two couplers of a merged pair
+    # off the middle between their resonators, in layout units. Not negative.
+    # FinalParams
+    def CouplerShift(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(50))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
+        return 200.0
+
+    # The straight of the second quarter turn of a jog, which moves a coupler
+    # pad to the side of the place it is fed at, in layout units. Zero offers
+    # no jog.
+    # FinalParams
+    def CouplerJog(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(52))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
+        return 200.0
+
 def FinalParamsStart(builder: flatbuffers.Builder):
-    builder.StartObject(22)
+    builder.StartObject(25)
 
 def Start(builder: flatbuffers.Builder):
     FinalParamsStart(builder)
@@ -369,6 +398,24 @@ def FinalParamsAddRefinementFencePairs(builder: flatbuffers.Builder, refinementF
 def AddRefinementFencePairs(builder: flatbuffers.Builder, refinementFencePairs: int):
     FinalParamsAddRefinementFencePairs(builder, refinementFencePairs)
 
+def FinalParamsAddCouplerMaxShortfall(builder: flatbuffers.Builder, couplerMaxShortfall: float):
+    builder.PrependFloat64Slot(22, couplerMaxShortfall, 0.3)
+
+def AddCouplerMaxShortfall(builder: flatbuffers.Builder, couplerMaxShortfall: float):
+    FinalParamsAddCouplerMaxShortfall(builder, couplerMaxShortfall)
+
+def FinalParamsAddCouplerShift(builder: flatbuffers.Builder, couplerShift: float):
+    builder.PrependFloat64Slot(23, couplerShift, 200.0)
+
+def AddCouplerShift(builder: flatbuffers.Builder, couplerShift: float):
+    FinalParamsAddCouplerShift(builder, couplerShift)
+
+def FinalParamsAddCouplerJog(builder: flatbuffers.Builder, couplerJog: float):
+    builder.PrependFloat64Slot(24, couplerJog, 200.0)
+
+def AddCouplerJog(builder: flatbuffers.Builder, couplerJog: float):
+    FinalParamsAddCouplerJog(builder, couplerJog)
+
 def FinalParamsEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()
 
@@ -403,6 +450,9 @@ class FinalParamsT(object):
         refinementRounds = 2,
         refinementCorridorSpacings = 6,
         refinementFencePairs = 3,
+        couplerMaxShortfall = 0.3,
+        couplerShift = 200.0,
+        couplerJog = 200.0,
     ):
         self.router = router  # type: Optional[str]
         self.corridorSpacings = corridorSpacings  # type: int
@@ -426,6 +476,9 @@ class FinalParamsT(object):
         self.refinementRounds = refinementRounds  # type: int
         self.refinementCorridorSpacings = refinementCorridorSpacings  # type: int
         self.refinementFencePairs = refinementFencePairs  # type: int
+        self.couplerMaxShortfall = couplerMaxShortfall  # type: float
+        self.couplerShift = couplerShift  # type: float
+        self.couplerJog = couplerJog  # type: float
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -472,6 +525,9 @@ class FinalParamsT(object):
         self.refinementRounds = finalParams.RefinementRounds()
         self.refinementCorridorSpacings = finalParams.RefinementCorridorSpacings()
         self.refinementFencePairs = finalParams.RefinementFencePairs()
+        self.couplerMaxShortfall = finalParams.CouplerMaxShortfall()
+        self.couplerShift = finalParams.CouplerShift()
+        self.couplerJog = finalParams.CouplerJog()
 
     # FinalParamsT
     def Pack(self, builder):
@@ -501,5 +557,8 @@ class FinalParamsT(object):
         FinalParamsAddRefinementRounds(builder, self.refinementRounds)
         FinalParamsAddRefinementCorridorSpacings(builder, self.refinementCorridorSpacings)
         FinalParamsAddRefinementFencePairs(builder, self.refinementFencePairs)
+        FinalParamsAddCouplerMaxShortfall(builder, self.couplerMaxShortfall)
+        FinalParamsAddCouplerShift(builder, self.couplerShift)
+        FinalParamsAddCouplerJog(builder, self.couplerJog)
         finalParams = FinalParamsEnd(builder)
         return finalParams

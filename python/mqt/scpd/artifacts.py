@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from .flatbuffers.artifacts.Corridor import CorridorT
     from .flatbuffers.artifacts.DetailWire import DetailWireT
     from .flatbuffers.artifacts.FeedlineChain import FeedlineChainT
+    from .flatbuffers.artifacts.FeedlineEdge import FeedlineEdgeT
     from .flatbuffers.artifacts.FinalPhase import FinalPhaseT
     from .flatbuffers.artifacts.FinalWire import FinalWireT
     from .flatbuffers.artifacts.GridExtent import GridExtentT
@@ -56,7 +57,7 @@ if TYPE_CHECKING:
     from .flatbuffers.geometry.Segment import SegmentT
 
 #: The file identifier that records the schema version, as ``artifacts.fbs`` declares it.
-IDENTIFIER = b"SCP3"
+IDENTIFIER = b"SCP4"
 
 _OUTPUT_TYPES: dict[int, type] = {
     StageOutput.CapacityPlan: CapacityPlanT,
@@ -189,6 +190,8 @@ def _problems(artifact: ArtifactT) -> list[str]:
             problems.extend(f"grid: {problem}" for problem in _grid_problems(output.grid))
         _check_list(output.wires, "wires", _final_wire_problems, problems)
         _check_list(output.inner, "inner", _final_wire_problems, problems)
+        _check_list(output.feedlines, "feedlines", _final_wire_problems, problems)
+        _check_list(output.feedlineEdges, "feedline_edges", _feedline_edge_problems, problems)
         _check_list(output.phases, "phases", _final_phase_problems, problems)
         _check_list(output.couplers, "couplers", _coupler_problems, problems)
         _check_list(output.bridges, "bridges", _bridge_problems, problems)
@@ -306,9 +309,14 @@ def _final_wire_problems(wire: FinalWireT) -> list[str]:
 
 def _final_phase_problems(phase: FinalPhaseT) -> list[str]:
     problems = [] if phase.name else ["name is missing"]
-    for name, wires in (("wires", phase.wires), ("inner", phase.inner)):
+    for name, wires in (("wires", phase.wires), ("inner", phase.inner), ("feedlines", phase.feedlines)):
         _check_list(wires, name, _final_wire_problems, problems)
+    _check_list(phase.couplers, "couplers", _coupler_problems, problems)
     return problems
+
+
+def _feedline_edge_problems(edge: FeedlineEdgeT) -> list[str]:
+    return _missing(edge, (("from_", "from"), ("to", "to")))
 
 
 def _check_list(items: list | None, name: str, check, problems: list[str]) -> None:  # ruff: ignore[missing-type-function-argument]

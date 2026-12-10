@@ -72,16 +72,18 @@ PLANNING_COLORS: dict[str, str] = {
     "corridor": "#2b2b2e",
     "slot": "#55524b",
     "clearance": "#5f5f65",
+    "coupler": "#7b7b80",
 }
 
 #: Every wire of the Detail stage is drawn as a coplanar waveguide: the color of its ground edges and
 #: center conductor, the total width, the width of one edge and the width of the center, in screen
-#: pixels. The keys name the groups: the plain wires and the resonators of the ring, and the wires of
-#: the inner circuit.
+#: pixels. The keys name the groups: the plain wires and the resonators of the ring, the wires of
+#: the inner circuit and the feedline edges of the Final stage.
 CPW: dict[str, tuple[str, float, float, float]] = {
     "wire-signal": ("#4a4a50", 5.0, 0.8, 1.2),
     "wire-resonator": ("#8c8780", 5.0, 0.8, 1.2),
     "wire-inner": ("#4a4a50", 5.0, 0.8, 1.2),
+    "wire-feedline": ("#4a4a50", 5.0, 0.8, 1.2),
 }
 
 #: The color of the gaps of a coplanar waveguide: the substrate.
@@ -408,6 +410,7 @@ def _planning_layers(
             )
         parts.append(f'<g class="l-feedline">{"".join(chains)}</g>')
     _wire_layers(planning, parts, polyline, to_view, stage)
+
     return "".join(parts)
 
 
@@ -443,6 +446,7 @@ def _wire_layers(
         ("wire-signal", planning.wires),
         ("wire-resonator", planning.resonators),
         ("wire-inner", planning.inner_wires),
+        ("wire-feedline", planning.feedline_edges),
     )
     # A zero-length segment gives a one-cell wire a visible round cap.
     kinds = tuple((name, [wire * 2 if len(wire) == 1 else wire for wire in wires]) for name, wires in kinds)
@@ -450,6 +454,10 @@ def _wire_layers(
         # Overlapping bands shade the distance between continuous paths.
         bands = "".join(f'<path d="{polyline(wire)}"/>' for _, wires in kinds for wire in wires)
         parts.append(f'<g class="l-clearance">{bands}</g>')
+    if planning.couplers:
+        # The pads of the couplers, under the wires that run along and off them.
+        pads = "".join(polyline(pad, close=True) for pad in planning.couplers)
+        parts.append(f'<g class="l-coupler"><path d="{pads}"/></g>')
     for name, wires in kinds:
         if not wires:
             continue
@@ -508,6 +516,10 @@ def _planning_style(font: float, clearance: float = 0.0) -> str:
             f"g.l-{name}>path.gap{{stroke:{CPW_GAP};stroke-width:{_number(total - 2 * edge)}}}"
             f"g.l-{name}>path.core{{stroke:{color};stroke-width:{_number(core)}}}"
         )
+    style += (
+        f"g.l-coupler>path{{fill:{PLANNING_COLORS['coupler']};fill-opacity:.9;stroke:{METAL_EDGE};"
+        "stroke-width:1.2;vector-effect:non-scaling-stroke}"
+    )
     if clearance > 0:
         # The band is translucent, so that one band reads at the zoom of a whole chip and an overlap
         # of two reads darker.
@@ -603,6 +615,8 @@ _LAYERS: tuple[tuple[str, str, str], ...] = (
     ("Wires", ".l-wire-signal", CPW["wire-signal"][0]),
     ("Resonators", ".l-wire-resonator", CPW["wire-resonator"][0]),
     ("Inner circuit", ".l-wire-inner", CPW["wire-inner"][0]),
+    ("Feedline edges", ".l-wire-feedline", CPW["wire-feedline"][0]),
+    ("Couplers", ".l-coupler", PLANNING_COLORS["coupler"]),
     ("Launcher slots", ".l-launcher", PLANNING_COLORS["launcher"]),
     ("Feedlines", ".l-feedline", FEEDLINE_COLOR),
     ("Frame", ".x-marks", MUTED),
