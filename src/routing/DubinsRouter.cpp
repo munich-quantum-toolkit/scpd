@@ -624,6 +624,9 @@ void DubinsRouter::buildTables() {
     std::vector<uint32_t> children;
   };
 
+  for (auto& moves : reversed_) {
+    moves.clear();
+  }
   for (uint32_t heading = 0; heading < NUM_HEADINGS; ++heading) {
     auto& tprims = triePrimitives_[heading];
     auto& tpaths = triePaths_[heading];
@@ -686,6 +689,12 @@ void DubinsRouter::buildTables() {
       }
       tp.sweepsOrigin = sweepsOrigin ? 1 : 0;
       tp.endExtra = appended ? 0 : 1;
+      reversed_[tp.exit].push_back(
+          {.dx = p.dx,
+           .dy = p.dy,
+           .heading = static_cast<uint8_t>(heading),
+           .cells = std::vector<CellOffset>(cellsOfMove.begin() + 1,
+                                            cellsOfMove.end())});
       if (cellsOfMove.size() > MAX_TRIE_DEPTH) {
         throw std::invalid_argument(
             "a primitive sweeps more cells than the search tables hold");
@@ -1103,6 +1112,98 @@ Path DubinsRouter::assemble(Path searched, const PathPoint& source,
   return path;
 }
 
+bool DubinsRouter::targetBoxedIn(const RoutingObjective& objective,
+                                 const bool onlyStraight) {
+  const PathPoint& source = objective.source;
+  const PathPoint& target = objective.target;
+  const uint32_t sourceIndex = stateIndex(source.x, source.y, source.heading);
+  const uint32_t targetIndex = stateIndex(target.x, target.y, target.heading);
+  if (sourceIndex == targetIndex) {
+    return false;
+  }
+  const uint32_t stamp = fieldStamp_;
+  const CellRecord* records = records_.data();
+  const auto inWindow = [&](const int64_t x, const int64_t y) {
+    return x >= boxX0_ && y >= boxY0_ && x < boxX0_ + boxW_ &&
+           y < boxY0_ + boxH_;
+  };
+  // A cell a move may use: within the window, and stamped by the field.
+  // Every cell a move from a reached state touches lies within the window,
+  // so a cell outside it belongs to no move the search makes.
+  const auto usable = [&](const int64_t x, const int64_t y) {
+    if (!inWindow(x, y)) {
+      return false;
+    }
+    const CellRecord& r =
+        records[localCell(static_cast<uint32_t>(x), static_cast<uint32_t>(y))];
+    return (r.field >> FIELD_DISTANCE_BITS) == stamp;
+  };
+  // The states the walk reached, as a bit per state of the window. The bits
+  // are cleared again when the walk ends, so that a walk costs the states it
+  // reached and not the window.
+  const std::size_t words =
+      ((static_cast<std::size_t>(boxW_) * boxH_ * NUM_HEADINGS) + 63) / 64;
+  if (probeSeen_.size() < words) {
+    probeSeen_.resize(words, 0);
+  }
+  probeQueue_.clear();
+  const auto reach = [&](const uint32_t index) {
+    uint64_t& word = probeSeen_[index >> 6U];
+    const uint64_t bit = uint64_t{1} << (index & 63U);
+    if ((word & bit) != 0U) {
+      return;
+    }
+    word |= bit;
+    probeQueue_.push_back(index);
+  };
+  const auto finish = [&](const bool boxedIn) {
+    for (const uint32_t index : probeQueue_) {
+      probeSeen_[index >> 6U] = 0;
+    }
+    return boxedIn;
+  };
+  reach(targetIndex);
+  for (std::size_t head = 0; head < probeQueue_.size(); ++head) {
+    if (head >= PROBE_STATES) {
+      return finish(false);
+    }
+    const uint32_t index = probeQueue_[head];
+    const uint32_t exit = index & 7U;
+    // Under `onlyStraight` no move exits on an odd heading, so a state on
+    // one is reached by no move.
+    if (onlyStraight && (exit & 1U) != 0U) {
+      continue;
+    }
+    const auto x = static_cast<int64_t>(scratch_.cellX(index));
+    const auto y = static_cast<int64_t>(scratch_.cellY(index));
+    for (const ReversedMove& move : reversed_[exit]) {
+      const int64_t fromX = x - move.dx;
+      const int64_t fromY = y - move.dy;
+      if (!inWindow(fromX, fromY)) {
+        continue;
+      }
+      bool open = true;
+      for (const CellOffset& cell : move.cells) {
+        if (!usable(fromX + cell.dx, fromY + cell.dy)) {
+          open = false;
+          break;
+        }
+      }
+      if (!open) {
+        continue;
+      }
+      const uint32_t fromIndex =
+          stateIndex(static_cast<uint32_t>(fromX), static_cast<uint32_t>(fromY),
+                     static_cast<Heading>(move.heading));
+      if (fromIndex == sourceIndex) {
+        return finish(false);
+      }
+      reach(fromIndex);
+    }
+  }
+  return finish(true);
+}
+
 template <typename Search> Path DubinsRouter::guarded(Search&& search) {
   Path path = search();
   if (path.empty()) {
@@ -1289,6 +1390,12 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
   // heuristic when the field is the heuristic.
   buildDistanceField(objective.target.x, objective.target.y, false);
   if (!fieldValid_) {
+    return {};
+  }
+  // Under a turn bound the search reports what the bound cut off, which
+  // only the search can tell.
+  if (maxTurns_ < 0 && turnGoals_.empty() &&
+      targetBoxedIn(objective, onlyStraight)) {
     return {};
   }
   const bool useField = heuristic_ == Heuristic::DistanceField;

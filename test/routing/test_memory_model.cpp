@@ -109,16 +109,19 @@ TEST(MemoryModel, TheRoutersOwnGridsAreASmallMultipleOfTheCells) {
   // (the distance field, the two penalties and the crossing rule of the
   // cell) is eight. The crossing constraints and the single-crossing
   // overlay are one each, and both exist only once a caller builds them.
-  // Eleven bytes per cell in total, against the forty-eight of the scratch
-  // and the byte of its reached bits.
+  // The walk that tells a boxed-in target marks the states it reaches in a
+  // bit per state of the window, a byte per cell. Twelve bytes per cell in
+  // total, against the forty-eight of the scratch and the byte of its
+  // reached bits.
   EXPECT_EQ(router.staticProximity().size(), cells);
 }
 
 TEST(MemoryModel, TheBudgetOfTheLargestBenchmarkFitsThreeThreads) {
   // Per cell: forty-eight bytes of scratch and one of its reached bits, one
   // of static proximity, eight of the search record, one of the crossing
-  // constraints and one of the single-crossing overlay.
-  constexpr double perCellPerThread = 48.0 + 1.0 + 1.0 + 8.0 + 1.0 + 1.0;
+  // constraints, one of the single-crossing overlay and one of the walk
+  // that tells a boxed-in target.
+  constexpr double perCellPerThread = 48.0 + 1.0 + 1.0 + 8.0 + 1.0 + 1.0 + 1.0;
   // Shared by every thread: the obstacle mask and the corridor as bits, and
   // the wire proximity as a byte per cell.
   constexpr double perCellShared = 0.125 + 0.125 + 1.0;

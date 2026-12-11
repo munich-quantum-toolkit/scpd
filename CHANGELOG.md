@@ -390,16 +390,19 @@ releases may include breaking changes.
   cleared between searches: 48 bytes per cell where it was 64, and no stamp per
   state. The scratch and the cell records are backed by huge pages where the
   platform grants them on request (`grid::adviseHugePages`), which spares the
-  large chips most of their misses of the translation lookaside buffer. The
-  coupler insertion renders what is left of a resonator once per place, builds
-  each pad of a merged unit once per move, hands out join candidates off a heap
-  and clears its loop detector by stamp; the corridor builder walks its band
-  over a byte map of the box, prices a room a row at a time and judges the
-  meetings of its fences on squared distances. On one thread the Final stage of
-  9q goes from 39.7 s to 15 s, 17q from 44.1 s to 20.5 s, 21q from 148.8 s to 66
-  s, 33q from 187 s to 120 s, 45q from 419 s to 343 s, 57q from 473 s to 365 s
-  and 69q from 1327 s to 1093 s, with the same output byte for byte on every one
-  of them ([#XXX]) ([**@FeldmeierMichael**])
+  large chips most of their misses of the translation lookaside buffer. A search
+  whose target no move can end on, which used to cost the whole corridor at
+  every heading, ends at once: a walk of a few thousand states backward from the
+  target tells it before the search begins. The coupler insertion renders what
+  is left of a resonator once per place, builds each pad of a merged unit once
+  per move, hands out join candidates off a heap and clears its loop detector by
+  stamp; the corridor builder walks its band over a byte map of the box, prices
+  a room a row at a time and judges the meetings of its fences on squared
+  distances. On one thread the Final stage of 9q goes from 39.7 s to 15 s, 17q
+  from 44.1 s to 20.5 s, 21q from 148.8 s to 66 s, 33q from 187 s to 120 s, 45q
+  from 419 s to 343 s, 57q from 473 s to 365 s and 69q from 1327 s to 1093 s,
+  with the same output byte for byte on every one of them ([#XXX])
+  ([**@FeldmeierMichael**])
 - 🔧 The `standing` local check of a chain and the window check of the local SAT
   benchmark no longer route the terminal edges of the other chains: they only
   name the mouths between the chains (`SlotGraph::Wire::standing`); in the

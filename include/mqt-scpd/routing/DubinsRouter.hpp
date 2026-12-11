@@ -451,6 +451,9 @@ private:
   /// No upper bound on the cost of a search: see `setIncumbent`.
   static constexpr uint32_t NO_BOUND = UINT32_MAX;
   static constexpr uint32_t MAX_PRIMITIVES_PER_HEADING = 16;
+  /// How many states the probe of a boxed-in target explores before it
+  /// gives the target up as one with room: see `targetBoxedIn`.
+  static constexpr uint32_t PROBE_STATES = 2048;
   static constexpr uint32_t MAX_TRIE_DEPTH = 60;
 
   static constexpr uint32_t FIELD_DISTANCE_BITS = 22;
@@ -507,6 +510,20 @@ private:
                                         Heading heading) const;
 
   template <typename Search> Path guarded(Search&& search);
+  /// Whether no move can end on the target at its heading from the source,
+  /// so that the free search would exhaust the corridor and find nothing.
+  ///
+  /// A wire whose target sits where no arc arrives — its stub end against
+  /// the fence of a neighbour, say — is the common search that finds
+  /// nothing, and it costs the whole corridor at every heading. The probe
+  /// walks the moves backward from the target over the cells the field
+  /// stamped, with no bound and no turn count, which reaches a superset of
+  /// the states the search could reach; when that walk ends before it
+  /// reaches the source and before `PROBE_STATES` states, the search cannot
+  /// end on the target either. A walk that reaches the source or runs past
+  /// the budget says nothing, and the search runs as it would have.
+  [[nodiscard]] bool targetBoxedIn(const RoutingObjective& objective,
+                                   bool onlyStraight);
   template <bool USE_PENALTY>
   Path searchFree(const RoutingObjective& objective, const PathPoint& source,
                   const PathPoint& target, bool onlyStraight);
@@ -593,6 +610,18 @@ private:
 
   std::array<std::vector<TrieNode>, NUM_HEADINGS> trie_;
   std::array<std::vector<TriePrimitive>, NUM_HEADINGS> triePrimitives_;
+  /// A move of `targetBoxedIn`, walked backward: the primitive of `heading`
+  /// that ends `dx, dy` away on the heading the move is listed under, and
+  /// the cells it needs besides its origin, the end among them.
+  struct ReversedMove {
+    int16_t dx = 0;
+    int16_t dy = 0;
+    uint8_t heading = 0;
+    std::vector<CellOffset> cells;
+  };
+  std::array<std::vector<ReversedMove>, NUM_HEADINGS> reversed_;
+  std::vector<uint64_t> probeSeen_;
+  std::vector<uint32_t> probeQueue_;
   /// The cells of each primitive in the order its trie visits them: the
   /// swept cells and the end, without the origin. Indexed like
   /// `triePrimitives_`.

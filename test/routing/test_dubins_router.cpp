@@ -138,6 +138,28 @@ TEST(DubinsRouter, AnUnreachableTargetGivesAnEmptyPath) {
   EXPECT_TRUE(f.router.route(ACROSS).empty());
 }
 
+TEST(DubinsRouter, ATargetNoMoveCanArriveOnEndsTheSearchAtOnce) {
+  Fixture f;
+  // A wall just west of the target's stub end, across every row an arc
+  // that ends eastward on the target could sweep, with the ends of the wall
+  // open: the target cell is reachable from the east, but no move ends on
+  // it at its heading.
+  const uint32_t stubEnd = ACROSS.target.x - 10;
+  f.block(stubEnd - 12, ACROSS.target.y - 12, stubEnd - 1,
+          ACROSS.target.y + 12);
+  EXPECT_TRUE(f.router.route(ACROSS).empty());
+  // The search finds that out before it exhausts the corridor: it expands
+  // fewer states than the corridor has cells.
+  EXPECT_LT(f.router.lastSearchExpansions(), 1000U);
+  // The same wall with a gap in front of the stub end leaves a way.
+  for (uint32_t x = stubEnd - 12; x < stubEnd; ++x) {
+    f.corridor.setCell(x, ACROSS.target.y, false);
+    f.obstacles.setCell(x, ACROSS.target.y, false);
+  }
+  f.router.attachCorridor(&f.corridor);
+  EXPECT_FALSE(f.router.route(ACROSS).empty());
+}
+
 /// A router that routes one corridor after another finds, for the last of
 /// them, the way a fresh router finds, whether or not the static proximity
 /// changed between the two.
