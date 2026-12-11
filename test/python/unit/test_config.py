@@ -103,6 +103,11 @@ rounds = 6
 corridor_spacings = 3
 obstacle_penalty_reach = 90.0
 
+[stages.final]
+refinement_rounds = 0
+refinement_corridor_spacings = 4
+refinement_fence_pairs = 1
+
 [run]
 stop_after = "assign"
 """
@@ -378,6 +383,9 @@ def test_the_stage_and_bridge_sections_round_trip_through_the_core_bytes() -> No
     assert back.stages.solver is not None
     assert back.stages.solver.backend == "highs"
     assert back.stages.solver.threads == 4
+    final = back.stages.final
+    assert final is not None
+    assert (final.refinementRounds, final.refinementCorridorSpacings, final.refinementFencePairs) == (0, 4, 1)
     assert back.run is not None
     assert back.run.stopAfter == "assign"
 

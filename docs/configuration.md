@@ -283,21 +283,21 @@ a Corridor failure.
 | `inner_rounds`                  | `4`       | Maximum number of sweeps over the wires of the inner circuit; at least one                                                          |
 | `max_relaxation`                | `6`       | Maximum number of levels of the relaxation in each direction; `0` turns it off; at most 1000, and the disc limit below may set less |
 | `bend_penalty_norm`             | `2.5`     | The price of one eighth turn, as a share of the width plus the height of the router grid; at most 65535 after scaling; not negative |
-| `wire_proximity_penalty_norm`   | `0.00125` | The price of a cell outside the lane of a wire or at a room edge, as the same share, at most 127 after scaling; not negative        |
+| `wire_proximity_penalty_norm`   | `0.00125` | Maximum penalty for leaving the lane or approaching a wall, as the same share, at most 127 after scaling; not negative              |
 | `static_proximity_penalty_norm` | `0.00033` | The price of a cell next to the artwork, as the same share, at most 127 after scaling; not negative                                 |
 | `obstacle_penalty_reach`        | `100.0`   | How far the price of running next to the artwork reaches, in layout units; `0` turns it off                                         |
 | `length_point_clearance`        | `400.0`   | How far a ring neighbor keeps away from the length point of a resonator, in layout units; `0` turns it off                          |
 | `length_point_band`             | `0.1`     | How far a length point reaches along its resonator, as a share of `target_resonator_length`; from 0 to 1                            |
-| `length_point_price`            | `48`      | The price of a cell next to a length point for the wires the recovery and the refinement search again; at most 4000                 |
+| `length_point_price`            | `48`      | Penalty near a length point during recovery and refinement retries; at most 4000                                                    |
 | `length_point_pairs`            | `2`       | How many ring neighbors to each side a priced length point holds off; at least one                                                  |
 | `coupler_length`                | `200.0`   | The length of the coupler body along the feedline, in layout units; positive                                                        |
 | `coupler_height`                | `26.0`    | The height of the coupler body across the feedline, in layout units; positive                                                       |
 | `coupler_bias`                  | `0.98`    | The share of `target_resonator_length` that the coupler leaves between itself and the qubit; from 0.5 to 1                          |
 | `router_cell_size`              | `10.0`    | The cell size of the router grid, in layout units; positive                                                                         |
 | `router_grid_snap`              | `50.0`    | The pitch of the lattice that the router grid lies on, in layout units; `0` or a whole multiple of `router_cell_size`               |
-| `refinement_rounds`             | `2`       | Number of sweeps of the refinement over the wires of the ring; `0` turns the refinement off                                         |
-| `refinement_corridor_spacings`  | `6`       | How far a wire of the ring may move to either side of its way in the refinement, in wire spacings; at least one                     |
-| `refinement_fence_pairs`        | `3`       | How many ring neighbors to each side fence a wire in the refinement; at least one                                                   |
+| `refinement_rounds`             | `2`       | Number of refinement sweeps over the ring; `0` turns refinement off                                                                 |
+| `refinement_corridor_spacings`  | `6`       | Width of the refinement band on each side of the path, in wire spacings; at least one                                               |
+| `refinement_fence_pairs`        | `3`       | Number of ring neighbors on each side that fence the refinement search; at least one                                                |
 
 Final draws every wire as a sequence of moves with a bend radius of five router
 cells, on the router grid of `router_cell_size` layout units. With snapping
@@ -363,30 +363,24 @@ length. The wires that the ring leaves without a way are searched once more with
 the length points priced at up to `length_point_price` instead of closed, for
 `length_point_pairs` ring neighbors to each side.
 
-The second phase, `pre-feedline-refinement`, sweeps the wires of the ring again
-for `refinement_rounds` rounds, forward and backward in turn, and releases no
-wire. Each wire gets one search inside a band of `refinement_corridor_spacings`
-wire spacings around its way. The `refinement_fence_pairs` nearest ring
-neighbors of the wire to each side fence the search, and the length points of
-its two ring neighbors stay closed. The room of the wire is the part of the band
-that the fences, the artwork and the closed length points leave open. The wires
-of the inner circuit and the ring wires beyond the fenced ones do not bound the
-room. A cell costs up to the price that `wire_proximity_penalty_norm` sets:
-nothing in the middle of the room and the full price at its edge, so that a wire
-moves to the middle of its room. The edge of the band is also an edge of the
-room, so a wider band lets a wire move farther in one round. When
-`length_point_clearance` and `length_point_price` are not zero, a wire that
-finds no way is searched once more with the length points priced. In each round,
-a resonator that has no way long enough yet is searched once more without the
-price of the room when the way found has no room for its meander. That search
-keeps the length points as the search before left them, closed or priced. A wire
-takes the way found only when that way comes within `min_wire_spacing` of other
-wires in no more cells than the way it had, and only of wires that the way it
-had came within `min_wire_spacing` of. At spacing below one router cell, the
-refinement also checks for crossing diagonals. It keeps the old way if the new
-way adds crossings or crosses a wire the old way did not cross.
-`refinement_rounds = 0` turns the phase off, and the artifact then holds the
-snapshot of the first phase alone.
+The optional `pre-feedline-refinement` phase centers routed ring wires in the
+space available to them. It alternates forward and backward sweeps for
+`refinement_rounds` rounds. Set this to `0` to keep only the routing phase and
+its snapshot.
+
+Each search stays within `refinement_corridor_spacings` wire spacings of the
+current path. The nearest `refinement_fence_pairs` neighbors on each side, the
+artwork and the two adjacent length points limit the open space. The penalty is
+zero at local maxima of the distance to a wall and rises toward the walls, up to
+the limit set by `wire_proximity_penalty_norm`.
+
+If the search fails and length points have both a clearance and a price, the
+router retries with priced length points. If a short resonator still cannot fit
+its meander, the router retries without the centering penalty.
+
+Refinement keeps the old path if the new one would violate `min_wire_spacing` in
+more cells or with a new wire. Below one cell of spacing, it also rejects paths
+that increase the number of diagonal crossings or cross a new wire.
 
 Final checks `min_wire_spacing` between the occupied cell centers of different
 wires on the router grid. The check uses the smaller cell dimension to convert

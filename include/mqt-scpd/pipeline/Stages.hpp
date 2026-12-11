@@ -267,12 +267,7 @@ public:
  * leaves a snapshot of the wires in the artifact. The first phase routes the
  * wires before any feedline stands: the inner circuit, then the ring, with a
  * meander in every resonator that is shorter than the target length. The
- * second phase refines the ring: it draws every wire of the ring again, priced
- * by the room around it, and keeps a new way only when that way comes within
- * the wire spacing of other wires in no more cells than the old one and of no
- * wire that the old one kept clear of. At spacing below one router cell,
- * the new way can neither add crossings nor cross a wire the old way did
- * not cross.
+ * optional second phase centers the ring wires in the available space.
  */
 class MQT_SCPD_PIPELINE_EXPORT IFinalRouter {
 public:

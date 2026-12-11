@@ -234,19 +234,17 @@ could not route through the partitions. Detail counts connections with a
 corridor and inner connections that have no path, and wires that come within the
 wire clearance of another wire. The result of Detail shows the two counts as
 `unrouted` and `too close`. Final reports one entry per phase it ran, labeled
-with the name of the phase, `pre-feedline-routing` and
-`pre-feedline-refinement`. Its result and each phase entry show how many wires
-have a way, how many resonators are `short` and how many wires are `bad`. A bad
-wire has no way of its own, comes within `min_wire_spacing` of another wire, or
-meets itself; Final counts the bad wires as its fails. A short resonator is no
-fail. With `-v`, Final reports every pass, such as `inner routing`,
-`outer routing`, `outer recovery` and `outer refinement`, with one entry per
-round and one closing entry with `unrouted`, `open`, `short` and `bad`, and with
-`meeting itself` when a wire meets itself. In a round of a routing pass, an open
-wire is one that a neighbor released and the round has not drawn again. A round
-of the refinement counts the wires that took another way as `moved`. Its `open`
-and the `open` of a closing entry count the wires that come within the wire
-spacing of another wire.
+`pre-feedline-routing` and, when enabled, `pre-feedline-refinement`. Each phase
+and the final result show how many wires have a path, how many resonators are
+`short` and how many wires are `bad`. A wire is bad if it has no path, violates
+`min_wire_spacing` or meets itself. A short resonator alone does not count as a
+failure.
+
+With `-v`, Final reports each pass and round. During routing, `open` counts
+released wires that still need a path. During refinement and at the end of a
+pass, `open` counts wires that violate spacing. Refinement also reports how many
+wires changed paths as `moved`. Each pass ends with `unrouted`, `open`, `short`,
+`bad` and, when applicable, `meeting itself`.
 
 ### Stage Marks
 

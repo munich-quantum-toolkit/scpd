@@ -99,22 +99,12 @@ finalProblems(const ChipT& chip, const ConfigT& config);
  * search by `length_point_clearance`. The wires that the sweep leaves without
  * a way are searched again with the length points priced rather than closed.
  *
- * The second phase, the pre-feedline refinement, sweeps the wires of the ring
- * again for `refinement_rounds` rounds, inside a band of
- * `refinement_corridor_spacings` wire spacings around the way each wire has.
- * The `refinement_fence_pairs` nearest ring neighbors of the wire to each side
- * fence the search, and the length points of its two ring neighbors stay
- * closed. Each cell costs more the closer it lies to the edge of the room
- * that the band, the fences, the artwork and the closed length points leave,
- * so that a wire moves to the middle of its room. A wire that finds no way is
- * searched once more with the length points priced, when they have a
- * clearance and a price. A resonator that has no way long enough yet is
- * searched once more without the price of the room when the way found has no
- * room for its meander. A wire takes the way found only when it comes within
- * the wire spacing of other wires in no more cells than the way it had, and
- * only of wires the old way came within the wire spacing of. At spacing
- * below one router cell, a new way can neither add crossings nor cross a
- * wire the old way did not cross.
+ * The optional pre-feedline refinement centers routed ring wires within a
+ * band of `refinement_corridor_spacings` wire spacings. The nearest
+ * `refinement_fence_pairs` neighbors on each side fence the search.
+ * Each of the `refinement_rounds` sweeps preserves fitted resonators and
+ * rejects paths that violate spacing in more cells or with a new wire.
+ * Below one cell of spacing, the same checks apply to diagonal crossings.
  *
  * A wire fails when it has no way of its own, when its way comes within
  * `[design_rules] min_wire_spacing` of another wire, or when its way meets
