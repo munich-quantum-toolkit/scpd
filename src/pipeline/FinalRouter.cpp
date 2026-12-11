@@ -3183,9 +3183,8 @@ public:
       if (constraints.empty() || constraints.maskAt(x, y) == 0U) {
         return true;
       }
-      return own.has_value() &&
-             std::hypot(static_cast<double>(x) - own->x,
-                        static_cast<double>(y) - own->y) <= reach;
+      return own.has_value() && within(static_cast<double>(x) - own->x,
+                                       static_cast<double>(y) - own->y, reach);
     };
     options.bendPrice = MEANDER_BEND_PRICE;
     options.alternatives = tuning_.meanderRipupAlternatives;
@@ -3775,8 +3774,8 @@ public:
     for (std::size_t at = 0; at < wire.way.size(); ++at) {
       const auto& point = wire.way[at];
       if (own.has_value() &&
-          std::hypot(static_cast<double>(point.x) - own->x,
-                     static_cast<double>(point.y) - own->y) <= couplerReach()) {
+          within(static_cast<double>(point.x) - own->x,
+                 static_cast<double>(point.y) - own->y, couplerReach())) {
         continue;
       }
       // On the heading the way arrives with as well, which is what the
@@ -3803,8 +3802,8 @@ public:
     for (std::size_t at = 0; at < wire.way.size(); ++at) {
       const auto& point = wire.way[at];
       if (own.has_value() &&
-          std::hypot(static_cast<double>(point.x) - own->x,
-                     static_cast<double>(point.y) - own->y) <= couplerReach()) {
+          within(static_cast<double>(point.x) - own->x,
+                 static_cast<double>(point.y) - own->y, couplerReach())) {
         continue;
       }
       const auto arrived = at == 0 ? point.heading : wire.way[at - 1].heading;
@@ -9707,12 +9706,10 @@ public:
       const auto around =
           couplerReach() + static_cast<double>(tuning_.clearance);
       const auto nearAnEnd = [&](const std::int64_t x, const std::int64_t y) {
-        return std::hypot(static_cast<double>(x) - objective.source.x,
-                          static_cast<double>(y) - objective.source.y) <=
-                   around ||
-               std::hypot(static_cast<double>(x) - objective.target.x,
-                          static_cast<double>(y) - objective.target.y) <=
-                   around;
+        return within(static_cast<double>(x) - objective.source.x,
+                      static_cast<double>(y) - objective.source.y, around) ||
+               within(static_cast<double>(x) - objective.target.x,
+                      static_cast<double>(y) - objective.target.y, around);
       };
       // The coupler box, for an edge between two couplers.
       const bool inBox = !edge.terminal && !couplerBox_.empty();
@@ -27898,50 +27895,17 @@ private:
   /// violation as anywhere else.
   [[nodiscard]] bool meetAt(const Wire& one, const Wire& two, const double x,
                             const double y, const bool onLead = true) const {
-    const auto link = static_cast<double>(tuning_.clearance);
-    const auto reach = 1.5 * link;
-    // A resonator and the feedline edges of its own coupler run beside each
-    // other along the coupler on purpose: that is the coupling. Everything
-    // within the coupler's reach of its anchor belongs to that meeting, as
-    // far as `meetingReach` lets it.
-    if (const auto shared = sharedCoupler(one, two); shared != NO_OWNER) {
-      const auto& anchor = couplers_[shared].anchor;
-      if (std::hypot(x - anchor.x, y - anchor.y) <=
-          meetingReach(one, two, onLead)) {
-        return true;
-      }
-      // An edge and the resonator of its coupler meet along the edge's run
-      // out of its port on the pad (`runOutOf`), so that the resonator's
-      // clearance does not close the edge's stub and first moves; anywhere
-      // else the edge keeps the rule from the resonator, its lead's end
-      // included (user, 2026-10-13).
-      if (feedlinePass_ && one.feedline != two.feedline &&
-          !(one.resonator && onLead)) {
-        const auto& edge = one.feedline ? one : two;
-        if (const auto run = runOutOf(edge, shared);
-            run.has_value() && run->distanceTo(x, y) <= link) {
-          return true;
-        }
-      }
-    }
-    const std::array<const PathPoint*, 2> mine{&one.objective.source,
-                                               &one.objective.target};
-    const std::array<const PathPoint*, 2> theirs{&two.objective.source,
-                                                 &two.objective.target};
-    for (const auto* const a : mine) {
-      for (const auto* const b : theirs) {
-        const auto apart = std::hypot(static_cast<double>(a->x) - b->x,
-                                      static_cast<double>(a->y) - b->y);
-        if (apart > link) {
-          continue;
-        }
-        if (std::hypot(x - a->x, y - a->y) <= reach ||
-            std::hypot(x - b->x, y - b->y) <= reach) {
-          return true;
-        }
-      }
-    }
-    return false;
+    return meetingOf(one, two, onLead).holds(x, y);
+  }
+
+  /// Whether a point lies within `reach` of a cell: the squared distance
+  /// against the squared reach. For a point on a cell or midway between two
+  /// cells and a reach of whole or half cells, both squares are exact in a
+  /// double and differ, when they differ, by a quarter at least; so this is
+  /// what `std::hypot(dx, dy) <= reach` says, without the square root.
+  [[nodiscard]] static bool within(const double dx, const double dy,
+                                   const double reach) {
+    return (dx * dx) + (dy * dy) <= reach * reach;
   }
 
   /// The straight run of an edge out of its port at a coupler: from the
@@ -27991,6 +27955,83 @@ private:
                   .dy = v.dy,
                   .steps = static_cast<std::int64_t>(stub) +
                            static_cast<std::int64_t>(tuning_.clearance)};
+  }
+
+  /// Where two wires meet, laid out once for the pair (`meetingOf`) so that
+  /// a fence can ask it of every cell (`holds`) for the cost of a few
+  /// multiplications a cell, where `meetAt` lays it out again each time.
+  struct Meeting {
+    /// The anchor of the coupler the two share, if any, and how far the
+    /// meeting round it reaches (`meetingReach`).
+    std::optional<PathPoint> anchor;
+    double anchorReach = 0.0;
+    /// The run of an edge out of its port at that coupler, along which the
+    /// edge meets its resonator (`runOutOf`), and the rule it holds within.
+    std::optional<RunOut> run;
+    double link = 0.0;
+    /// The terminals of the two wires that stand within the rule of a
+    /// terminal of the other, and how far the meeting round each reaches.
+    std::array<PathPoint, 8> ends{};
+    std::size_t endCount = 0;
+    double endReach = 0.0;
+
+    /// Whether a place belongs to the meeting.
+    [[nodiscard]] bool holds(const double x, const double y) const {
+      if (anchor.has_value()) {
+        if (within(x - anchor->x, y - anchor->y, anchorReach)) {
+          return true;
+        }
+        if (run.has_value() && run->distanceTo(x, y) <= link) {
+          return true;
+        }
+      }
+      for (std::size_t at = 0; at < endCount; ++at) {
+        if (within(x - ends[at].x, y - ends[at].y, endReach)) {
+          return true;
+        }
+      }
+      return false;
+    }
+  };
+
+  /// The meeting of two wires: `meetAt`, laid out.
+  [[nodiscard]] Meeting meetingOf(const Wire& one, const Wire& two,
+                                  const bool onLead = true) const {
+    Meeting meeting;
+    meeting.link = static_cast<double>(tuning_.clearance);
+    meeting.endReach = 1.5 * meeting.link;
+    // A resonator and the feedline edges of its own coupler run beside each
+    // other along the coupler on purpose: that is the coupling. Everything
+    // within the coupler's reach of its anchor belongs to that meeting, as
+    // far as `meetingReach` lets it.
+    if (const auto shared = sharedCoupler(one, two); shared != NO_OWNER) {
+      meeting.anchor = couplers_[shared].anchor;
+      meeting.anchorReach = meetingReach(one, two, onLead);
+      // An edge and the resonator of its coupler meet along the edge's run
+      // out of its port on the pad (`runOutOf`), so that the resonator's
+      // clearance does not close the edge's stub and first moves; anywhere
+      // else the edge keeps the rule from the resonator, its lead's end
+      // included (user, 2026-10-13).
+      if (feedlinePass_ && one.feedline != two.feedline &&
+          !(one.resonator && onLead)) {
+        meeting.run = runOutOf(one.feedline ? one : two, shared);
+      }
+    }
+    const std::array<const PathPoint*, 2> mine{&one.objective.source,
+                                               &one.objective.target};
+    const std::array<const PathPoint*, 2> theirs{&two.objective.source,
+                                                 &two.objective.target};
+    for (const auto* const a : mine) {
+      for (const auto* const b : theirs) {
+        if (!within(static_cast<double>(a->x) - b->x,
+                    static_cast<double>(a->y) - b->y, meeting.link)) {
+          continue;
+        }
+        meeting.ends[meeting.endCount++] = *a;
+        meeting.ends[meeting.endCount++] = *b;
+      }
+    }
+    return meeting;
   }
 
   /// Open the straight run out of each port of an edge at a coupler (user,
@@ -29340,26 +29381,19 @@ private:
     const auto& stencil = clearanceStencil_;
     const auto width = static_cast<std::int64_t>(scene_.router.width);
     const auto height = static_cast<std::int64_t>(scene_.router.height);
-    const bool meeting = couldMeet(wire, other);
-    // What the search draws of a resonator starts where its lead ends.
-    const bool onLead = !wire.resonator;
-    if (!meeting) {
-      alongDisc(cells, stencil,
-                [&](const std::int64_t x, const std::int64_t y) {
-                  const auto cell = static_cast<std::size_t>((y * width) + x);
-                  if (meeting && field_.owner(cell) != other.key &&
-                      meetAt(wire, other, static_cast<double>(x),
-                             static_cast<double>(y), onLead)) {
-                    return;
-                  }
-                  corridor_.set(cell, true);
-                });
+    if (!couldMeet(wire, other)) {
+      alongDisc(
+          cells, stencil, [&](const std::int64_t x, const std::int64_t y) {
+            corridor_.set(static_cast<std::size_t>((y * width) + x), true);
+          });
       return;
     }
     // Where the two may meet, a cell stays open only when every pair it
     // forms with a cell of the other wire within the rule meets, judged at
     // the middle of the pair as `conflictsIn` judges the laid way: the
-    // search may then draw no way the count holds against it.
+    // search may then draw no way the count holds against it. What the
+    // search draws of a resonator starts where its lead ends.
+    const auto meeting = meetingOf(wire, other, !wire.resonator);
     for (const auto& point : cells) {
       for (const auto& [dx, dy] : stencil.full) {
         const auto x = static_cast<std::int64_t>(point.x) + dx;
@@ -29369,8 +29403,8 @@ private:
         }
         const auto cell = static_cast<std::size_t>((y * width) + x);
         if (field_.owner(cell) != other.key &&
-            meetAt(wire, other, static_cast<double>(point.x) + (0.5 * dx),
-                   static_cast<double>(point.y) + (0.5 * dy), onLead)) {
+            meeting.holds(static_cast<double>(point.x) + (0.5 * dx),
+                          static_cast<double>(point.y) + (0.5 * dy))) {
           continue;
         }
         corridor_.set(cell, true);
@@ -29436,10 +29470,11 @@ private:
     const auto& stencil = stencilFor(k);
     const auto width = static_cast<std::int64_t>(scene_.router.width);
     const bool meeting = couldMeet(wire, other);
+    const auto meets = meetingOf(wire, other);
     alongDisc(kept, stencil, [&](const std::int64_t x, const std::int64_t y) {
       const auto cell = static_cast<std::size_t>((y * width) + x);
       if (meeting && field_.owner(cell) != other.key &&
-          meetAt(wire, other, static_cast<double>(x), static_cast<double>(y))) {
+          meets.holds(static_cast<double>(x), static_cast<double>(y))) {
         return;
       }
       corridor_.set(cell, true);
@@ -29683,6 +29718,7 @@ private:
                 });
     }
     const bool meeting = couldMeet(wire, other);
+    const auto meets = meetingOf(wire, other);
     for (std::int64_t y = minY; y <= maxY; ++y) {
       for (std::int64_t x = minX; x <= maxX; ++x) {
         const auto steps =
@@ -29692,8 +29728,7 @@ private:
         }
         const auto cell = static_cast<std::size_t>((y * width) + x);
         if (meeting && field_.owner(cell) != other.key &&
-            meetAt(wire, other, static_cast<double>(x),
-                   static_cast<double>(y))) {
+            meets.holds(static_cast<double>(x), static_cast<double>(y))) {
           continue;
         }
         const auto add = (price * static_cast<std::uint32_t>(steps)) /
@@ -29753,8 +29788,8 @@ private:
     for (const auto* const a : {&one.objective.source, &one.objective.target}) {
       for (const auto* const b :
            {&two.objective.source, &two.objective.target}) {
-        if (std::hypot(static_cast<double>(a->x) - b->x,
-                       static_cast<double>(a->y) - b->y) <= link) {
+        if (within(static_cast<double>(a->x) - b->x,
+                   static_cast<double>(a->y) - b->y, link)) {
           return true;
         }
       }
