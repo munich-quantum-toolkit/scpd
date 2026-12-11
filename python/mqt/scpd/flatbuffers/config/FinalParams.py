@@ -204,8 +204,35 @@ class FinalParams(object):
             return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
         return 50.0
 
+    # Sweeps of the pre-feedline refinement over the wires of the ring,
+    # alternating forward and backward. Zero turns the refinement off.
+    # FinalParams
+    def RefinementRounds(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(42))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
+        return 2
+
+    # How far a wire of the ring may move to either side of its way in the
+    # refinement, in wire spacings. At least one.
+    # FinalParams
+    def RefinementCorridorSpacings(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(44))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
+        return 6
+
+    # How many ring neighbors to each side fence a wire in the refinement. At
+    # least one.
+    # FinalParams
+    def RefinementFencePairs(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(46))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
+        return 3
+
 def FinalParamsStart(builder: flatbuffers.Builder):
-    builder.StartObject(19)
+    builder.StartObject(22)
 
 def Start(builder: flatbuffers.Builder):
     FinalParamsStart(builder)
@@ -324,6 +351,24 @@ def FinalParamsAddRouterGridSnap(builder: flatbuffers.Builder, routerGridSnap: f
 def AddRouterGridSnap(builder: flatbuffers.Builder, routerGridSnap: float):
     FinalParamsAddRouterGridSnap(builder, routerGridSnap)
 
+def FinalParamsAddRefinementRounds(builder: flatbuffers.Builder, refinementRounds: int):
+    builder.PrependUint32Slot(19, refinementRounds, 2)
+
+def AddRefinementRounds(builder: flatbuffers.Builder, refinementRounds: int):
+    FinalParamsAddRefinementRounds(builder, refinementRounds)
+
+def FinalParamsAddRefinementCorridorSpacings(builder: flatbuffers.Builder, refinementCorridorSpacings: int):
+    builder.PrependUint32Slot(20, refinementCorridorSpacings, 6)
+
+def AddRefinementCorridorSpacings(builder: flatbuffers.Builder, refinementCorridorSpacings: int):
+    FinalParamsAddRefinementCorridorSpacings(builder, refinementCorridorSpacings)
+
+def FinalParamsAddRefinementFencePairs(builder: flatbuffers.Builder, refinementFencePairs: int):
+    builder.PrependUint32Slot(21, refinementFencePairs, 3)
+
+def AddRefinementFencePairs(builder: flatbuffers.Builder, refinementFencePairs: int):
+    FinalParamsAddRefinementFencePairs(builder, refinementFencePairs)
+
 def FinalParamsEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()
 
@@ -355,6 +400,9 @@ class FinalParamsT(object):
         couplerBias = 0.98,
         routerCellSize = 10.0,
         routerGridSnap = 50.0,
+        refinementRounds = 2,
+        refinementCorridorSpacings = 6,
+        refinementFencePairs = 3,
     ):
         self.router = router  # type: Optional[str]
         self.corridorSpacings = corridorSpacings  # type: int
@@ -375,6 +423,9 @@ class FinalParamsT(object):
         self.couplerBias = couplerBias  # type: float
         self.routerCellSize = routerCellSize  # type: float
         self.routerGridSnap = routerGridSnap  # type: float
+        self.refinementRounds = refinementRounds  # type: int
+        self.refinementCorridorSpacings = refinementCorridorSpacings  # type: int
+        self.refinementFencePairs = refinementFencePairs  # type: int
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -418,6 +469,9 @@ class FinalParamsT(object):
         self.couplerBias = finalParams.CouplerBias()
         self.routerCellSize = finalParams.RouterCellSize()
         self.routerGridSnap = finalParams.RouterGridSnap()
+        self.refinementRounds = finalParams.RefinementRounds()
+        self.refinementCorridorSpacings = finalParams.RefinementCorridorSpacings()
+        self.refinementFencePairs = finalParams.RefinementFencePairs()
 
     # FinalParamsT
     def Pack(self, builder):
@@ -444,5 +498,8 @@ class FinalParamsT(object):
         FinalParamsAddCouplerBias(builder, self.couplerBias)
         FinalParamsAddRouterCellSize(builder, self.routerCellSize)
         FinalParamsAddRouterGridSnap(builder, self.routerGridSnap)
+        FinalParamsAddRefinementRounds(builder, self.refinementRounds)
+        FinalParamsAddRefinementCorridorSpacings(builder, self.refinementCorridorSpacings)
+        FinalParamsAddRefinementFencePairs(builder, self.refinementFencePairs)
         finalParams = FinalParamsEnd(builder)
         return finalParams

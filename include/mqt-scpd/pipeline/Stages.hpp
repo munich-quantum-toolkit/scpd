@@ -266,7 +266,8 @@ public:
  * on the path that the Detail stage drew and runs in phases. Each phase
  * leaves a snapshot of the wires in the artifact. The first phase routes the
  * wires before any feedline stands: the inner circuit, then the ring, with a
- * meander in every resonator that is shorter than the target length.
+ * meander in every resonator that is shorter than the target length. The
+ * optional second phase centers the ring wires in the available space.
  */
 class MQT_SCPD_PIPELINE_EXPORT IFinalRouter {
 public:

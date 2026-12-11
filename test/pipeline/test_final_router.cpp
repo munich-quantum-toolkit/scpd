@@ -11,8 +11,8 @@
 // The Final stage on the two-qubit fixture: the wires it promises the later
 // stages, which is that every wire runs over neighboring cells of the router
 // grid from its feed to its target and keeps the wire spacing from every other
-// wire; the verdicts it holds against a wire; the snapshot of its first phase;
-// and what it reports.
+// wire; the verdicts it holds against a wire; the snapshots of its phases; and
+// what it reports.
 
 #include "MiniFixture.hpp"
 #include "mqt-scpd/flatbuffers/artifacts.hpp"
@@ -37,6 +37,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -49,9 +50,15 @@ namespace mqt::scpd::pipeline {
 namespace {
 
 using flatbuffers::artifacts::ArtifactT;
+using flatbuffers::artifacts::DetailWireT;
 using flatbuffers::artifacts::FinalVerdict;
 using flatbuffers::artifacts::FinalWireT;
+using flatbuffers::artifacts::GridExtentT;
 using flatbuffers::design::AssignedRole;
+using flatbuffers::design::ConnectionT;
+using flatbuffers::design::PortT;
+using flatbuffers::design::UnassignedRole;
+using flatbuffers::geometry::Point;
 
 /// What the stages before the final router make of the fixture.
 struct Planned {
@@ -267,11 +274,14 @@ TEST(FinalRouter, RunsEveryWireOverNeighboringCellsFromItsFeedToItsTarget) {
   }
 }
 
-TEST(FinalRouter, KeepsTheWireSpacingBetweenWiresThatDoNotMeet) {
-  const auto planned = planMini();
-  const auto routing = routeMini(planned);
+/// Check every pair, including the spacing exemption at shared ends.
+void expectTheWireSpacing(const ConfigT& config,
+                          const bool expectMeeting = false) {
+  bool metAtEnds = false;
+  const auto planned = planMini(config);
+  const auto routing = routeMini(planned, {}, config);
   const auto router = gridOf(routing);
-  const auto spacing = test::miniConfig().rules->min_wire_spacing /
+  const auto spacing = config.rules->min_wire_spacing /
                        std::min(router.cellWidth, router.cellHeight);
   const auto wires = wiresOf(routing);
   // Two wires meet where an end of one lies within the clearance of an end
@@ -294,6 +304,7 @@ TEST(FinalRouter, KeepsTheWireSpacingBetweenWiresThatDoNotMeet) {
           }
         }
       }
+      metAtEnds |= !meetings.empty();
       for (const auto& p : one) {
         for (const auto& q : two) {
           const auto dx = static_cast<double>(p.x()) - q.x();
@@ -314,6 +325,176 @@ TEST(FinalRouter, KeepsTheWireSpacingBetweenWiresThatDoNotMeet) {
       }
     }
   }
+  if (expectMeeting) {
+    EXPECT_TRUE(metAtEnds);
+  }
+}
+
+TEST(FinalRouter, KeepsTheWireSpacingBetweenWiresThatDoNotMeet) {
+  expectTheWireSpacing(test::miniConfig());
+}
+
+TEST(FinalRouter, KeepsTheWireSpacingWhereTheEndsOfWiresMeet) {
+  // At this spacing, the ends of ring neighbors lie within the clearance of
+  // each other, so the wires meet there.
+  auto config = test::miniConfig();
+  config.rules->min_wire_spacing = 600.0;
+  expectTheWireSpacing(config, true);
+}
+
+TEST(FinalRouter, KeepsTheWireSpacingWithoutTheProximityPrice) {
+  // The fences of the ring neighbors keep the spacing. The proximity price
+  // only steers a way within the room the fences leave.
+  auto config = test::miniConfig();
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  config.stages->final->wire_proximity_penalty_norm = 0.0;
+  expectTheWireSpacing(config);
+}
+
+/// A single ring wire with a prescribed Detail path.
+struct RingPlan : Planned {
+  void port(const std::string_view label, const Point center,
+            const double orientation, const UnassignedRole role) {
+    auto entry = std::make_unique<PortT>();
+    entry->label = label;
+    entry->center = center;
+    entry->orientation = orientation;
+    entry->role = role;
+    chip.ports.push_back(std::move(entry));
+  }
+
+  grid::GridMetrics grid{};
+
+  void prepare(const ConfigT& config, const double size,
+               const AssignedRole targetRole) {
+    // Set the grid bounds beyond the wire paths.
+    for (const double at : {0.0, size}) {
+      auto obstacle = std::make_unique<flatbuffers::geometry::PolygonT>();
+      obstacle->vertices = {{at, at}, {at + 1.0, at}, {at, at + 1.0}};
+      chip.obstacles.push_back(std::move(obstacle));
+    }
+
+    capacity = makeWatershedPlanner()->run(chip, config, {});
+    const auto& extent = *capacity.detail_grid;
+    grid = {.width = extent.width,
+            .height = extent.height,
+            .origin = extent.origin,
+            .cellWidth = extent.cell_width,
+            .cellHeight = extent.cell_height};
+    detail.grid = std::make_unique<GridExtentT>(extent);
+    auto ring = std::make_unique<ConnectionT>();
+    ring->target = flatbuffers::design::PortRef(1);
+    ring->target_role = targetRole;
+    assignment.connections.push_back(std::move(ring));
+    assignment.launchers.emplace_back(0);
+    assignment.feeds.push_back(chip.ports.front()->center);
+  }
+
+  [[nodiscard]] std::unique_ptr<DetailWireT>
+  detailWire(const std::initializer_list<Point> points) const {
+    auto wire = std::make_unique<DetailWireT>();
+    for (const auto& point : points) {
+      wire->path.push_back(grid.clampToCell(point));
+    }
+    return wire;
+  }
+};
+
+TEST(FinalRouter,
+     RefinementKeepsTheRingClearOfTheInnerCircuitAtSubcellSpacing) {
+  auto config = test::miniConfig();
+  config.rules->min_wire_spacing = 8.0;
+  config.rules->min_obstacle_spacing = 1.0;
+  config.rules->min_straight_length = 10.0;
+  config.grid->capacity_cells_x = 20;
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  auto& params = *config.stages->final;
+  params.router_grid_snap = 10.0;
+  params.corridor_spacings = 4;
+  params.refinement_corridor_spacings = 50;
+  params.wire_proximity_penalty_norm = 0.0;
+
+  RingPlan planned;
+  planned.port("launcher", {155.0, 155.0}, 45.0, UnassignedRole::Launcher);
+  planned.port("ring target", {655.0, 655.0}, 225.0,
+               UnassignedRole::Conventional);
+  planned.port("inner source", {505.0, 315.0}, 135.0,
+               UnassignedRole::Conventional);
+  planned.port("inner target", {315.0, 505.0}, 315.0,
+               UnassignedRole::Conventional);
+  planned.prepare(config, 800.0, AssignedRole::ConventionalTarget);
+  auto inner = std::make_unique<ConnectionT>();
+  inner->source = std::make_unique<flatbuffers::design::PortRef>(2);
+  inner->target = flatbuffers::design::PortRef(3);
+  planned.global.connections.push_back(std::move(inner));
+
+  // The initial corridor takes the ring wire around the inner wire. The
+  // wider refinement corridor includes the direct route across that wire.
+  planned.detail.wires.push_back(planned.detailWire({{155.0, 155.0},
+                                                     {225.0, 225.0},
+                                                     {555.0, 225.0},
+                                                     {615.0, 285.0},
+                                                     {615.0, 595.0},
+                                                     {655.0, 655.0}}));
+  planned.detail.inner.push_back(
+      planned.detailWire({{505.0, 315.0}, {315.0, 505.0}}));
+  params.refinement_rounds = 0;
+  const auto initial = routeMini(planned, {}, config);
+  ASSERT_FALSE(initial.wires.front()->path.empty());
+  ASSERT_FALSE(initial.inner.front()->path.empty());
+  ASSERT_FALSE(holds(*initial.wires.front(), FinalVerdict::Open));
+  ASSERT_FALSE(holds(*initial.inner.front(), FinalVerdict::Open));
+  params.refinement_rounds = 1;
+  const auto routing = routeMini(planned, {}, config);
+  ASSERT_EQ(routing.phases.size(), 2U);
+  ASSERT_FALSE(routing.wires.front()->path.empty());
+  ASSERT_FALSE(routing.inner.front()->path.empty());
+  EXPECT_EQ(routing.wires.front()->path, initial.wires.front()->path);
+  EXPECT_FALSE(holds(*routing.wires.front(), FinalVerdict::Open));
+  EXPECT_FALSE(holds(*routing.inner.front(), FinalVerdict::Open));
+
+  // Without the inner wire, refinement should take the shortcut.
+  planned.global.connections.clear();
+  planned.detail.inner.clear();
+  const auto clear = routeMini(planned, {}, config);
+  ASSERT_FALSE(clear.wires.front()->path.empty());
+  EXPECT_LT(clear.wires.front()->length,
+            clear.phases.front()->wires.front()->length);
+}
+
+TEST(FinalRouter, RefinementKeepsEnoughLengthAfterTheCoupler) {
+  auto config = test::miniConfig();
+  config.rules->min_wire_spacing = 40.0;
+  config.rules->min_obstacle_spacing = 1.0;
+  config.rules->min_straight_length = 10.0;
+  config.rules->target_resonator_length = 1600.0;
+  config.grid->capacity_cells_x = 25;
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  auto& params = *config.stages->final;
+  params.router_grid_snap = 10.0;
+  params.corridor_spacings = 7;
+  params.refinement_corridor_spacings = 45;
+  params.refinement_rounds = 1;
+  params.wire_proximity_penalty_norm = 0.0;
+
+  RingPlan planned;
+  planned.port("launcher", {305.0, 105.0}, 0.0, UnassignedRole::Launcher);
+  planned.port("ring target", {1315.0, 105.0}, 180.0,
+               UnassignedRole::Resonator);
+  planned.prepare(config, 2500.0, AssignedRole::ResonatorTarget);
+  // The wide corridor permits a shortcut. Its meander enters the coupler
+  // box too late to leave enough wire between the coupler and the qubit.
+  planned.detail.wires.push_back(planned.detailWire({{305.0, 105.0},
+                                                     {455.0, 105.0},
+                                                     {455.0, 505.0},
+                                                     {1155.0, 505.0},
+                                                     {1155.0, 105.0},
+                                                     {1315.0, 105.0}}));
+  const auto routing = routeMini(planned, {}, config);
+  const auto& wire = *routing.wires.front();
+  ASSERT_FALSE(wire.path.empty());
+  EXPECT_FALSE(holds(wire, FinalVerdict::Short));
+  EXPECT_EQ(wire.path, routing.phases.front()->wires.front()->path);
 }
 
 TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
@@ -363,13 +544,14 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
             static_cast<std::ptrdiff_t>(shortOnes));
 }
 
-TEST(FinalRouter, SnapshotsThePreFeedlineRouting) {
+TEST(FinalRouter, SnapshotsEachPhase) {
   const auto planned = planMini();
   const auto routing = routeMini(planned);
+  auto config = test::miniConfig();
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  config.stages->final->refinement_rounds = 0;
+  const auto unrefined = routeMini(planned, {}, config);
 
-  ASSERT_EQ(routing.phases.size(), 1U);
-  const auto& phase = *routing.phases.front();
-  EXPECT_EQ(phase.name, PRE_FEEDLINE_ROUTING);
   const auto checkWires = [](const auto& snapshot, const auto& final) {
     ASSERT_EQ(snapshot.size(), final.size());
     for (std::size_t i = 0; i < final.size(); ++i) {
@@ -378,8 +560,27 @@ TEST(FinalRouter, SnapshotsThePreFeedlineRouting) {
       EXPECT_EQ(*snapshot[i], expected) << i;
     }
   };
-  checkWires(phase.wires, routing.wires);
-  checkWires(phase.inner, routing.inner);
+  ASSERT_EQ(unrefined.phases.size(), 1U);
+  EXPECT_EQ(unrefined.phases.front()->name, PRE_FEEDLINE_ROUTING);
+  ASSERT_EQ(routing.phases.size(), 2U);
+  const auto& routed = *routing.phases.front();
+  EXPECT_EQ(routed.name, PRE_FEEDLINE_ROUTING);
+  checkWires(routed.wires, unrefined.wires);
+  checkWires(routed.inner, unrefined.inner);
+  const auto& refined = *routing.phases.back();
+  EXPECT_EQ(refined.name, PRE_FEEDLINE_REFINEMENT);
+  checkWires(refined.wires, routing.wires);
+  checkWires(refined.inner, routing.inner);
+  checkWires(refined.inner, routed.inner);
+  ASSERT_EQ(refined.wires.size(), routed.wires.size());
+  std::size_t moved = 0;
+  for (std::size_t i = 0; i < routed.wires.size(); ++i) {
+    if (!routed.wires[i]->path.empty()) {
+      EXPECT_FALSE(refined.wires[i]->path.empty()) << i;
+    }
+    moved += refined.wires[i]->path == routed.wires[i]->path ? 0 : 1;
+  }
+  EXPECT_GT(moved, 0U);
 }
 
 TEST(FinalRouter, WritesAnArtifactThatPassesValidation) {
@@ -394,24 +595,26 @@ TEST(FinalRouter, WritesAnArtifactThatPassesValidation) {
 TEST(FinalRouter, GivesTheSameAnswerTwice) {
   const auto planned = planMini();
   const auto first = routeMini(planned);
-  const auto second = routeMini(planned);
+  Spoken spoken;
+  const auto second = routeMini(planned, spoken.report());
 
   EXPECT_TRUE(first == second);
 }
 
-TEST(FinalRouter, ReportsItsPhaseAndItsResultOnce) {
+TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
   const auto planned = planMini();
   Spoken spoken;
   const auto routing = routeMini(planned, spoken.report());
 
   const auto total = routing.wires.size() + routing.inner.size();
   const auto drawn = std::format("drawn {}/{}", total, total);
-  for (const auto& expected :
-       {std::pair{Detail::Steps, std::string("round 1 forward")},
-        std::pair{Detail::Summary, std::string(PRE_FEEDLINE_ROUTING)}}) {
-    EXPECT_NE(std::ranges::find(spoken.entries, expected), spoken.entries.end())
-        << expected.second;
-  }
+  const std::vector<std::pair<Detail, std::string>> phases{
+      {Detail::Summary, std::string(PRE_FEEDLINE_ROUTING)},
+      {Detail::Steps, "round 1 forward"},
+      {Detail::Steps, "round 2 backward"},
+      {Detail::Steps, "outer refinement"},
+      {Detail::Summary, std::string(PRE_FEEDLINE_REFINEMENT)}};
+  EXPECT_FALSE(std::ranges::search(spoken.entries, phases).empty());
   EXPECT_GT(spoken.progressed, 0U);
   ASSERT_EQ(spoken.results.size(), 1U);
   const auto shortWires =
@@ -419,6 +622,7 @@ TEST(FinalRouter, ReportsItsPhaseAndItsResultOnce) {
         return holds(*wire, FinalVerdict::Short);
       });
   ASSERT_EQ(shortWires, 1);
+  ASSERT_EQ(spoken.fails.size(), 1U);
   EXPECT_EQ(spoken.fails.front(), 0U);
   EXPECT_TRUE(
       std::ranges::any_of(spoken.results.front(), [](const Figure& figure) {
@@ -430,13 +634,15 @@ TEST(FinalRouter, ReportsItsPhaseAndItsResultOnce) {
 }
 
 TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
-  // A length point closed over the whole fixture leaves a wire of the ring
-  // no way, and the recovery prices the length points instead of closing
-  // them.
+  // Length points closed over the whole target length leave the short
+  // resonator of the fixture no way in the refinement. The recovery and the
+  // refinement then price the length points instead of closing them.
   auto config = test::miniConfig();
+  config.rules->target_resonator_length = 2450.0;
   config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
-  config.stages->final->length_point_clearance = 3000.0;
+  config.stages->final->length_point_clearance = 1000.0;
   config.stages->final->length_point_band = 1.0;
+  config.stages->final->wire_proximity_penalty_norm = 0.01;
   const auto planned = planMini(config);
   Spoken spoken;
   const auto routing = routeMini(planned, spoken.report(), config);
@@ -444,9 +650,91 @@ TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
   EXPECT_TRUE(std::ranges::any_of(spoken.entries, [](const auto& entry) {
     return entry.second == "outer recovery";
   }));
+  for (const auto* const round : {"round 1 forward", "round 2 backward"}) {
+    const auto priced = std::format(
+        "outer refinement {}: 1 of 1 wire found a way with the length points "
+        "priced",
+        round);
+    EXPECT_NE(std::ranges::find(spoken.lines, priced), spoken.lines.end())
+        << priced;
+  }
   ASSERT_EQ(spoken.fails.size(), 1U);
   EXPECT_EQ(spoken.fails.front(), 0U);
   EXPECT_TRUE(routing.unresolved.empty());
+  for (const auto& [name, wire] : wiresOf(routing)) {
+    EXPECT_FALSE(wire->path.empty()) << name;
+  }
+}
+
+TEST(FinalRouter, PricesTheOppositeWireOnlyOnce) {
+  auto config = test::miniConfig();
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  auto& params = *config.stages->final;
+  params.rounds = params.refinement_rounds = 1;
+  params.max_relaxation = 0;
+  params.bend_penalty_norm = 0.0;
+  params.wire_proximity_penalty_norm = 0.01;
+  params.length_point_band = 1.0;
+  params.length_point_clearance = 600.0;
+  params.length_point_price = 4;
+
+  auto planned = planMini(config);
+  auto& ring = planned.assignment;
+  // Route the second wire past the first resonator's length point.
+  ring.feeds[1] = ring.feeds.back();
+  ring.launchers[1] = ring.launchers.back();
+  // A blocked third feed contributes no path or length point. Removing it
+  // leaves the same resonator on both sides of the second wire.
+  ring.feeds[2] = {200.0, 200.0};
+  planned.detail.wires[2]->path.clear();
+  const auto route = [&](const std::size_t size) {
+    ring.connections.resize(size);
+    ring.launchers.resize(size);
+    ring.feeds.resize(size);
+    planned.detail.wires.resize(size);
+    return routeMini(planned, {}, config);
+  };
+  const auto three = route(3);
+  const auto two = route(2);
+  ASSERT_FALSE(three.wires[1]->path.empty());
+  EXPECT_EQ(two.wires[1]->path, three.wires[1]->path);
+}
+
+TEST(FinalRouter, SearchesOnlyAShortResonatorWithoutThePriceOfTheRoom) {
+  // Only the second resonator is short after routing. Keep the first
+  // resonator's fitted path when the new path cannot fit its meander.
+  auto config = test::miniConfig();
+  config.rules->target_resonator_length = 3200.0;
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  config.stages->final->length_point_clearance = 1000.0;
+  config.stages->final->length_point_band = 1.0;
+  const auto planned = planMini(config);
+  Spoken spoken;
+  const auto routing = routeMini(planned, spoken.report(), config);
+
+  ASSERT_EQ(planned.assignment.connections.front()->target_role,
+            AssignedRole::ResonatorTarget);
+  ASSERT_EQ(routing.phases.size(), 2U);
+  const auto& routed = *routing.phases.front();
+  const auto& resonator = *routing.wires.front();
+  EXPECT_EQ(resonator.path, routed.wires.front()->path);
+  EXPECT_FALSE(holds(resonator, FinalVerdict::Short));
+  const auto shortOne =
+      std::ranges::find_if(routing.wires, [](const auto& wire) {
+        return holds(*wire, FinalVerdict::Short);
+      });
+  ASSERT_NE(shortOne, routing.wires.end());
+  const auto searchedWithoutRoom = [&spoken](const std::size_t index) {
+    const auto refined =
+        std::format("wire {}{}round ", index, FIGURE_SEPARATOR);
+    return std::ranges::any_of(spoken.lines, [&](const std::string& line) {
+      return line.starts_with(refined) &&
+             line.find("without the price of the room") != std::string::npos;
+    });
+  };
+  EXPECT_FALSE(searchedWithoutRoom(0));
+  EXPECT_TRUE(searchedWithoutRoom(
+      static_cast<std::size_t>(shortOne - routing.wires.begin())));
 }
 
 TEST(FinalRouter, LeavesAWireWithoutADetailPathUnroutedAndDrawsTheOthers) {

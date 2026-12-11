@@ -34,6 +34,7 @@
 #include "mqt-scpd/routing/SelfIntersection.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -163,6 +164,11 @@ struct Tuning {
   std::uint32_t rounds = 0;
   std::uint32_t innerRounds = 0;
   std::uint32_t maxRelaxation = 0;
+  /// The refinement: its rounds, how far a wire may move to either side of
+  /// its way, in cells, and how many ring neighbors to each side fence it.
+  std::uint32_t refinementRounds = 0;
+  std::uint32_t refinementReach = 0;
+  std::uint32_t refinementFencePairs = 0;
   /// The target resonator length, in cells and in layout units. Zero
   /// switches the meander off.
   double targetLength = 0.0;
@@ -254,6 +260,9 @@ struct Tuning {
   tuning.rounds = params.rounds;
   tuning.innerRounds = params.inner_rounds;
   tuning.maxRelaxation = params.max_relaxation;
+  tuning.refinementRounds = params.refinement_rounds;
+  tuning.refinementReach = bandOf(params.refinement_corridor_spacings);
+  tuning.refinementFencePairs = params.refinement_fence_pairs;
   tuning.targetLengthUnits = std::max(0.0, rules.target_resonator_length);
   tuning.targetLength = tuning.targetLengthUnits / unit;
   tuning.cellSize = {router.cellWidth / unit, router.cellHeight / unit};
@@ -591,6 +600,19 @@ public:
     const auto found = extraOwners.find(cell);
     return found != extraOwners.end() &&
            std::ranges::any_of(found->second, matches);
+  }
+
+  /// Calls a function once for every wire that holds a cell.
+  template <typename Visit>
+  void forEachOwner(const std::size_t cell, const Visit& visit) const {
+    if (owners[cell] == NO_OWNER) {
+      return;
+    }
+    visit(owners[cell]);
+    const auto found = extraOwners.find(cell);
+    if (found != extraOwners.end()) {
+      std::ranges::for_each(found->second, visit);
+    }
   }
 
   [[nodiscard]] bool holds(std::size_t cell, std::uint32_t wire) const {
@@ -1061,6 +1083,68 @@ public:
                     pass.name, counted(failing, "wire"), left));
   }
 
+  /// Center the routed ring wires without releasing any neighbors.
+  void refine(std::vector<Wire>& wires,
+              const std::vector<std::uint32_t>& members, const Pass& pass) {
+    const auto total = static_cast<std::uint32_t>(members.size());
+    if (total == 0) {
+      sayFails(pass.name, {}, 0);
+      return;
+    }
+    const auto fenced = std::min(tuning.refinementFencePairs, total / 2);
+    say(std::format("{}: {}{}{}{}band {}{}{} to each side fenced", pass.name,
+                    counted(total, "wire"), FIGURE_SEPARATOR,
+                    counted(pass.rounds, "round"), FIGURE_SEPARATOR,
+                    counted(pass.reach, "cell"), FIGURE_SEPARATOR,
+                    counted(fenced, "ring neighbor")));
+    Refinement refinement{.nearBefore = std::vector<std::uint8_t>(wires.size()),
+                          .nearAfter = std::vector<std::uint8_t>(wires.size()),
+                          .diagonals = {}};
+    if (tuning.spacing < 1.0) {
+      for (const auto& wire : wires) {
+        if (wire.drawn) {
+          indexDiagonals(wire.way, wire.key, refinement.diagonals);
+        }
+      }
+    }
+    Fails fails;
+    for (std::uint32_t round = 0; round < pass.rounds; ++round) {
+      const bool forward = (round % 2) == 0;
+      const auto roundName = std::format("round {} {}", round + 1,
+                                         forward ? "forward" : "backward");
+      currentRound = round;
+      Refined counts;
+      for (std::uint32_t at = 0; at < total; ++at) {
+        report.progress(pass.name, roundName, at, total);
+        refineWire(wires, members, forward ? at : (total - 1 - at), forward,
+                   pass, refinement, counts);
+      }
+      report.progress(pass.name, roundName, total, total);
+      if (report.wants(Detail::Steps)) {
+        fails = failsOf(wires, members);
+        report.entry(Detail::Steps, roundName,
+                     {{.text = std::format("moved {}/{}", counts.moved, total)},
+                      verdict("open", fails.open),
+                      verdict("short", fails.tooShort)});
+      }
+      if (counts.pricedTried != 0) {
+        say(std::format("{} {}: {} of {} found a way with the length points "
+                        "priced",
+                        pass.name, roundName, counts.pricedFound,
+                        counted(counts.pricedTried, "wire")));
+      }
+      if (counts.roomlessTried != 0) {
+        say(std::format("{} {}: {} of {} long enough without the price of "
+                        "the room",
+                        pass.name, roundName, counts.roomlessTaken,
+                        counted(counts.roomlessTried, "resonator")));
+      }
+    }
+    if (report.wants(Detail::Steps)) {
+      sayFails(pass.name, fails, total);
+    }
+  }
+
   /// Finds opposite diagonals through the same unit square. At subcell
   /// spacing the four corner cells can be far enough apart even though the
   /// two segments cross.
@@ -1070,33 +1154,19 @@ public:
     if (tuning.spacing >= 1.0) {
       return crossed;
     }
-    std::unordered_multimap<std::uint64_t, std::uint32_t> diagonals;
+    DiagonalOwners diagonals;
     for (const auto& wire : wires) {
       if (!wire.drawn) {
         continue;
       }
-      for (std::size_t i = 1; i < wire.way.size(); ++i) {
-        const auto& a = wire.way[i - 1];
-        const auto& b = wire.way[i];
-        if (a.x == b.x || a.y == b.y) {
-          continue;
-        }
-        const auto x = std::min(a.x, b.x);
-        const auto y = std::min(a.y, b.y);
-        const auto cell =
-            (static_cast<std::uint64_t>(y) * scene.router.width) + x;
-        const auto key =
-            (2 * cell) + static_cast<unsigned>((a.x < b.x) == (a.y < b.y));
-        const auto [first, last] = diagonals.equal_range(key ^ 1U);
-        for (auto it = first; it != last; ++it) {
-          const auto other = it->second;
-          if (other != wire.key &&
-              !meetAt(wire, wires[other], x + 0.5, y + 0.5)) {
-            crossed[wire.key] = crossed[other] = true;
-          }
-        }
-        diagonals.emplace(key, wire.key);
-      }
+      forEachDiagonal(
+          wire.way, [&](const std::uint64_t key, const auto x, const auto y) {
+            forEachCrossing(key, x, y, wire, wires, diagonals,
+                            [&](const std::uint32_t other) {
+                              crossed[wire.key] = crossed[other] = true;
+                            });
+            diagonals.emplace(key, wire.key);
+          });
     }
     return crossed;
   }
@@ -1165,7 +1235,7 @@ public:
   /// steps. A resonator is short by the measure of its verdict: shorter than
   /// what requiredLength() asks of it.
   void sayResonatorLengths(const std::vector<Wire>& wires) const {
-    if (tuning.targetLength <= 0.0) {
+    if (!report.wants(Detail::Steps) || tuning.targetLength <= 0.0) {
       return;
     }
     const auto unitsPerCell = tuning.targetLengthUnits / tuning.targetLength;
@@ -1417,9 +1487,13 @@ private:
           options.legSpacing + (2U * primitives->minRadius()), FIGURE_SEPARATOR,
           said);
     } else if (made.inserted) {
+      // The meander can be the first part of the path to enter the coupler
+      // box. An existing entry is fixed by keepBefore.
+      const auto needed = inBox ? required : requiredLength(wire, way);
+      result.reached = made.lengthAfter >= needed;
       result.note =
           std::format("meander from {:.0f} to {:.0f} cells for {:.0f}",
-                      made.lengthBefore, made.lengthAfter, required);
+                      made.lengthBefore, made.lengthAfter, needed);
     } else {
       result.note = std::format("long enough: {:.0f} of {:.0f} cells",
                                 made.lengthBefore, required);
@@ -1638,8 +1712,7 @@ private:
     fence(wire, {&before, &after});
     closeLengthBands(wire, {&before, &after});
     resetPrices(0);
-    priceLengthBands(wire, {&before, &after});
-    priceFartherLengthBands(wires, members, slot);
+    priceRingLengthBands(wires, members, slot);
   }
 
   /// One level of the relaxation: the wire `step` places round the ring
@@ -1873,6 +1946,230 @@ private:
     return true;
   }
 
+  using DiagonalOwners = std::unordered_multimap<std::uint64_t, std::uint32_t>;
+
+  /// State shared by the refinement searches.
+  struct Refinement {
+    std::vector<std::uint8_t> nearBefore;
+    std::vector<std::uint8_t> nearAfter;
+    DiagonalOwners diagonals;
+  };
+
+  /// Visits each diagonal by its unit square and orientation.
+  template <class Apply>
+  void forEachDiagonal(const Path& way, const Apply& apply) const {
+    for (std::size_t i = 1; i < way.size(); ++i) {
+      const auto& a = way[i - 1];
+      const auto& b = way[i];
+      if (a.x == b.x || a.y == b.y) {
+        continue;
+      }
+      const auto x = std::min(a.x, b.x);
+      const auto y = std::min(a.y, b.y);
+      const auto square =
+          (static_cast<std::uint64_t>(y) * scene.router.width) + x;
+      const auto key =
+          (2 * square) + static_cast<unsigned>((a.x < b.x) == (a.y < b.y));
+      apply(key, x, y);
+    }
+  }
+
+  /// Records a wire's diagonal segments in the crossing index.
+  void indexDiagonals(const Path& way, const std::uint32_t owner,
+                      DiagonalOwners& diagonals) const {
+    forEachDiagonal(way, [&](const std::uint64_t key, const auto, const auto) {
+      diagonals.emplace(key, owner);
+    });
+  }
+
+  /// Removes the old diagonal segments when a wire moves.
+  void eraseDiagonals(const Wire& wire, DiagonalOwners& diagonals) const {
+    forEachDiagonal(
+        wire.way, [&](const std::uint64_t key, const auto, const auto) {
+          const auto [first, last] = diagonals.equal_range(key);
+          const auto own = std::find_if(first, last, [&](const auto& entry) {
+            return entry.second == wire.key;
+          });
+          if (own != last) {
+            diagonals.erase(own);
+          }
+        });
+  }
+
+  /// Visits the other wires that cross this segment outside a meeting.
+  template <class Apply>
+  void forEachCrossing(const std::uint64_t key, const std::uint32_t x,
+                       const std::uint32_t y, const Wire& wire,
+                       const std::vector<Wire>& wires,
+                       const DiagonalOwners& diagonals,
+                       const Apply& apply) const {
+    const auto [first, last] = diagonals.equal_range(key ^ 1U);
+    for (auto it = first; it != last; ++it) {
+      const auto other = it->second;
+      if (other != wire.key && !meetAt(wire, wires[other], x + 0.5, y + 0.5)) {
+        apply(other);
+      }
+    }
+  }
+
+  /// Counts opposite-diagonal crossings and marks the owners of those segments.
+  [[nodiscard]] std::size_t
+  crossingsIn(const Path& way, const Wire& wire, const std::vector<Wire>& wires,
+              const DiagonalOwners& diagonals,
+              const std::span<std::uint8_t> near) const {
+    std::size_t count = 0;
+    forEachDiagonal(way,
+                    [&](const std::uint64_t key, const auto x, const auto y) {
+                      forEachCrossing(key, x, y, wire, wires, diagonals,
+                                      [&](const std::uint32_t other) {
+                                        ++count;
+                                        near[other] = 1;
+                                      });
+                    });
+    return count;
+  }
+
+  /// Reject extra conflicts and conflicts with a previously clear wire.
+  /// A clear candidate needs no comparison with the old path.
+  template <class Count>
+  [[nodiscard]] static bool worsens(const Path& oldPath, const Path& candidate,
+                                    Refinement& refinement,
+                                    const Count& count) {
+    auto& before = refinement.nearBefore;
+    auto& after = refinement.nearAfter;
+    std::ranges::fill(after, 0);
+    const auto conflicts = count(candidate, after);
+    if (conflicts == 0) {
+      return false;
+    }
+    std::ranges::fill(before, 0);
+    if (conflicts > count(oldPath, before)) {
+      return true;
+    }
+    for (std::size_t i = 0; i < after.size(); ++i) {
+      if (after[i] && !before[i]) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Search and retry counts for one refinement round.
+  struct Refined {
+    std::uint32_t moved = 0;
+    std::uint32_t pricedTried = 0;
+    std::uint32_t pricedFound = 0;
+    std::uint32_t roomlessTried = 0;
+    std::uint32_t roomlessTaken = 0;
+  };
+
+  /// Fence the corridor before measuring the space available to the wire.
+  void closeRefinement(const std::vector<Wire>& wires,
+                       const std::vector<std::uint32_t>& members,
+                       const std::uint32_t slot, const Pass& pass) {
+    const auto total = static_cast<std::uint32_t>(members.size());
+    const auto& wire = wires[members[slot]];
+    const auto& before = wires[ringNeighbour(members, slot, -1)];
+    const auto& after = wires[ringNeighbour(members, slot, 1)];
+    buildCorridor(wire, pass.reach);
+    for (std::uint32_t pair = 1;
+         pair <= tuning.refinementFencePairs && pair <= total / 2; ++pair) {
+      fence(wire, {&wires[ringNeighbour(members, slot,
+                                        -static_cast<std::int64_t>(pair))],
+                   &wires[ringNeighbour(members, slot, pair)]});
+    }
+    closeLengthBands(wire, {&before, &after});
+    priceRoom();
+    priceRingLengthBands(wires, members, slot);
+  }
+
+  /// Retry a blocked search with priced length points. Only a short resonator
+  /// can benefit from a second attempt to fit its meander without room prices.
+  void refineWire(std::vector<Wire>& wires,
+                  const std::vector<std::uint32_t>& members,
+                  const std::uint32_t slot, const bool forward,
+                  const Pass& pass, Refinement& refinement, Refined& counts) {
+    auto& wire = wires[members[slot]];
+    if (!wire.drawn || !wire.feasible) {
+      return;
+    }
+    const auto& had = wire.way;
+    lift(wire);
+    closeRefinement(wires, members, slot, pass);
+    auto found = search(wire, pass.straightStart);
+    std::string note;
+    if (found.empty() && tuning.lengthPointRadius != 0 &&
+        tuning.lengthPointPrice != 0) {
+      ++counts.pricedTried;
+      pricedLengthPoints = true;
+      closeRefinement(wires, members, slot, pass);
+      found = search(wire, pass.straightStart);
+      counts.pricedFound += found.empty() ? 0U : 1U;
+      note += std::format("{}length points priced", FIGURE_SEPARATOR);
+    }
+    if (!found.empty() && needsLength(wire)) {
+      const auto fit = [&] {
+        const auto made = lengthen(wire, found);
+        note += made.note;
+        if (!made.reached) {
+          found.clear();
+        }
+      };
+      note += FIGURE_SEPARATOR;
+      fit();
+      if (found.empty() && wire.tooShort && tuning.wireProximityPenalty != 0) {
+        ++counts.roomlessTried;
+        // Keep the corridor and length-point policy of the previous search.
+        resetPrices(0);
+        priceRingLengthBands(wires, members, slot);
+        found = search(wire, pass.straightStart);
+        note +=
+            std::format("{}without the price of the room: ", FIGURE_SEPARATOR);
+        if (found.empty()) {
+          note += "no way";
+        } else {
+          fit();
+          counts.roomlessTaken += found.empty() ? 0U : 1U;
+        }
+      }
+    }
+    pricedLengthPoints = false;
+    bool moved = false;
+    if (!found.empty() && found != had) {
+      const auto spacing = [&](const Path& path, auto& near) {
+        return conflictsIn(path, wire, wires, near);
+      };
+      const auto crossings = [&](const Path& path, auto& near) {
+        return crossingsIn(path, wire, wires, refinement.diagonals, near);
+      };
+      if (worsens(had, found, refinement, spacing)) {
+        note += std::format("{}adds a spacing conflict", FIGURE_SEPARATOR);
+      } else if (!refinement.diagonals.empty() &&
+                 worsens(had, found, refinement, crossings)) {
+        note += std::format("{}adds a wire crossing", FIGURE_SEPARATOR);
+      } else {
+        moved = true;
+        ++counts.moved;
+        if (tuning.spacing < 1.0) {
+          eraseDiagonals(wire, refinement.diagonals);
+          indexDiagonals(found, wire.key, refinement.diagonals);
+        }
+        wire.way = std::move(found);
+        wire.tooShort = false;
+      }
+    }
+    if (report.wants(Detail::Items)) {
+      tell(std::format("wire {}{}round {} {}{}refine{}{}{}", wireId(wire),
+                       FIGURE_SEPARATOR, currentRound + 1,
+                       forward ? "forward" : "backward", FIGURE_SEPARATOR,
+                       FIGURE_SEPARATOR,
+                       moved ? std::format("found {} cells", wire.way.size())
+                             : std::string("kept its way"),
+                       note));
+    }
+    place(wire);
+  }
+
   /// The search itself, with the stubs of this pass.
   [[nodiscard]] Path search(const Wire& wire,
                             const std::uint32_t straightStart) {
@@ -1880,7 +2177,6 @@ private:
                       .endStraightLength = 0,
                       .minRadius = BEND_RADIUS,
                       .bendPenalty = tuning.bendPenalty});
-    router.attachWireProximity(&proximity);
     router.attachCorridor(&corridor);
     return router.route(wire.objective, true);
   }
@@ -1900,6 +2196,7 @@ private:
     std::int64_t minY = 0;
     std::int64_t maxX = -1;
     std::int64_t maxY = -1;
+    [[nodiscard]] bool empty() const { return maxX < minX || maxY < minY; }
   };
 
   /// Sets prices only where the current corridor can open cells. The box
@@ -2271,9 +2568,11 @@ private:
   /// cells another wire guards, by the whole cells of the clearance; a cell
   /// it guards is a fail only when the copper of the other wire lies within
   /// the rule itself, in cells of the smaller cell side, and the two wires
-  /// do not meet there. That is the test of the design-rule check.
-  [[nodiscard]] std::uint32_t conflictsIn(const Path& way, const Wire& wire,
-                                          const std::vector<Wire>& wires) {
+  /// do not meet there. That is the test of the design-rule check. With
+  /// `near`, mark all conflicting wires. Otherwise stop at the first conflict.
+  [[nodiscard]] std::uint32_t
+  conflictsIn(const Path& way, const Wire& wire, const std::vector<Wire>& wires,
+              const std::span<std::uint8_t> near = {}) {
     const auto width = static_cast<std::int64_t>(scene.router.width);
     const auto height = static_cast<std::int64_t>(scene.router.height);
     const auto limit = tuning.spacing * tuning.spacing;
@@ -2287,6 +2586,7 @@ private:
       if (!field.guarded(cell)) {
         continue;
       }
+      bool close = false;
       for (const auto& [dx, dy] : field.clearanceStencil().full) {
         if (static_cast<double>((dx * dx) + (dy * dy)) > limit) {
           continue;
@@ -2297,16 +2597,26 @@ private:
           continue;
         }
         const auto neighbor = static_cast<std::size_t>((y * width) + x);
-        if (field.anyOwner(neighbor, [&](const auto owner) {
-              return owner != wire.key && wires[owner].drawn &&
-                     !meetAt(wire, wires[owner],
-                             0.5 * static_cast<double>(point.x + x),
-                             0.5 * static_cast<double>(point.y + y));
-            })) {
-          ++found;
-          break;
+        const auto conflicts = [&](const std::uint32_t owner) {
+          return owner != wire.key && wires[owner].drawn &&
+                 !meetAt(wire, wires[owner],
+                         0.5 * static_cast<double>(point.x + x),
+                         0.5 * static_cast<double>(point.y + y));
+        };
+        if (near.empty()) {
+          if (field.anyOwner(neighbor, conflicts)) {
+            return 1;
+          }
+        } else {
+          field.forEachOwner(neighbor, [&](const std::uint32_t owner) {
+            if (conflicts(owner)) {
+              close = true;
+              near[owner] = 1;
+            }
+          });
         }
       }
+      found += close ? 1U : 0U;
     }
     return found;
   }
@@ -2562,19 +2872,23 @@ private:
     });
   }
 
-  /// The priced length bands of the ring neighbors beyond the pair beside
-  /// the wire in `slot`, up to `lengthPointPairs` to each side.
-  void priceFartherLengthBands(const std::vector<Wire>& wires,
-                               const std::vector<std::uint32_t>& members,
-                               const std::uint32_t slot) {
-    const auto total = static_cast<std::uint32_t>(members.size());
+  /// Price each neighbor once. Both directions reach the same opposite wire
+  /// on an even ring.
+  void priceRingLengthBands(const std::vector<Wire>& wires,
+                            const std::vector<std::uint32_t>& members,
+                            const std::uint32_t slot) {
+    if (!pricedLengthPoints) {
+      return;
+    }
     const auto& wire = wires[members[slot]];
-    for (std::uint32_t pair = 2;
-         pair <= tuning.lengthPointPairs && 2 * pair < total; ++pair) {
+    const std::int64_t pairs =
+        std::min(tuning.lengthPointPairs,
+                 static_cast<std::uint32_t>(members.size() / 2));
+    for (std::int64_t pair = 1; pair <= pairs; ++pair) {
+      const auto left = ringNeighbour(members, slot, -pair);
+      const auto right = ringNeighbour(members, slot, pair);
       priceLengthBands(wire,
-                       {&wires[ringNeighbour(members, slot,
-                                             -static_cast<std::int64_t>(pair))],
-                        &wires[ringNeighbour(members, slot, pair)]});
+                       {&wires[left], left == right ? nullptr : &wires[right]});
     }
   }
 
@@ -2779,6 +3093,110 @@ private:
     }
   }
 
+  /// Two chamfer passes measure the Chebyshev distance to the nearest wall.
+  /// A breadth-first search from its local maxima measures the distance back
+  /// to the middle through open cells. Prices rise toward the walls.
+  void priceRoom() {
+    const auto price = tuning.wireProximityPenalty;
+    resetPrices(price);
+    if (price == 0 || searchBox.empty()) {
+      return;
+    }
+    // Include a closed border so all eight neighbors of an interior cell
+    // lie in the box. At the grid edge the outermost cells form the border.
+    const auto lowX = std::max<std::int64_t>(0, searchBox.minX - 1);
+    const auto lowY = std::max<std::int64_t>(0, searchBox.minY - 1);
+    const auto highX =
+        std::min<std::int64_t>(scene.router.width - 1, searchBox.maxX + 1);
+    const auto highY =
+        std::min<std::int64_t>(scene.router.height - 1, searchBox.maxY + 1);
+    const auto boxWidth = highX - lowX + 1;
+    const auto cells = static_cast<std::size_t>(boxWidth * (highY - lowY + 1));
+    wall.assign(cells, 0);
+    const auto width = static_cast<std::int64_t>(scene.router.width);
+    const auto local = [&](const std::int64_t x, const std::int64_t y) {
+      return static_cast<std::size_t>(((y - lowY) * boxWidth) + (x - lowX));
+    };
+    const auto step = static_cast<std::size_t>(boxWidth);
+    for (auto y = lowY + 1; y < highY; ++y) {
+      for (auto x = lowX + 1; x < highX; ++x) {
+        if (corridor.test(static_cast<std::size_t>((y * width) + x))) {
+          continue;
+        }
+        const auto cell = local(x, y);
+        const auto nearest = std::min({wall[cell - step - 1], wall[cell - step],
+                                       wall[cell - step + 1], wall[cell - 1]});
+        wall[cell] = static_cast<std::uint16_t>(nearest + 1);
+      }
+    }
+    for (auto y = highY - 1; y > lowY; --y) {
+      for (auto x = highX - 1; x > lowX; --x) {
+        const auto cell = local(x, y);
+        if (wall[cell] == 0) {
+          continue;
+        }
+        const auto nearest =
+            std::min({wall[cell + 1], wall[cell + step - 1], wall[cell + step],
+                      wall[cell + step + 1]});
+        wall[cell] =
+            std::min(wall[cell], static_cast<std::uint16_t>(nearest + 1));
+      }
+    }
+    frontier.clear();
+    for (auto y = lowY + 1; y < highY; ++y) {
+      for (auto x = lowX + 1; x < highX; ++x) {
+        const auto cell = local(x, y);
+        if (wall[cell] == 0) {
+          continue;
+        }
+        bool peak = true;
+        for (std::int64_t dy = -1; dy <= 1 && peak; ++dy) {
+          for (std::int64_t dx = -1; dx <= 1; ++dx) {
+            if (wall[local(x + dx, y + dy)] > wall[cell]) {
+              peak = false;
+              break;
+            }
+          }
+        }
+        if (peak) {
+          frontier.push_back(static_cast<std::uint32_t>(cell));
+        }
+      }
+    }
+    const auto stride = static_cast<std::ptrdiff_t>(step);
+    const std::array<std::ptrdiff_t, 8> moves{
+        -stride - 1, -stride,    -stride + 1, -1,
+        1,           stride - 1, stride,      stride + 1};
+    // Price each cell as the breadth-first search reaches it. Once priced,
+    // a cell needs no wall distance and can share the closed-cell marker.
+    const auto priceAt = [&](const std::size_t cell, const int toMiddle) {
+      const auto span = toMiddle + wall[cell];
+      const auto x = lowX + static_cast<std::int64_t>(cell % step);
+      const auto y = lowY + static_cast<std::int64_t>(cell / step);
+      proximity[static_cast<std::size_t>((y * width) + x)] =
+          static_cast<std::uint16_t>(((toMiddle * price) + (span / 2)) / span);
+      wall[cell] = 0;
+    };
+    for (const auto cell : frontier) {
+      priceAt(cell, 0);
+    }
+    int toMiddle = 1;
+    for (std::size_t next = 0; next < frontier.size(); ++toMiddle) {
+      const auto end = frontier.size();
+      for (; next < end; ++next) {
+        const auto cell = frontier[next];
+        for (const auto move : moves) {
+          const auto neighbor = static_cast<std::size_t>(
+              static_cast<std::ptrdiff_t>(cell) + move);
+          if (wall[neighbor] != 0) {
+            priceAt(neighbor, toMiddle);
+            frontier.push_back(static_cast<std::uint32_t>(neighbor));
+          }
+        }
+      }
+    }
+  }
+
   /// Adds a price to every cell within a radius of a way, once per cell,
   /// clamped at CEILING. Adding keeps the ground of the lane and raises it
   /// where a released wire is near.
@@ -2893,6 +3311,10 @@ private:
   std::vector<std::size_t> haloCells;
   BandWords bandWords;
   Box searchBox;
+  /// A wall is at most one grid side away (at most 65535 cells).
+  std::vector<std::uint16_t> wall;
+  /// The cells of the breadth-first search of priceRoom(), in the order found.
+  std::vector<std::uint32_t> frontier;
   routing::PathLoopScratch loopScratch;
   CouplerBox couplerBox;
   mutable double lead = -1.0;
@@ -3202,29 +3624,47 @@ public:
     extent->cell_height = scene.router.cellHeight;
     routing.grid = std::move(extent);
 
-    // What the stage came to, counted with every wire down, so that the
-    // result says what the design-rule check finds.
-    driver.sayResonatorLengths(wires);
-    const auto fails = driver.failsOf(wires, every);
     const auto total = static_cast<std::uint32_t>(wires.size());
-    const auto figures = Driver::phaseFigures(fails, total);
-    report.entry(Detail::Summary, PRE_FEEDLINE_ROUTING, figures);
-    report.result(figures, fails.broken);
-    driver.tellFails("final routing", fails);
-
-    auto phase = std::make_unique<fba::FinalPhaseT>();
-    phase->name = PRE_FEEDLINE_ROUTING;
-    for (const auto& wire : wires) {
-      auto drawn = wireOf(wire, driver);
-      (wire.inner ? phase->inner : phase->wires)
-          .push_back(std::make_unique<fba::FinalWireT>(*drawn));
-      drawn->verdict = static_cast<fba::FinalVerdict>(fails.verdicts[wire.key]);
-      (wire.inner ? routing.inner : routing.wires).push_back(std::move(drawn));
-      if (!wire.drawn && !wire.inner) {
-        routing.unresolved.emplace_back(wire.slot);
+    const auto endPhase = [&](const std::string_view name, const bool last) {
+      if (last) {
+        driver.sayResonatorLengths(wires);
       }
+      const auto fails = driver.failsOf(wires, every);
+      const auto figures = Driver::phaseFigures(fails, total);
+      report.entry(Detail::Summary, name, figures);
+      if (last) {
+        report.result(figures, fails.broken);
+        driver.tellFails("final routing", fails);
+      }
+      auto phase = std::make_unique<fba::FinalPhaseT>();
+      phase->name = name;
+      for (const auto& wire : wires) {
+        auto drawn = wireOf(wire, driver);
+        if (last) {
+          auto held = std::make_unique<fba::FinalWireT>(*drawn);
+          held->verdict =
+              static_cast<fba::FinalVerdict>(fails.verdicts[wire.key]);
+          (wire.inner ? routing.inner : routing.wires)
+              .push_back(std::move(held));
+          if (!wire.drawn && !wire.inner) {
+            routing.unresolved.emplace_back(wire.slot);
+          }
+        }
+        (wire.inner ? phase->inner : phase->wires).push_back(std::move(drawn));
+      }
+      routing.phases.push_back(std::move(phase));
+    };
+
+    endPhase(PRE_FEEDLINE_ROUTING, tuning.refinementRounds == 0);
+    if (tuning.refinementRounds > 0) {
+      driver.refine(wires, ring,
+                    {.name = "outer refinement",
+                     .rounds = tuning.refinementRounds,
+                     .maxRelaxation = 0,
+                     .reach = tuning.refinementReach,
+                     .straightStart = tuning.straightStart});
+      endPhase(PRE_FEEDLINE_REFINEMENT, true);
     }
-    routing.phases.push_back(std::move(phase));
     return routing;
   }
 };
