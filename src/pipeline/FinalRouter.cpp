@@ -16138,16 +16138,48 @@ public:
         const auto& spotB = placesB.front();
         // Where the unit's middle goes: between the two places.
         const Cell middle{(spotA.x + spotB.x) / 2, (spotA.y + spotB.y) / 2};
+        // A pad built once per move. The units of one first pad ask
+        // `makeOption` the same question again and again: the second pad's
+        // port and the link's straight run move the unit by a few cells,
+        // and the moves then land each pad on cells it stood on under
+        // another port or run. So every pad is remembered by its resonator,
+        // port, offset and move, the reason of a refusal with it, for as
+        // long as the first pad's offset and port stand. The second pad's
+        // moves hang on the first pad's place, so little of its memo would
+        // serve another first pad, and the memo stays small.
+        struct BuiltPad {
+          std::optional<CouplerOption> option;
+          std::string why;
+        };
+        std::map<std::tuple<bool, bool, Heading, std::int64_t, std::int64_t>,
+                 BuiltPad>
+            builtPads;
+        const auto buildPad =
+            [&](const bool second, const bool port, const Heading offset,
+                const std::int64_t moveX, const std::int64_t moveY,
+                std::string& why) -> const std::optional<CouplerOption>& {
+          const auto [found, fresh] =
+              builtPads.try_emplace({second, port, offset, moveX, moveY});
+          auto& pad = found->second;
+          if (fresh) {
+            pad.option = makeOption(
+                second ? resonatorB : resonatorA, second ? spotB : spotA, port,
+                0, false, offset, &pad.why, moveX, moveY, nullptr, false, true);
+          }
+          if (!pad.option.has_value()) {
+            why = pad.why;
+          }
+          return pad.option;
+        };
         std::size_t shape = 0;
         for (Heading offsetA = 0; offsetA < routing::NUM_HEADINGS; ++offsetA) {
           if (!tuning_.couplerOffsets[offsetA]) {
             continue;
           }
           for (const bool portA : {false, true}) {
+            builtPads.clear();
             std::string why;
-            const auto probeA =
-                makeOption(resonatorA, spotA, portA, 0, false, offsetA, &why, 0,
-                           0, nullptr, false, true);
+            const auto& probeA = buildPad(false, portA, offsetA, 0, 0, why);
             if (!probeA.has_value()) {
               continue;
             }
@@ -16188,9 +16220,8 @@ public:
                   continue;
                 }
                 for (const bool portB : {false, true}) {
-                  const auto probeB =
-                      makeOption(resonatorB, spotB, portB, 0, false, offsetB,
-                                 &why, 0, 0, nullptr, false, true);
+                  const auto& probeB =
+                      buildPad(true, portB, offsetB, 0, 0, why);
                   if (!probeB.has_value() || probeB->in.heading != turned) {
                     continue;
                   }
@@ -16228,16 +16259,14 @@ public:
                   for (const auto& move : moves) {
                     const Cell shift{toMiddle[0] + move[0],
                                      toMiddle[1] + move[1]};
-                    auto a = makeOption(resonatorA, spotA, portA, 0, false,
-                                        offsetA, &whyUnit, shift[0], shift[1],
-                                        nullptr, false, true);
+                    const auto& a = buildPad(false, portA, offsetA, shift[0],
+                                             shift[1], whyUnit);
                     if (!a.has_value()) {
                       continue;
                     }
-                    auto b =
-                        makeOption(resonatorB, spotB, portB, 0, false, offsetB,
-                                   &whyUnit, onEnd[0] + shift[0],
-                                   onEnd[1] + shift[1], nullptr, false, true);
+                    const auto& b =
+                        buildPad(true, portB, offsetB, onEnd[0] + shift[0],
+                                 onEnd[1] + shift[1], whyUnit);
                     if (!b.has_value()) {
                       continue;
                     }
@@ -16311,16 +16340,14 @@ public:
                                tuning_.couplerSnapR)) {
                         const Cell at{shift[0] + snap.x, shift[1] + snap.y};
                         std::string whySnap;
-                        auto snapA = makeOption(resonatorA, spotA, portA, 0,
-                                                false, offsetA, &whySnap, at[0],
-                                                at[1], nullptr, false, true);
+                        const auto& snapA = buildPad(false, portA, offsetA,
+                                                     at[0], at[1], whySnap);
                         if (!snapA.has_value()) {
                           continue;
                         }
-                        auto snapB = makeOption(
-                            resonatorB, spotB, portB, 0, false, offsetB,
-                            &whySnap, onEnd[0] + at[0], onEnd[1] + at[1],
-                            nullptr, false, true);
+                        const auto& snapB =
+                            buildPad(true, portB, offsetB, onEnd[0] + at[0],
+                                     onEnd[1] + at[1], whySnap);
                         if (!snapB.has_value() ||
                             clash(*snapA, *snapB).has_value() ||
                             std::ranges::any_of(
@@ -16348,12 +16375,12 @@ public:
                                 })) {
                           continue;
                         }
-                        commit(std::move(*snapA), std::move(*snapB), at, &snap);
+                        commit(*snapA, *snapB, at, &snap);
                         ++snappedUnits;
                       }
                     }
                     if (snappedUnits == 0) {
-                      commit(std::move(*a), std::move(*b), shift, nullptr);
+                      commit(*a, *b, shift, nullptr);
                     }
                     placed = true;
                     break;
