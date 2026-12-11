@@ -6,6 +6,14 @@ of changes including minor and patch releases, please refer to the
 
 ## [Unreleased]
 
+### The routing library
+
+`routing::DubinsRouter::attachCorridor` no longer copies the corridor: every
+search reads the corridor as it is when the search starts, so a corridor may
+change between two searches without being attached again, and
+`attachCorridorUnpacked`, which read it that way before, is gone. A caller that
+attached its corridor again after every change can stop doing so.
+
 ### Parallel tasks in the Final stage
 
 The Final stage now runs its costly parts at once, `[stages.final] threads`

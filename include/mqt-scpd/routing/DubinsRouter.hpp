@@ -50,8 +50,13 @@ enum class Heuristic : uint8_t {
 /// router per thread over the same grids is the threading model. The
 /// obstacle mask and the corridor are bit grids attached by pointer; the
 /// static proximity penalty is owned; the wire proximity penalty is a view.
-/// The corridor and the static proximity are packed into one working byte
-/// per cell, so the inner loop touches one cache line per swept cell.
+/// Each search first builds a distance field over the corridor from its
+/// target, and writes the field, the two penalties and the orthogonal
+/// crossing rule of every cell it reaches into one record of eight bytes,
+/// indexed within the box of the corridor. The search then reads only the
+/// records: a cell without a record of this search is blocked or cannot
+/// reach the target, so the records replace the corridor test, the
+/// penalty grids and the reachability check.
 ///
 /// A router and its scratch are one per-thread context: the scratch belongs
 /// to the caller and outlives the router, and nothing else a router reads is
@@ -106,6 +111,21 @@ public:
   void setReachCheck(bool on);
   /// How many searches the reach check has spared since it was made.
   [[nodiscard]] uint64_t reachRefusals() const { return reachRefused_; }
+
+  /// A way the next searches may price as an upper bound on their cost:
+  /// one found for the same objective before, as `route` or
+  /// `routeOrthogonal` returned it, with or without a head drawn in front
+  /// of it. A search prices the way under its own corridor, rules and
+  /// penalties, move for move, and then drops every state whose estimate
+  /// exceeds that price: such a state is never expanded before the way's
+  /// cost is reached, so the search finds the same way with fewer pushes.
+  /// A way that is no longer open, or that no longer joins the ends, gives
+  /// no bound. Should a bounded search find nothing, it runs again without
+  /// the bound, so the result is the same with and without one. The way
+  /// is read by pointer and must outlive the searches; nullptr clears it.
+  void setIncumbent(const Path* way) { incumbent_ = way; }
+  /// How many searches ran again without their bound (`setIncumbent`).
+  [[nodiscard]] uint64_t boundRetries() const { return boundRetries_; }
   [[nodiscard]] bool lastSearchCutOff() const { return cutOff_; }
 
   /// The turn bounds under which the last route() would have run the same.
@@ -234,21 +254,9 @@ public:
   [[nodiscard]] const grid::BitGrid* obstacles() const { return obstacles_; }
 
   /// The corridor of the wire about to be routed: the search enters the
-  /// clear cells only. Packs the corridor with the static proximity into the
-  /// working grid. Only the words of 64 cells that differ from the corridor
-  /// packed last are packed again, so a corridor that changes in one box
-  /// costs that box and one comparison per word of the grid.
-  ///
-  /// The packed grid is a copy of what the corridor says now, so a corridor
-  /// is changed before it is attached, never after. A caller that rebuilds
-  /// a corridor between two routes attaches it again.
+  /// clear cells only. Attaching costs nothing per search: each search
+  /// reads the corridor once, when it builds its records.
   void attachCorridor(const grid::BitGrid* corridor);
-
-  /// Like attachCorridor without the packing pass: the search reads the
-  /// corridor bits and the proximity bytes separately, slower per search
-  /// but free per attachment. For a caller that attaches a fresh corridor
-  /// for each of many short searches.
-  void attachCorridorUnpacked(const grid::BitGrid* corridor);
   [[nodiscard]] const grid::BitGrid* corridor() const { return corridor_; }
   [[nodiscard]] bool corridorBlocked(uint32_t x, uint32_t y) const;
 
@@ -438,6 +446,8 @@ private:
     uint8_t endExtra = 0;
   };
   static constexpr uint8_t NO_PRIMITIVE = 0xFF;
+  /// No upper bound on the cost of a search: see `setIncumbent`.
+  static constexpr uint32_t NO_BOUND = UINT32_MAX;
   static constexpr uint32_t MAX_PRIMITIVES_PER_HEADING = 16;
   static constexpr uint32_t MAX_TRIE_DEPTH = 60;
 
@@ -450,11 +460,22 @@ private:
   static constexpr uint8_t CURVE_ZONE = CrossingConstraints::CURVE_ZONE;
 
   void buildTables();
-  void rebuildPacked();
+  /// The price of `incumbent_` under the current corridor, rules and
+  /// penalties, as the search would pay it from `objective.source` to
+  /// `objective.target`, or `NO_BOUND` when the way does not run between
+  /// them through open cells. See `setIncumbent`.
+  template <bool USE_PENALTY, bool ORTHOGONAL>
+  [[nodiscard]] uint32_t priceOfIncumbent(const RoutingObjective& objective,
+                                          bool onlyStraight) const;
+  /// Start loading the records of every state the moves of an entry can
+  /// end on, so that its expansion finds them in the cache.
+  void prefetchCandidates(const QueueEntry& entry) const;
   /// `freeStripAlong`, with a memo or without one.
   [[nodiscard]] CellBox freeStrip(PathPoint from, PathPoint to,
                                   FreeStripMemo* memo) const;
-  void buildDistanceField(uint32_t tx, uint32_t ty);
+  /// Builds the distance field of a search from its target and writes the
+  /// record of every cell the field reaches; see `CellRecord`.
+  void buildDistanceField(uint32_t tx, uint32_t ty, bool orthogonal);
   bool beginSingleCrossingOverlay(const PathPoint& source,
                                   const PathPoint& target);
   void endSingleCrossingOverlay();
@@ -464,6 +485,18 @@ private:
     return scratch_.index(x, y, heading);
   }
   [[nodiscard]] PathPoint unpackState(uint32_t index) const;
+  /// Sets the search window: the box of the corridor's open cells and the
+  /// two ends, grown by the reach of a move, in which the records and the
+  /// scratch are indexed.
+  void windowSearch(const PathPoint& source, const PathPoint& target);
+  /// The record index of a cell inside the search window.
+  [[nodiscard]] uint32_t localCell(const uint32_t x, const uint32_t y) const {
+    return ((y - boxY0_) * boxW_) + (x - boxX0_);
+  }
+  /// The headings on which a move may cross a cell under the orthogonal
+  /// rules, as a bit per heading; see `canCrossOrthogonal`.
+  [[nodiscard]] uint8_t allowedMaskAt(uint32_t x, uint32_t y,
+                                      std::size_t index) const;
   [[nodiscard]] uint32_t parentState(uint32_t index) const;
   [[nodiscard]] Path reconstruct(uint32_t goalIndex, uint32_t startIndex) const;
   [[nodiscard]] Path assemble(Path searched, const PathPoint& source,
@@ -475,14 +508,12 @@ private:
                                         Heading heading) const;
 
   template <typename Search> Path guarded(Search&& search);
-  template <bool PACKED, bool USE_PENALTY>
+  template <bool USE_PENALTY>
   Path searchFree(const RoutingObjective& objective, const PathPoint& source,
                   const PathPoint& target, bool onlyStraight);
-  template <bool PACKED, bool USE_PENALTY>
+  template <bool USE_PENALTY>
   void expandFree(const QueueEntry& current, const RoutingObjective& objective,
-                  bool onlyStraight, const uint8_t* blockMap,
-                  const uint8_t* penaltyMap, uint8_t blockMask,
-                  uint8_t penaltyMask, const uint16_t* wireMap, bool useField);
+                  bool onlyStraight, bool useField);
   template <bool USE_PENALTY>
   Path searchOrthogonal(const RoutingObjective& objective,
                         const PathPoint& source, const PathPoint& target,
@@ -501,6 +532,12 @@ private:
   bool cutOff_ = false;
   bool reachCheck_ = false;
   uint64_t reachRefused_ = 0;
+  /// See `setIncumbent`.
+  const Path* incumbent_ = nullptr;
+  /// The upper bound of the running search: the price of `incumbent_`, or
+  /// `NO_BOUND`.
+  uint32_t bound_ = NO_BOUND;
+  uint64_t boundRetries_ = 0;
   std::vector<uint64_t> reachBits_;
   std::vector<uint32_t> reachQueue_;
   /// Whether the flood of `setReachCheck` gets from `from` to `to`.
@@ -543,13 +580,6 @@ private:
   const grid::BitGrid* corridor_ = nullptr;
   std::vector<uint8_t> static_;
   const std::vector<uint16_t>* wire_ = nullptr;
-  std::vector<uint8_t> packed_;
-  bool packedValid_ = false;
-  /// The corridor words `packed_` was last packed from.
-  std::vector<uint64_t> packedWords_;
-  /// Whether `static_` changed since the last packing, so that every cell
-  /// has to be packed again.
-  bool packedStale_ = true;
 
   CrossingConstraints constraints_;
   std::vector<uint8_t> exempt_;
@@ -564,14 +594,40 @@ private:
 
   std::array<std::vector<TrieNode>, NUM_HEADINGS> trie_;
   std::array<std::vector<TriePrimitive>, NUM_HEADINGS> triePrimitives_;
+  /// The cells of each primitive in the order its trie visits them: the
+  /// swept cells and the end, without the origin. Indexed like
+  /// `triePrimitives_`.
+  std::array<std::vector<std::vector<CellOffset>>, NUM_HEADINGS> triePaths_;
   std::array<uint32_t, NUM_HEADINGS> marginLeft_{};
   std::array<uint32_t, NUM_HEADINGS> marginRight_{};
   std::array<uint32_t, NUM_HEADINGS> marginUp_{};
   std::array<uint32_t, NUM_HEADINGS> marginDown_{};
   bool tablesValid_ = false;
 
-  std::vector<uint32_t> field_;
+  /// What a search reads about a cell, in one place: the distance field
+  /// with its stamp, the wire price, the static penalty and the headings
+  /// allowed across it. A record whose stamp is not the current one is a
+  /// cell the search cannot use: closed, or unable to reach the target.
+  struct CellRecord {
+    uint32_t field = 0;
+    uint16_t wire = 0;
+    uint8_t penalty = 0;
+    uint8_t allowed = 0;
+  };
+  static_assert(sizeof(CellRecord) == 8, "a cell record is eight bytes");
+  /// The records of the search window, indexed by `localCell`.
+  std::vector<CellRecord> records_;
   uint32_t fieldStamp_ = 0;
+  /// The search window: see `windowSearch`.
+  uint32_t boxX0_ = 0;
+  uint32_t boxY0_ = 0;
+  uint32_t boxW_ = 1;
+  uint32_t boxH_ = 1;
+  /// The row stride the tries' `linear` offsets were built for.
+  uint32_t trieStride_ = 0;
+  /// How far the window reaches past the open cells: at least the reach of
+  /// a move, so that every cell a move reads has a record.
+  static constexpr uint32_t WINDOW_PAD = 8;
   bool fieldValid_ = false;
   std::array<std::vector<uint32_t>, FIELD_BUCKETS> fieldBuckets_;
 

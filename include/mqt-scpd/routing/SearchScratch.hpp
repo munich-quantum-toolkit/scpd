@@ -54,7 +54,24 @@ public:
   /// The index of a state.
   [[nodiscard]] uint32_t index(const uint32_t x, const uint32_t y,
                                const Heading heading) const {
-    return ((y * width_) + x) * NUM_HEADINGS + (heading & 7U);
+    return (((y - originY_) * stride_) + (x - originX_)) * NUM_HEADINGS +
+           (heading & 7U);
+  }
+  /// Decodes the cell of a state index.
+  [[nodiscard]] uint32_t cellX(const uint32_t index) const {
+    return originX_ + ((index >> 3U) % stride_);
+  }
+  [[nodiscard]] uint32_t cellY(const uint32_t index) const {
+    return originY_ + ((index >> 3U) / stride_);
+  }
+  /// Indexes the states of the next searches within the window of cells
+  /// `originX .. originX + stride - 1` across, from `originY` down, so that
+  /// the nodes a search touches lie close together.
+  void setWindow(const uint32_t originX, const uint32_t originY,
+                 const uint32_t stride) {
+    originX_ = originX;
+    originY_ = originY;
+    stride_ = stride == 0 ? 1 : stride;
   }
 
   [[nodiscard]] SearchNode& at(const uint32_t index) { return nodes_[index]; }
@@ -77,6 +94,9 @@ public:
 private:
   uint32_t width_;
   uint32_t height_;
+  uint32_t originX_ = 0;
+  uint32_t originY_ = 0;
+  uint32_t stride_;
   std::vector<SearchNode> nodes_;
   uint16_t iteration_ = 0;
 };

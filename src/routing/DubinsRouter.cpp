@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -263,52 +264,15 @@ void DubinsRouter::attachObstacles(const grid::BitGrid* obstacles) {
 }
 
 void DubinsRouter::attachCorridor(const grid::BitGrid* corridor) {
-  attachCorridorUnpacked(corridor);
-  rebuildPacked();
-}
-
-void DubinsRouter::attachCorridorUnpacked(const grid::BitGrid* corridor) {
   if (corridor != nullptr && corridor->size() != cells()) {
     throw std::invalid_argument("the corridor does not match the router grid");
   }
   corridor_ = corridor;
-  packedValid_ = false;
   fieldValid_ = false;
 }
 
 bool DubinsRouter::corridorBlocked(const uint32_t x, const uint32_t y) const {
   return corridor_ != nullptr && corridor_->testCell(x, y);
-}
-
-void DubinsRouter::rebuildPacked() {
-  packedValid_ = false;
-  if (corridor_ == nullptr) {
-    return;
-  }
-  const std::size_t n = cells();
-  const auto& words = corridor_->words();
-  const bool whole = packedStale_ || packed_.size() != n ||
-                     packedWords_.size() != words.size();
-  packed_.resize(n);
-  packedWords_.resize(words.size());
-  // One word of the corridor at a time, and only the words that differ from
-  // the corridor packed last: every other cell holds what it would be
-  // packed to.
-  for (std::size_t at = 0; at < words.size(); ++at) {
-    const uint64_t word = words[at];
-    if (!whole && word == packedWords_[at]) {
-      continue;
-    }
-    packedWords_[at] = word;
-    const std::size_t first = at * 64;
-    const std::size_t last = std::min(n, first + 64);
-    for (std::size_t i = first; i < last; ++i) {
-      packed_[i] = static_cast<uint8_t>((((word >> (i - first)) & 1U) << 7U) |
-                                        static_[i]);
-    }
-  }
-  packedStale_ = false;
-  packedValid_ = true;
 }
 
 void DubinsRouter::setStaticProximity(std::vector<uint8_t> penalty) {
@@ -322,30 +286,22 @@ void DubinsRouter::setStaticProximity(std::vector<uint8_t> penalty) {
     }
   }
   static_ = std::move(penalty);
-  packedStale_ = true;
-  rebuildPacked();
 }
 
 void DubinsRouter::computeStaticProximity(const uint32_t distance,
                                           const uint8_t penalty) {
   std::fill(static_.begin(), static_.end(), 0);
-  packedValid_ = false;
-  packedStale_ = true;
   if (obstacles_ == nullptr || distance == 0 || penalty == 0) {
-    rebuildPacked();
     return;
   }
   computeStaticProximityWindow(
       distance, penalty,
       {.minX = 0, .maxX = width_ - 1, .minY = 0, .maxY = height_ - 1});
-  rebuildPacked();
 }
 
 void DubinsRouter::computeStaticProximityWindow(const uint32_t distance,
                                                 const uint8_t penalty,
                                                 CellBox window) {
-  packedValid_ = false;
-  packedStale_ = true;
   if (obstacles_ == nullptr || window.minX > window.maxX ||
       window.minY > window.maxY) {
     return;
@@ -669,8 +625,10 @@ void DubinsRouter::buildTables() {
 
   for (uint32_t heading = 0; heading < NUM_HEADINGS; ++heading) {
     auto& tprims = triePrimitives_[heading];
+    auto& tpaths = triePaths_[heading];
     auto& tflat = trie_[heading];
     tprims.clear();
+    tpaths.clear();
     tflat.clear();
     std::vector<TempNode> nodes;
     std::vector<uint32_t> roots;
@@ -770,6 +728,7 @@ void DubinsRouter::buildTables() {
         parent = child;
       }
       tprims.push_back(tp);
+      tpaths.emplace_back(cellsOfMove.begin() + 1, cellsOfMove.end());
     }
 
     marginLeft_[heading] = static_cast<uint32_t>(left);
@@ -801,26 +760,23 @@ void DubinsRouter::buildTables() {
       emit(emit, root, 0);
     }
   }
+  trieStride_ = static_cast<uint32_t>(w);
   tablesValid_ = true;
 }
 
 // --- Distance field
 // --------------------------------------------------------------
 
-void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty) {
+void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty,
+                                      const bool orthogonal) {
   fieldValid_ = false;
   if (corridor_ == nullptr || tx >= width_ || ty >= height_) {
     return;
   }
-  const std::size_t n = cells();
-  if (field_.size() != n) {
-    field_.assign(n, 0);
-    fieldStamp_ = 0;
-  }
-  // Stamp 0 means never written; the stamps run 1 to 1023, then the field
-  // is cleared once.
+  // Stamp 0 means never written; the stamps run 1 to 1023, then the records
+  // are cleared once.
   if (++fieldStamp_ >= (1U << (32U - FIELD_DISTANCE_BITS))) {
-    std::fill(field_.begin(), field_.end(), 0);
+    std::fill(records_.begin(), records_.end(), CellRecord{});
     fieldStamp_ = 1;
   }
   const uint32_t stampHigh = fieldStamp_ << FIELD_DISTANCE_BITS;
@@ -828,9 +784,36 @@ void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty) {
     bucket.clear();
   }
   const grid::BitGrid& corridor = *corridor_;
-  uint32_t* field = field_.data();
+  CellRecord* records = records_.data();
+  const uint8_t* statics = static_.data();
+  const uint16_t* wire = wire_ != nullptr ? wire_->data() : nullptr;
+  // A record is written whole when its cell is first reached, and only its
+  // distance when a shorter way to the cell turns up.
+  const auto touch = [&](const std::size_t index, const uint32_t x,
+                         const uint32_t y, const uint32_t distance) {
+    CellRecord& r = records[localCell(x, y)];
+    if ((r.field >> FIELD_DISTANCE_BITS) == fieldStamp_) {
+      if ((r.field & FIELD_DISTANCE_MASK) <= distance) {
+        return false;
+      }
+      r.field = stampHigh | distance;
+      return true;
+    }
+    r.field = stampHigh | distance;
+    r.wire = wire != nullptr ? wire[index] : uint16_t{0};
+    r.penalty = statics[index];
+    r.allowed = orthogonal ? allowedMaskAt(x, y, index) : uint8_t{0xFF};
+    return true;
+  };
 
-  field[(static_cast<std::size_t>(ty) * width_) + tx] = stampHigh;
+  const std::size_t targetCell = (static_cast<std::size_t>(ty) * width_) + tx;
+  if (corridor.test(targetCell)) {
+    // A closed target has no record, so no cell has one: the search finds
+    // nothing to expand.
+    fieldValid_ = true;
+    return;
+  }
+  touch(targetCell, tx, ty, 0);
   fieldBuckets_[0].push_back((ty << 16U) | tx);
   std::size_t pending = 1;
   uint32_t d = 0;
@@ -842,8 +825,7 @@ void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty) {
       --pending;
       const uint32_t x = packed & 0xFFFFU;
       const uint32_t y = packed >> 16U;
-      const std::size_t index = (static_cast<std::size_t>(y) * width_) + x;
-      if ((field[index] & FIELD_DISTANCE_MASK) != d) {
+      if ((records[localCell(x, y)].field & FIELD_DISTANCE_MASK) != d) {
         continue;
       }
       const uint32_t x0 = (x == 0) ? 0 : x - 1;
@@ -866,15 +848,11 @@ void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty) {
           if (nextDistance > FIELD_DISTANCE_MASK) {
             nextDistance = FIELD_DISTANCE_MASK;
           }
-          const uint32_t nv = field[nIndex];
-          if ((nv >> FIELD_DISTANCE_BITS) == fieldStamp_ &&
-              (nv & FIELD_DISTANCE_MASK) <= nextDistance) {
-            continue;
+          if (touch(nIndex, nx, ny, nextDistance)) {
+            fieldBuckets_[nextDistance % FIELD_BUCKETS].push_back((ny << 16U) |
+                                                                  nx);
+            ++pending;
           }
-          field[nIndex] = stampHigh | nextDistance;
-          fieldBuckets_[nextDistance % FIELD_BUCKETS].push_back((ny << 16U) |
-                                                                nx);
-          ++pending;
         }
       }
     }
@@ -888,11 +866,125 @@ void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty) {
 
 PathPoint DubinsRouter::unpackState(const uint32_t index) const {
   const auto heading = static_cast<Heading>(index & 7U);
-  const uint32_t cell = index >> 3U;
-  return {.x = cell % width_,
-          .y = cell / width_,
+  return {.x = scratch_.cellX(index),
+          .y = scratch_.cellY(index),
           .heading = heading,
           .primitive = 0};
+}
+
+void DubinsRouter::windowSearch(const PathPoint& source,
+                                const PathPoint& target) {
+  const std::size_t n = cells();
+  if (records_.size() != n) {
+    records_.assign(n, CellRecord{});
+    fieldStamp_ = 0;
+  }
+  // The box of the cells the corridor leaves open.
+  std::size_t minX = width_;
+  std::size_t maxX = 0;
+  std::size_t minY = height_;
+  std::size_t maxY = 0;
+  if (corridor_ != nullptr) {
+    const auto& words = corridor_->words();
+    for (std::size_t at = 0; at < words.size(); ++at) {
+      uint64_t open = ~words[at];
+      if (open == 0) {
+        continue;
+      }
+      const std::size_t first = at * 64;
+      const std::size_t rowStart = first / width_;
+      if (rowStart == (first + 63) / width_) {
+        // The word lies within one row: its first and last open bit bound
+        // it.
+        const std::size_t low =
+            first + static_cast<std::size_t>(std::countr_zero(open)) -
+            (rowStart * width_);
+        const std::size_t high =
+            first + 63 - static_cast<std::size_t>(std::countl_zero(open)) -
+            (rowStart * width_);
+        minX = std::min(minX, low);
+        maxX = std::max(maxX, high);
+        minY = std::min(minY, rowStart);
+        maxY = std::max(maxY, rowStart);
+        continue;
+      }
+      while (open != 0) {
+        const auto bit = static_cast<unsigned>(std::countr_zero(open));
+        open &= open - 1;
+        const std::size_t index = first + bit;
+        if (index >= n) {
+          break;
+        }
+        const std::size_t x = index % width_;
+        const std::size_t y = index / width_;
+        minX = std::min(minX, x);
+        maxX = std::max(maxX, x);
+        minY = std::min(minY, y);
+        maxY = std::max(maxY, y);
+      }
+    }
+  }
+  // The ends of the search lie in the box whether or not they are open.
+  for (const PathPoint* p : {&source, &target}) {
+    if (p->x < width_ && p->y < height_) {
+      minX = std::min<std::size_t>(minX, p->x);
+      maxX = std::max<std::size_t>(maxX, p->x);
+      minY = std::min<std::size_t>(minY, p->y);
+      maxY = std::max<std::size_t>(maxY, p->y);
+    }
+  }
+  if (minX > maxX) {
+    minX = 0;
+    maxX = 0;
+    minY = 0;
+    maxY = 0;
+  }
+  // Grown by the reach of a move on every side, within the grid.
+  boxX0_ = static_cast<uint32_t>(minX >= WINDOW_PAD ? minX - WINDOW_PAD : 0);
+  boxY0_ = static_cast<uint32_t>(minY >= WINDOW_PAD ? minY - WINDOW_PAD : 0);
+  const auto x1 = static_cast<uint32_t>(
+      std::min<std::size_t>(maxX + WINDOW_PAD, width_ - 1));
+  const auto y1 = static_cast<uint32_t>(
+      std::min<std::size_t>(maxY + WINDOW_PAD, height_ - 1));
+  boxW_ = x1 - boxX0_ + 1;
+  boxH_ = y1 - boxY0_ + 1;
+  scratch_.setWindow(boxX0_, boxY0_, boxW_);
+  if (trieStride_ != boxW_) {
+    for (auto& flat : trie_) {
+      for (TrieNode& tn : flat) {
+        tn.linear = (int32_t{tn.dy} * static_cast<int32_t>(boxW_)) + tn.dx;
+      }
+    }
+    trieStride_ = boxW_;
+  }
+}
+
+uint8_t DubinsRouter::allowedMaskAt(const uint32_t x, const uint32_t y,
+                                    const std::size_t index) const {
+  if (!exemptCells_.empty() && exempt_[index] != 0U) {
+    return 0xFFU;
+  }
+  uint8_t mask = 0xFFU;
+  if (crossingSideActive_) {
+    const uint8_t side = crossingSide_[index];
+    if (side != 0U) {
+      if ((side & SIDE_STRAIGHT) == 0U) {
+        return 0U;
+      }
+      mask = static_cast<uint8_t>(1U << (side & 7U));
+    }
+  }
+  if (constraints_.empty()) {
+    return mask;
+  }
+  uint8_t out = 0;
+  for (uint32_t heading = 0; heading < NUM_HEADINGS; ++heading) {
+    if (((mask >> heading) & 1U) != 0U &&
+        constraints_.allowed(x, y, static_cast<Heading>(heading))) {
+      out = static_cast<uint8_t>(out | (1U << heading));
+    }
+  }
+  return out;
 }
 
 uint32_t DubinsRouter::parentState(const uint32_t index) const {
@@ -1021,6 +1113,130 @@ template <typename Search> Path DubinsRouter::guarded(Search&& search) {
   return {};
 }
 
+// --- The incumbent bound
+// -------------------------------------------------------------
+
+template <bool USE_PENALTY, bool ORTHOGONAL>
+uint32_t DubinsRouter::priceOfIncumbent(const RoutingObjective& objective,
+                                        const bool onlyStraight) const {
+  if (incumbent_ == nullptr || maxTurns_ >= 0) {
+    return NO_BOUND;
+  }
+  const Path& way = *incumbent_;
+  const PathPoint& from = objective.source;
+  const PathPoint& to = objective.target;
+  const auto inWindow = [&](const uint32_t x, const uint32_t y) {
+    return x >= boxX0_ && x < boxX0_ + boxW_ && y >= boxY0_ &&
+           y < boxY0_ + boxH_;
+  };
+  // Whether a move on `heading` may use the cell of a record: one the
+  // search can use, and under the orthogonal rules one that heading may
+  // cross.
+  const auto open = [&](const CellRecord& r, const uint32_t heading) {
+    if ((r.field >> FIELD_DISTANCE_BITS) != fieldStamp_) {
+      return false;
+    }
+    if constexpr (ORTHOGONAL) {
+      return ((r.allowed >> heading) & 1U) != 0U;
+    } else {
+      return true;
+    }
+  };
+  // The way's point at the source of the search.
+  std::size_t k = 0;
+  while (k < way.size() && !(way[k].x == from.x && way[k].y == from.y &&
+                             (way[k].heading & 7U) == (from.heading & 7U))) {
+    ++k;
+  }
+  if (k == way.size()) {
+    return NO_BOUND;
+  }
+  uint32_t x = from.x;
+  uint32_t y = from.y;
+  uint32_t heading = from.heading & 7U;
+  uint64_t price = 0;
+  const CellRecord* records = records_.data();
+  while (!(x == to.x && y == to.y && heading == (to.heading & 7U))) {
+    // The move the way makes from this state: the primitive of the heading
+    // whose cells the way visits next, in order. Two primitives can share a
+    // prefix of cells; the one the way's next point names wins, and either
+    // gives a way the search could take, which is all a bound needs.
+    const auto& tprims = triePrimitives_[heading];
+    const auto& tpaths = triePaths_[heading];
+    std::size_t taken = tprims.size();
+    for (std::size_t li = 0; li < tprims.size(); ++li) {
+      const auto& cells = tpaths[li];
+      if (k + cells.size() >= way.size()) {
+        continue;
+      }
+      bool matches = true;
+      for (std::size_t j = 0; j < cells.size() && matches; ++j) {
+        const PathPoint& point = way[k + 1 + j];
+        matches = static_cast<int64_t>(point.x) ==
+                      static_cast<int64_t>(x) + cells[j].dx &&
+                  static_cast<int64_t>(point.y) ==
+                      static_cast<int64_t>(y) + cells[j].dy;
+      }
+      if (matches &&
+          (way[k + cells.size()].heading & 7U) == (tprims[li].exit & 7U)) {
+        if (taken == tprims.size() || tprims[li].id == way[k + 1].primitive) {
+          taken = li;
+        }
+      }
+    }
+    if (taken == tprims.size()) {
+      return NO_BOUND;
+    }
+    const TriePrimitive& p = tprims[taken];
+    if (onlyStraight && (p.exit & 1U) != 0U) {
+      return NO_BOUND;
+    }
+    uint32_t sum = 0;
+    const CellRecord* end = nullptr;
+    for (const CellOffset& c : tpaths[taken]) {
+      const auto cx = static_cast<uint32_t>(static_cast<int64_t>(x) + c.dx);
+      const auto cy = static_cast<uint32_t>(static_cast<int64_t>(y) + c.dy);
+      if (cx >= width_ || cy >= height_ || !inWindow(cx, cy)) {
+        return NO_BOUND;
+      }
+      const CellRecord& r = records[localCell(cx, cy)];
+      if (!open(r, heading)) {
+        return NO_BOUND;
+      }
+      sum += r.penalty;
+      end = &r;
+    }
+    if (end == nullptr) {
+      return NO_BOUND;
+    }
+    if constexpr (ORTHOGONAL) {
+      if (exitCheck_ && ((end->allowed >> (p.exit & 7U)) & 1U) == 0U) {
+        return NO_BOUND;
+      }
+    }
+    uint32_t penaltyTerm = 0;
+    if constexpr (USE_PENALTY) {
+      if (p.sweepsOrigin != 0U) {
+        sum += static_[(static_cast<std::size_t>(y) * width_) + x];
+      }
+      if (p.endExtra != 0U) {
+        sum += end->penalty;
+      }
+      penaltyTerm =
+          PENALTY_SCALE * (sum + (uint32_t{end->wire} * (1U + p.sweptCount)));
+    }
+    price += p.costBend + penaltyTerm;
+    if (price >= NO_BOUND) {
+      return NO_BOUND;
+    }
+    k += tpaths[taken].size();
+    x = static_cast<uint32_t>(static_cast<int64_t>(x) + p.endDx);
+    y = static_cast<uint32_t>(static_cast<int64_t>(y) + p.endDy);
+    heading = p.exit & 7U;
+  }
+  return static_cast<uint32_t>(price);
+}
+
 // --- The free search
 // -------------------------------------------------------------
 
@@ -1043,33 +1259,18 @@ Path DubinsRouter::route(const RoutingObjective& objective,
   }
   scratch_.beginSearch();
   return guarded([&] {
-    if (packedValid_) {
-      return usePenalty
-                 ? searchFree<true, true>(moved, objective.source,
-                                          objective.target, onlyStraight)
-                 : searchFree<true, false>(moved, objective.source,
-                                           objective.target, onlyStraight);
-    }
-    return usePenalty
-               ? searchFree<false, true>(moved, objective.source,
+    return usePenalty ? searchFree<true>(moved, objective.source,
                                          objective.target, onlyStraight)
-               : searchFree<false, false>(moved, objective.source,
+                      : searchFree<false>(moved, objective.source,
                                           objective.target, onlyStraight);
   });
 }
 
-template <bool PACKED, bool USE_PENALTY>
+template <bool USE_PENALTY>
 Path DubinsRouter::searchFree(const RoutingObjective& objective,
                               const PathPoint& source, const PathPoint& target,
                               const bool onlyStraight) {
   buildTables();
-  open_.clear();
-  const uint8_t* blockMap = PACKED ? packed_.data() : nullptr;
-  const uint8_t* penaltyMap = PACKED ? packed_.data() : static_.data();
-  constexpr uint8_t blockMask = PACKED ? uint8_t{0x80} : uint8_t{0xFF};
-  constexpr uint8_t penaltyMask = PACKED ? uint8_t{0x7F} : uint8_t{0xFF};
-  const uint16_t* wireMap = wire_ != nullptr ? wire_->data() : nullptr;
-
   for (uint32_t a = 0; a < NUM_HEADINGS; ++a) {
     bendLb_[a] = bendLowerBound_ ? headingDistance(static_cast<Heading>(a),
                                                    objective.target.heading) *
@@ -1080,68 +1281,93 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
   if (turnLowerBound_) {
     turnGoals_.push_back(objective.target);
   }
-
-  const bool useField = heuristic_ == Heuristic::DistanceField;
-  if (useField) {
-    buildDistanceField(objective.target.x, objective.target.y);
-  } else {
-    fieldValid_ = false;
+  windowSearch(objective.source, objective.target);
+  // The field gives every cell the search can use its record, and the
+  // heuristic when the field is the heuristic.
+  buildDistanceField(objective.target.x, objective.target.y, false);
+  if (!fieldValid_) {
+    return {};
   }
-  const bool fieldReady = useField && fieldValid_;
-
+  const bool useField = heuristic_ == Heuristic::DistanceField;
   const uint32_t startIndex = stateIndex(objective.source.x, objective.source.y,
                                          objective.source.heading);
-  scratch_.setStart(startIndex);
-  open_.push({.x = static_cast<uint16_t>(objective.source.x),
-              .y = static_cast<uint16_t>(objective.source.y),
-              .heading = objective.source.heading,
-              .primitive = 0,
-              .f = 0,
-              .g = 0},
-             0);
-
-  cutOff_ = false;
-  boundWindow_ = {};
-  while (!open_.empty()) {
-    const QueueEntry current = open_.pop();
-    if (const QueueEntry* next = open_.peek()) {
-      const uint32_t nextIndex = stateIndex(next->x, next->y, next->heading);
-      if (nextIndex < scratch_.size()) {
-        prefetchForWrite(scratch_.data() + nextIndex);
+  bound_ = priceOfIncumbent<USE_PENALTY, false>(objective, onlyStraight);
+  for (;;) {
+    open_.clear();
+    scratch_.setStart(startIndex);
+    open_.push({.x = static_cast<uint16_t>(objective.source.x),
+                .y = static_cast<uint16_t>(objective.source.y),
+                .heading = objective.source.heading,
+                .primitive = 0,
+                .f = 0,
+                .g = 0},
+               0);
+    cutOff_ = false;
+    boundWindow_ = {};
+    while (!open_.empty()) {
+      const QueueEntry current = open_.pop();
+      // The next pop and the states its moves reach are loaded while this
+      // one is expanded.
+      if (const QueueEntry* next = open_.peek()) {
+        const uint32_t nextIndex = stateIndex(next->x, next->y, next->heading);
+        if (nextIndex < scratch_.size()) {
+          prefetchForWrite(scratch_.data() + nextIndex);
+        }
+        prefetchCandidates(*next);
       }
-    }
-    const uint32_t currentIndex =
-        stateIndex(current.x, current.y, current.heading);
-    SearchNode& node = scratch_.at(currentIndex);
-    if (node.iteration == scratch_.iteration() && node.closed != 0U) {
-      continue;
-    }
-    if (current.g > node.g) {
-      continue;
-    }
-    node.closed = 1;
-    ++expansions_;
+      const uint32_t currentIndex =
+          stateIndex(current.x, current.y, current.heading);
+      SearchNode& node = scratch_.at(currentIndex);
+      if (node.iteration == scratch_.iteration() && node.closed != 0U) {
+        continue;
+      }
+      if (current.g > node.g) {
+        continue;
+      }
+      node.closed = 1;
+      ++expansions_;
 
-    if (current.x == objective.target.x && current.y == objective.target.y &&
-        current.heading == objective.target.heading) {
-      lastCost_ = current.g;
-      return assemble(reconstruct(currentIndex, startIndex), source, target);
+      if (current.x == objective.target.x && current.y == objective.target.y &&
+          current.heading == objective.target.heading) {
+        lastCost_ = current.g;
+        return assemble(reconstruct(currentIndex, startIndex), source, target);
+      }
+      expandFree<USE_PENALTY>(current, objective, onlyStraight, useField);
     }
-    expandFree<PACKED, USE_PENALTY>(current, objective, onlyStraight, blockMap,
-                                    penaltyMap, blockMask, penaltyMask, wireMap,
-                                    fieldReady);
+    if (bound_ == NO_BOUND) {
+      return {};
+    }
+    // The bound dropped the way the search would have found: the search
+    // runs again without it and reports that run. See `setIncumbent`.
+    bound_ = NO_BOUND;
+    ++boundRetries_;
+    expansions_ = 0;
+    scratch_.beginSearch();
   }
-  return {};
 }
 
-template <bool PACKED, bool USE_PENALTY>
+void DubinsRouter::prefetchCandidates(const QueueEntry& entry) const {
+  const uint32_t heading = entry.heading & 7U;
+  const uint32_t cx = entry.x;
+  const uint32_t cy = entry.y;
+  const SearchNode* nodes = scratch_.data();
+  for (const TriePrimitive& p : triePrimitives_[heading]) {
+    const auto nx = static_cast<uint32_t>(static_cast<int32_t>(cx) + p.endDx);
+    const auto ny = static_cast<uint32_t>(static_cast<int32_t>(cy) + p.endDy);
+    if (nx >= width_ || ny >= height_) {
+      continue;
+    }
+    const uint32_t index = stateIndex(nx, ny, static_cast<Heading>(p.exit));
+    if (index < scratch_.size()) {
+      prefetchForWrite(nodes + index);
+    }
+  }
+}
+
+template <bool USE_PENALTY>
 void DubinsRouter::expandFree(const QueueEntry& current,
                               const RoutingObjective& objective,
-                              const bool onlyStraight, const uint8_t* blockMap,
-                              const uint8_t* penaltyMap,
-                              const uint8_t blockMask,
-                              const uint8_t penaltyMask,
-                              const uint16_t* wireMap, const bool useField) {
+                              const bool onlyStraight, const bool useField) {
   const uint32_t heading = current.heading & 7U;
   // Whether a move that exits on `exit` keeps the way within `maxTurns_`;
   // a move that would not is dropped and said so. See `setMaxTurns`. Every
@@ -1166,30 +1392,22 @@ void DubinsRouter::expandFree(const QueueEntry& current,
   const auto& tflat = trie_[heading];
   const uint32_t cx = current.x;
   const uint32_t cy = current.y;
-  const std::size_t currentLinear =
-      (static_cast<std::size_t>(cy) * width_) + cx;
-  const uint32_t* field = field_.data();
-  const grid::BitGrid* corridor = corridor_;
-
-  const auto blocked = [&](const std::size_t index) {
-    if constexpr (PACKED) {
-      return (blockMap[index] & blockMask) != 0U;
-    } else {
-      return corridor->test(index);
-    }
-  };
+  const CellRecord* records = records_.data();
+  const uint32_t stamp = fieldStamp_;
+  const uint32_t currentLocal = localCell(cx, cy);
 
   const bool fastBounds =
       (cx >= marginLeft_[heading]) && (cx + marginRight_[heading] < width_) &&
       (cy >= marginUp_[heading]) && (cy + marginDown_[heading] < height_);
 
-  // The candidates: every primitive whose end is in the grid, allowed, not
-  // blocked, not dominated and, with a field, able to reach the target.
+  // The candidates: every primitive whose end is in the grid, allowed, able
+  // to reach the target, not dominated and, under a bound, not over it.
   uint16_t alive = 0;
-  std::array<uint32_t, MAX_PRIMITIVES_PER_HEADING> endField{};
+  std::array<uint32_t, MAX_PRIMITIVES_PER_HEADING> endDistance{};
   std::array<uint32_t, MAX_PRIMITIVES_PER_HEADING> endIndex{};
   std::array<uint16_t, MAX_PRIMITIVES_PER_HEADING> endX{};
   std::array<uint16_t, MAX_PRIMITIVES_PER_HEADING> endY{};
+  std::array<const CellRecord*, MAX_PRIMITIVES_PER_HEADING> endRecord{};
   for (std::size_t i = 0; i < tprims.size(); ++i) {
     const TriePrimitive& p = tprims[i];
     const auto nx = static_cast<uint32_t>(static_cast<int32_t>(cx) + p.endDx);
@@ -1200,9 +1418,9 @@ void DubinsRouter::expandFree(const QueueEntry& current,
     if (onlyStraight && (p.exit & 1U) != 0U) {
       continue;
     }
-    const std::size_t linear = (static_cast<std::size_t>(ny) * width_) + nx;
-    if (blocked(linear)) {
-      continue;
+    const CellRecord& r = records[localCell(nx, ny)];
+    if ((r.field >> FIELD_DISTANCE_BITS) != stamp) {
+      continue; // Closed, or unable to reach the target.
     }
     const uint32_t index = stateIndex(nx, ny, static_cast<Heading>(p.exit));
     const SearchNode& n = scratch_.at(index);
@@ -1211,18 +1429,23 @@ void DubinsRouter::expandFree(const QueueEntry& current,
         continue;
       }
     }
-    uint32_t hRaw = 0;
-    if (useField) {
-      const uint32_t hv = field[linear];
-      if ((hv >> FIELD_DISTANCE_BITS) != fieldStamp_) {
-        continue; // Provably unable to reach the target.
+    // The distance term of the state: the field, or the octile distance.
+    endDistance[i] =
+        useField ? (r.field & FIELD_DISTANCE_MASK)
+                 : octile(nx, ny, objective.target.x, objective.target.y);
+    if (bound_ != NO_BOUND) {
+      // The least the state can cost by this move: no penalty, and the
+      // heading term of the heuristic. A state over the bound is dropped
+      // before its cells are swept.
+      if (current.g + p.costBend + endDistance[i] + bendLb_[p.exit & 7U] >
+          bound_) {
+        continue;
       }
-      hRaw = hv & FIELD_DISTANCE_MASK;
     }
-    endField[i] = hRaw;
     endIndex[i] = index;
     endX[i] = static_cast<uint16_t>(nx);
     endY[i] = static_cast<uint16_t>(ny);
+    endRecord[i] = &r;
     alive |= static_cast<uint16_t>(1U << i);
   }
   if (alive == 0) {
@@ -1231,7 +1454,9 @@ void DubinsRouter::expandFree(const QueueEntry& current,
 
   uint32_t penaltyCurrent = 0;
   if constexpr (USE_PENALTY) {
-    penaltyCurrent = penaltyMap[currentLinear] & penaltyMask;
+    // From the grid, not the record: the source of a search may lie on a
+    // closed cell, which has no record.
+    penaltyCurrent = static_[(static_cast<std::size_t>(cy) * width_) + cx];
   }
   std::array<uint32_t, MAX_TRIE_DEPTH + 2> penaltyAcc{};
 
@@ -1244,10 +1469,10 @@ void DubinsRouter::expandFree(const QueueEntry& current,
       i += tn.skip;
       continue;
     }
-    std::size_t cell = 0;
+    uint32_t cell = 0;
     if (fastBounds) {
-      cell = static_cast<std::size_t>(
-          static_cast<std::ptrdiff_t>(currentLinear) + tn.linear);
+      cell =
+          static_cast<uint32_t>(static_cast<int32_t>(currentLocal) + tn.linear);
     } else {
       const auto nx = static_cast<uint32_t>(static_cast<int32_t>(cx) + tn.dx);
       const auto ny = static_cast<uint32_t>(static_cast<int32_t>(cy) + tn.dy);
@@ -1255,15 +1480,15 @@ void DubinsRouter::expandFree(const QueueEntry& current,
         i += tn.skip;
         continue;
       }
-      cell = (static_cast<std::size_t>(ny) * width_) + nx;
+      cell = localCell(nx, ny);
     }
-    if (blocked(cell)) {
+    const CellRecord& swept = records[cell];
+    if ((swept.field >> FIELD_DISTANCE_BITS) != stamp) {
       i += tn.skip;
       continue;
     }
     if constexpr (USE_PENALTY) {
-      penaltyAcc[tn.depth + 1U] =
-          penaltyAcc[tn.depth] + (penaltyMap[cell] & penaltyMask);
+      penaltyAcc[tn.depth + 1U] = penaltyAcc[tn.depth] + swept.penalty;
     }
     if (tn.completes != NO_PRIMITIVE && (alive & (1U << tn.completes)) != 0 &&
         withinTurns(tprims[tn.completes].exit)) {
@@ -1275,15 +1500,12 @@ void DubinsRouter::expandFree(const QueueEntry& current,
         if (p.sweepsOrigin != 0U) {
           sum += penaltyCurrent;
         }
-        const std::size_t linear =
-            (static_cast<std::size_t>(endY[tn.completes]) * width_) +
-            endX[tn.completes];
+        const CellRecord& end = *endRecord[tn.completes];
         if (p.endExtra != 0U) {
-          sum += penaltyMap[linear] & penaltyMask;
+          sum += end.penalty;
         }
         penaltyTerm =
-            PENALTY_SCALE * (sum + (static_cast<uint32_t>(wireMap[linear]) *
-                                    (1U + p.sweptCount)));
+            PENALTY_SCALE * (sum + (uint32_t{end.wire} * (1U + p.sweptCount)));
       }
       const uint32_t tentative = current.g + p.costBend + penaltyTerm;
       SearchNode& n = scratch_.at(index);
@@ -1318,24 +1540,20 @@ void DubinsRouter::expandFree(const QueueEntry& current,
         n.g = tentative;
         n.parentHeading = heading & 7U;
         n.primitive = p.id & 0x3FFU;
-        uint32_t h = 0;
-        if (useField) {
-          h = endField[tn.completes];
-        } else {
-          h = octile(endX[tn.completes], endY[tn.completes], objective.target.x,
-                     objective.target.y);
+        const uint32_t turning =
+            std::max(bendLb_[p.exit & 7U], owed * params_.bendPenalty);
+        const uint32_t f = tentative + endDistance[tn.completes] + turning;
+        if (f <= bound_) {
+          open_.push({.x = endX[tn.completes],
+                      .y = endY[tn.completes],
+                      .heading = static_cast<uint8_t>(p.exit),
+                      .turns = static_cast<uint8_t>(
+                          std::min<uint32_t>(255U, turnsAfter(p.exit))),
+                      .primitive = p.id,
+                      .f = f,
+                      .g = tentative},
+                     f);
         }
-        h += std::max(bendLb_[p.exit & 7U], owed * params_.bendPenalty);
-        const uint32_t f = tentative + h;
-        open_.push({.x = endX[tn.completes],
-                    .y = endY[tn.completes],
-                    .heading = static_cast<uint8_t>(p.exit),
-                    .turns = static_cast<uint8_t>(
-                        std::min<uint32_t>(255U, turnsAfter(p.exit))),
-                    .primitive = p.id,
-                    .f = f,
-                    .g = tentative},
-                   f);
       }
     }
     ++i;
@@ -1413,6 +1631,15 @@ bool DubinsRouter::reaches(const PathPoint& from, const PathPoint& to) {
   if (closed.testCell(to.x, to.y)) {
     return false;
   }
+  // The field of this search reached every open cell the target reaches,
+  // so a source with a record reaches the target. A source without one is
+  // closed, or cut off: the flood below tells which.
+  if (fieldValid_ && from.x >= boxX0_ && from.x < boxX0_ + boxW_ &&
+      from.y >= boxY0_ && from.y < boxY0_ + boxH_ &&
+      (records_[localCell(from.x, from.y)].field >> FIELD_DISTANCE_BITS) ==
+          fieldStamp_) {
+    return true;
+  }
   reachBits_.resize((n + 63) / 64, 0);
   const auto start = (static_cast<std::size_t>(from.y) * width_) + from.x;
   const auto goal = (static_cast<std::size_t>(to.y) * width_) + to.x;
@@ -1466,42 +1693,71 @@ Path DubinsRouter::searchOrthogonal(const RoutingObjective& objective,
                                     const PathPoint& target,
                                     const bool onlyStraight) {
   cutOff_ = false;
+  buildTables();
+  turnGoals_.clear();
+  if (turnLowerBound_) {
+    turnGoals_.push_back(objective.target);
+  }
+  windowSearch(objective.source, objective.target);
+  // The field gives every cell the search can use its record.
+  buildDistanceField(objective.target.x, objective.target.y, true);
+  if (!fieldValid_) {
+    return {};
+  }
   if (reachCheck_ && !reaches(objective.source, objective.target)) {
     ++reachRefused_;
     return {};
   }
-  buildTables();
-  open_.clear();
   const uint32_t startIndex = stateIndex(objective.source.x, objective.source.y,
                                          objective.source.heading);
-  scratch_.setStart(startIndex);
-  open_.push({.x = static_cast<uint16_t>(objective.source.x),
-              .y = static_cast<uint16_t>(objective.source.y),
-              .heading = objective.source.heading,
-              .primitive = 0,
-              .f = 0,
-              .g = 0},
-             0);
-  cutOff_ = false;
-  while (!open_.empty()) {
-    const QueueEntry current = open_.pop();
-    const uint32_t currentIndex =
-        stateIndex(current.x, current.y, current.heading);
-    SearchNode& node = scratch_.at(currentIndex);
-    if (node.iteration == scratch_.iteration() && node.closed != 0U) {
-      continue;
+  bound_ = priceOfIncumbent<USE_PENALTY, true>(objective, onlyStraight);
+  for (;;) {
+    open_.clear();
+    scratch_.setStart(startIndex);
+    open_.push({.x = static_cast<uint16_t>(objective.source.x),
+                .y = static_cast<uint16_t>(objective.source.y),
+                .heading = objective.source.heading,
+                .primitive = 0,
+                .f = 0,
+                .g = 0},
+               0);
+    cutOff_ = false;
+    while (!open_.empty()) {
+      const QueueEntry current = open_.pop();
+      // The next pop and the states its moves reach are loaded while this
+      // one is expanded.
+      if (const QueueEntry* next = open_.peek()) {
+        const uint32_t nextIndex = stateIndex(next->x, next->y, next->heading);
+        if (nextIndex < scratch_.size()) {
+          prefetchForWrite(scratch_.data() + nextIndex);
+        }
+        prefetchCandidates(*next);
+      }
+      const uint32_t currentIndex =
+          stateIndex(current.x, current.y, current.heading);
+      SearchNode& node = scratch_.at(currentIndex);
+      if (node.iteration == scratch_.iteration() && node.closed != 0U) {
+        continue;
+      }
+      if (current.g > node.g) {
+        continue;
+      }
+      node.closed = 1;
+      if (current.x == objective.target.x && current.y == objective.target.y &&
+          current.heading == objective.target.heading) {
+        return assemble(reconstruct(currentIndex, startIndex), source, target);
+      }
+      expandOrthogonal<USE_PENALTY>(current, objective, onlyStraight);
     }
-    if (current.g > node.g) {
-      continue;
+    if (bound_ == NO_BOUND) {
+      return {};
     }
-    node.closed = 1;
-    if (current.x == objective.target.x && current.y == objective.target.y &&
-        current.heading == objective.target.heading) {
-      return assemble(reconstruct(currentIndex, startIndex), source, target);
-    }
-    expandOrthogonal<USE_PENALTY>(current, objective, onlyStraight);
+    // The bound dropped the way the search would have found: the search
+    // runs again without it. See `setIncumbent`.
+    bound_ = NO_BOUND;
+    ++boundRetries_;
+    scratch_.beginSearch();
   }
-  return {};
 }
 
 template <bool USE_PENALTY>
@@ -1527,24 +1783,27 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
   const auto& tflat = trie_[heading];
   const uint32_t cx = current.x;
   const uint32_t cy = current.y;
-  const std::size_t currentLinear =
-      (static_cast<std::size_t>(cy) * width_) + cx;
-  const grid::BitGrid& corridor = *corridor_;
-
-  const auto cellOk = [&](const uint32_t x, const uint32_t y) {
-    if (corridor.testCell(x, y)) {
-      return false;
-    }
-    return canCrossOrthogonal(x, y, static_cast<Heading>(heading));
+  const CellRecord* records = records_.data();
+  const uint32_t stamp = fieldStamp_;
+  const uint32_t currentLocal = localCell(cx, cy);
+  // Whether a move on the current heading may use a cell: one the search
+  // can use, and one the orthogonal rules let that heading cross.
+  const auto cellOk = [&](const CellRecord& r) {
+    return (r.field >> FIELD_DISTANCE_BITS) == stamp &&
+           ((r.allowed >> heading) & 1U) != 0U;
   };
   const bool fastBounds =
       (cx >= marginLeft_[heading]) && (cx + marginRight_[heading] < width_) &&
       (cy >= marginUp_[heading]) && (cy + marginDown_[heading] < height_);
 
+  // The candidates: every primitive whose end is in the grid, allowed, able
+  // to reach the target, not dominated and, under a bound, not over it.
   uint16_t alive = 0;
   std::array<uint32_t, MAX_PRIMITIVES_PER_HEADING> endIndex{};
+  std::array<uint32_t, MAX_PRIMITIVES_PER_HEADING> endDistance{};
   std::array<uint16_t, MAX_PRIMITIVES_PER_HEADING> endX{};
   std::array<uint16_t, MAX_PRIMITIVES_PER_HEADING> endY{};
+  std::array<const CellRecord*, MAX_PRIMITIVES_PER_HEADING> endRecord{};
   for (std::size_t i = 0; i < tprims.size(); ++i) {
     const TriePrimitive& p = tprims[i];
     const auto nx = static_cast<uint32_t>(static_cast<int32_t>(cx) + p.endDx);
@@ -1558,9 +1817,9 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
     // The end cell is recorded with the heading the move leaves on, so under
     // `exitCheck_` it has to pass the rule on that heading too — see
     // `setOrthogonalExitCheck`.
-    if (!cellOk(nx, ny) ||
-        (exitCheck_ &&
-         !canCrossOrthogonal(nx, ny, static_cast<Heading>(p.exit)))) {
+    const CellRecord& r = records[localCell(nx, ny)];
+    if (!cellOk(r) ||
+        (exitCheck_ && ((r.allowed >> (p.exit & 7U)) & 1U) == 0U)) {
       continue;
     }
     const uint32_t index = stateIndex(nx, ny, static_cast<Heading>(p.exit));
@@ -1570,9 +1829,23 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
         continue;
       }
     }
+    endDistance[i] = octile(nx, ny, objective.target.x, objective.target.y);
+    if (bound_ != NO_BOUND) {
+      // The least the state can cost by this move: no penalty, and the
+      // heading term of the heuristic. A state over the bound is dropped
+      // before its cells are swept.
+      const uint32_t least =
+          endDistance[i] + (headingDistance(static_cast<Heading>(p.exit),
+                                            objective.target.heading) *
+                            params_.bendPenalty);
+      if (current.g + p.costBend + least > bound_) {
+        continue;
+      }
+    }
     endIndex[i] = index;
     endX[i] = static_cast<uint16_t>(nx);
     endY[i] = static_cast<uint16_t>(ny);
+    endRecord[i] = &r;
     alive |= static_cast<uint16_t>(1U << i);
   }
   if (alive == 0) {
@@ -1581,7 +1854,9 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
 
   uint32_t penaltyCurrent = 0;
   if constexpr (USE_PENALTY) {
-    penaltyCurrent = static_[currentLinear];
+    // From the grid, not the record: the source of a search may lie on a
+    // closed cell, which has no record.
+    penaltyCurrent = static_[(static_cast<std::size_t>(cy) * width_) + cx];
   }
   std::array<uint32_t, MAX_TRIE_DEPTH + 2> penaltyAcc{};
   const TrieNode* flat = tflat.data();
@@ -1593,39 +1868,43 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
       i += tn.skip;
       continue;
     }
-    const auto nx = static_cast<uint32_t>(static_cast<int32_t>(cx) + tn.dx);
-    const auto ny = static_cast<uint32_t>(static_cast<int32_t>(cy) + tn.dy);
-    if (!fastBounds && (nx >= width_ || ny >= height_)) {
+    uint32_t cell = 0;
+    if (fastBounds) {
+      cell =
+          static_cast<uint32_t>(static_cast<int32_t>(currentLocal) + tn.linear);
+    } else {
+      const auto nx = static_cast<uint32_t>(static_cast<int32_t>(cx) + tn.dx);
+      const auto ny = static_cast<uint32_t>(static_cast<int32_t>(cy) + tn.dy);
+      if (nx >= width_ || ny >= height_) {
+        i += tn.skip;
+        continue;
+      }
+      cell = localCell(nx, ny);
+    }
+    const CellRecord& swept = records[cell];
+    if (!cellOk(swept)) {
       i += tn.skip;
       continue;
     }
-    if (!cellOk(nx, ny)) {
-      i += tn.skip;
-      continue;
-    }
-    const std::size_t cell = (static_cast<std::size_t>(ny) * width_) + nx;
     if constexpr (USE_PENALTY) {
-      penaltyAcc[tn.depth + 1U] = penaltyAcc[tn.depth] + static_[cell];
+      penaltyAcc[tn.depth + 1U] = penaltyAcc[tn.depth] + swept.penalty;
     }
     if (tn.completes != NO_PRIMITIVE && (alive & (1U << tn.completes)) != 0 &&
         withinTurns(tprims[tn.completes].exit)) {
       const TriePrimitive& p = tprims[tn.completes];
-      const std::size_t linear =
-          (static_cast<std::size_t>(endY[tn.completes]) * width_) +
-          endX[tn.completes];
       uint32_t penaltyTerm = 0;
       if constexpr (USE_PENALTY) {
         uint32_t sum = penaltyAcc[tn.depth + 1U];
         if (p.sweepsOrigin != 0U) {
           sum += penaltyCurrent;
         }
+        const CellRecord& end = *endRecord[tn.completes];
         if (p.endExtra != 0U) {
-          sum += static_[linear];
+          sum += end.penalty;
         }
         penaltyTerm =
             (PENALTY_SCALE * sum) +
-            (PENALTY_SCALE * static_cast<uint32_t>(wirePenalty(linear)) *
-             (1U + p.sweptCount));
+            (PENALTY_SCALE * uint32_t{end.wire} * (1U + p.sweptCount));
       }
       const uint32_t tentative = current.g + p.costBend + penaltyTerm;
       SearchNode& n = scratch_.at(endIndex[tn.completes]);
@@ -1638,23 +1917,30 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
         n.g = tentative;
         n.parentHeading = heading & 7U;
         n.primitive = p.id & 0x3FFU;
-        uint32_t h = octile(endX[tn.completes], endY[tn.completes],
-                            objective.target.x, objective.target.y);
         // The unavoidable turning toward the target heading is a lower bound
         // on the bend penalties still to pay.
-        h += headingDistance(static_cast<Heading>(p.exit),
-                             objective.target.heading) *
-             params_.bendPenalty;
-        const uint32_t f = tentative + h;
-        open_.push({.x = endX[tn.completes],
-                    .y = endY[tn.completes],
-                    .heading = static_cast<uint8_t>(p.exit),
-                    .turns = static_cast<uint8_t>(
-                        std::min<uint32_t>(255U, turnsAfter(p.exit))),
-                    .primitive = p.id,
-                    .f = f,
-                    .g = tentative},
-                   f);
+        const uint32_t owed =
+            turnLowerBound_ && !turnGoals_.empty()
+                ? turnBoundOf(endX[tn.completes], endY[tn.completes],
+                              static_cast<Heading>(p.exit & 7U))
+                : 0U;
+        const uint32_t turning =
+            std::max(headingDistance(static_cast<Heading>(p.exit),
+                                     objective.target.heading),
+                     owed) *
+            params_.bendPenalty;
+        const uint32_t f = tentative + endDistance[tn.completes] + turning;
+        if (f <= bound_) {
+          open_.push({.x = endX[tn.completes],
+                      .y = endY[tn.completes],
+                      .heading = static_cast<uint8_t>(p.exit),
+                      .turns = static_cast<uint8_t>(
+                          std::min<uint32_t>(255U, turnsAfter(p.exit))),
+                      .primitive = p.id,
+                      .f = f,
+                      .g = tentative},
+                     f);
+        }
       }
     }
     ++i;

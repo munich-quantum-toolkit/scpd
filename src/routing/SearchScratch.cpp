@@ -20,7 +20,7 @@
 namespace mqt::scpd::routing {
 
 SearchScratch::SearchScratch(const uint32_t width, const uint32_t height)
-    : width_(width), height_(height) {
+    : width_(width), height_(height), stride_(width == 0 ? 1 : width) {
   const std::size_t states =
       static_cast<std::size_t>(width) * height * NUM_HEADINGS;
   if (states > 0xFFFFFFFFULL) {

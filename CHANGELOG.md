@@ -374,6 +374,22 @@ releases may include breaking changes.
 
 ### Changed
 
+- ⚡ Speed up the searches of the Final stage without changing what they draw.
+  `routing::DubinsRouter` builds one record of eight bytes per cell from the
+  distance field of every search (the field, the two proximity penalties and the
+  orthogonal crossing rule of the cell) and reads nothing else while it expands;
+  the records and the search scratch are indexed within the box of the corridor,
+  so the memory a search touches lies close together; the way a wire already has
+  prices an upper bound on its next search (`setIncumbent`), which drops every
+  state that cannot beat it and finds the same way; and the state the next pop
+  needs is loaded ahead of it. The coupler insertion renders what is left of a
+  resonator once per place, builds each pad of a merged unit once per move,
+  hands out join candidates off a heap and clears its loop detector by stamp;
+  the corridor builder walks its band over a byte map of the box, prices a room
+  a row at a time and judges the meetings of its fences on squared distances. On
+  one thread the Final stage of 9q goes from 39.7 s to 17.3 s, 17q from 44.1 s
+  to 21.0 s and 21q from 148.8 s to 80.6 s, with the same output byte for byte
+  on 4q, 9q, 17q and 21q ([#XXX]) ([**@FeldmeierMichael**])
 - 🔧 The `standing` local check of a chain and the window check of the local SAT
   benchmark no longer route the terminal edges of the other chains: they only
   name the mouths between the chains (`SlotGraph::Wire::standing`); in the

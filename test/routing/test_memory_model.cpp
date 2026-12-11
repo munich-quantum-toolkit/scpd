@@ -75,7 +75,7 @@ TEST(MemoryModel, ARouterCopiesNeitherTheObstaclesNorTheCorridor) {
   std::vector<uint16_t> wire(static_cast<std::size_t>(side) * side, 0);
   DubinsRouter router(primitives, scratch);
   router.attachObstacles(&obstacles);
-  router.attachCorridorUnpacked(&corridor);
+  router.attachCorridor(&corridor);
   router.attachWireProximity(&wire);
 
   // The router reads the caller's grids, so a change made after attaching
@@ -105,19 +105,19 @@ TEST(MemoryModel, TheRoutersOwnGridsAreASmallMultipleOfTheCells) {
   router.attachObstacles(&obstacles);
   router.attachCorridor(&corridor);
   EXPECT_EQ(router.cells(), cells);
-  // The static proximity is one byte per cell, and the packed working grid
-  // that folds the corridor into it is another. The distance field is four,
-  // the crossing constraints and the single-crossing overlay one each, and
-  // both of those exist only once a caller builds them. Seven bytes per
-  // cell in total, against the sixty-four of the scratch.
+  // The static proximity is one byte per cell, and the record of a search
+  // (the distance field, the two penalties and the crossing rule of the
+  // cell) is eight. The crossing constraints and the single-crossing
+  // overlay are one each, and both exist only once a caller builds them.
+  // Eleven bytes per cell in total, against the sixty-four of the scratch.
   EXPECT_EQ(router.staticProximity().size(), cells);
 }
 
 TEST(MemoryModel, TheBudgetOfTheLargestBenchmarkFitsThreeThreads) {
-  // Per cell: sixty-four bytes of scratch, one of static proximity, one of
-  // the packed working grid, four of the distance field, one of the
-  // crossing constraints and one of the single-crossing overlay.
-  constexpr double perCellPerThread = 64.0 + 1.0 + 1.0 + 4.0 + 1.0 + 1.0;
+  // Per cell: sixty-four bytes of scratch, one of static proximity, eight of
+  // the search record, one of the crossing constraints and one of the
+  // single-crossing overlay.
+  constexpr double perCellPerThread = 64.0 + 1.0 + 8.0 + 1.0 + 1.0;
   // Shared by every thread: the obstacle mask and the corridor as bits, and
   // the wire proximity as a byte per cell.
   constexpr double perCellShared = 0.125 + 0.125 + 1.0;

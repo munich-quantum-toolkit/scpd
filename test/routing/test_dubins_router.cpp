@@ -138,10 +138,10 @@ TEST(DubinsRouter, AnUnreachableTargetGivesAnEmptyPath) {
   EXPECT_TRUE(f.router.route(ACROSS).empty());
 }
 
-/// A router that packs one corridor after another finds, for the last of
-/// them, the way a search that reads the corridor unpacked finds, whether
-/// or not the static proximity changed between the two.
-TEST(DubinsRouter, ACorridorPackedAgainRoutesAsAnUnpackedOne) {
+/// A router that routes one corridor after another finds, for the last of
+/// them, the way a fresh router finds, whether or not the static proximity
+/// changed between the two.
+TEST(DubinsRouter, AReusedRouterRoutesAsAFreshOne) {
   for (const bool newProximity : {false, true}) {
     Fixture reused;
     reused.block(100, 60, 110, HEIGHT - 1);
@@ -159,7 +159,7 @@ TEST(DubinsRouter, ACorridorPackedAgainRoutesAsAnUnpackedOne) {
       reused.router.computeStaticProximity(4, 20);
       fresh.router.computeStaticProximity(4, 20);
     }
-    fresh.router.attachCorridorUnpacked(&fresh.corridor);
+    fresh.router.attachCorridor(&fresh.corridor);
     const Path again = reused.router.route(ACROSS, true);
     ASSERT_FALSE(again.empty()) << newProximity;
     EXPECT_EQ(again, fresh.router.route(ACROSS, true)) << newProximity;
@@ -565,22 +565,119 @@ TEST(DubinsRouter, ABendPenaltyChangeRebuildsTheTables) {
   EXPECT_LE(countBends(expensive), countBends(cheap));
 }
 
-TEST(DubinsRouter, ThePackedAndTheUnpackedGridsAgree) {
-  // The packed working grid folds the corridor and the static proximity
-  // into one byte per cell so that the search touches one cache line per
-  // swept cell. It is a cache, so the two forms must route alike.
+TEST(DubinsRouter, ACorridorChangedAfterAttachingIsSeenByTheNextSearch) {
+  // Each search reads the corridor afresh when it builds its records, so a
+  // caller may change the corridor between two routes without attaching it
+  // again.
+  Fixture f;
+  f.obstacles.setCell(200, 90);
+  f.router.attachObstacles(&f.obstacles);
+  f.router.computeStaticProximity(12, 30);
+  f.router.attachCorridor(&f.corridor);
+  const Path open = f.router.route(ACROSS, true);
+  ASSERT_FALSE(open.empty());
+  f.block(120, 60, 180, 140);
+  const Path around = f.router.route(ACROSS, true);
+  ASSERT_FALSE(around.empty());
+  EXPECT_NE(open, around);
+  for (const PathPoint& p : around) {
+    EXPECT_FALSE(f.corridor.testCell(p.x, p.y)) << p.x << ' ' << p.y;
+  }
+  for (uint32_t y = 0; y < HEIGHT; ++y) {
+    f.corridor.setCell(150, y);
+  }
+  EXPECT_TRUE(f.router.route(ACROSS, true).empty());
+}
+
+TEST(DubinsRouter, AnIncumbentBoundsASearchWithoutChangingItsWay) {
+  // The way a search found before, priced under the corridor and the
+  // penalties of the day, is an upper bound on the search: the states it
+  // drops are never expanded before the way's cost is reached. The way, the
+  // cost and the expansions come out the same.
   Fixture f;
   f.block(120, 60, 180, 140);
   f.obstacles.setCell(200, 90);
   f.router.attachObstacles(&f.obstacles);
   f.router.computeStaticProximity(12, 30);
-
+  for (uint32_t y = 90; y < 110; ++y) {
+    for (uint32_t x = 60; x < 120; ++x) {
+      f.wire[(static_cast<std::size_t>(y) * WIDTH) + x] = 3;
+    }
+  }
   f.router.attachCorridor(&f.corridor);
-  const Path packed = f.router.route(ACROSS, true);
-  f.router.attachCorridorUnpacked(&f.corridor);
-  const Path unpacked = f.router.route(ACROSS, true);
-  ASSERT_FALSE(packed.empty());
-  EXPECT_EQ(packed, unpacked);
+  const Path first = f.router.route(ACROSS, true);
+  ASSERT_FALSE(first.empty());
+  const auto expansions = f.router.lastSearchExpansions();
+  const auto cost = f.router.lastSearchCost();
+
+  f.router.setIncumbent(&first);
+  EXPECT_EQ(f.router.route(ACROSS, true), first);
+  EXPECT_EQ(f.router.lastSearchExpansions(), expansions);
+  EXPECT_EQ(f.router.lastSearchCost(), cost);
+  EXPECT_EQ(f.router.boundRetries(), 0U);
+
+  // A way that is no longer open gives no bound, and a way of another
+  // objective none either: the search finds what it finds without one.
+  const auto onTheWay =
+      std::find_if(first.begin(), first.end(),
+                   [](const PathPoint& p) { return p.x == 200; });
+  ASSERT_NE(onTheWay, first.end());
+  const uint32_t x0 = onTheWay->x - 3;
+  const uint32_t y0 = onTheWay->y - 3;
+  const uint32_t x1 = onTheWay->x + 3;
+  const uint32_t y1 = onTheWay->y + 3;
+  f.block(x0, y0, x1, y1);
+  const Path around = f.router.route(ACROSS, true);
+  f.router.setIncumbent(nullptr);
+  EXPECT_EQ(f.router.route(ACROSS, true), around);
+  EXPECT_NE(around, first);
+  const RoutingObjective lower{
+      {.x = 30, .y = 150, .heading = 6, .primitive = 0},
+      {.x = 260, .y = 150, .heading = 6, .primitive = 0}};
+  const Path elsewhere = f.router.route(lower, true);
+  f.router.setIncumbent(&elsewhere);
+  EXPECT_EQ(f.router.route(ACROSS, true), around);
+  f.router.setIncumbent(nullptr);
+
+  // A dearer way bounds the search as well as its own: the way around the
+  // block bounds the search once the block is lifted again.
+  for (uint32_t y = y0; y <= y1; ++y) {
+    for (uint32_t x = x0; x <= x1; ++x) {
+      f.corridor.setCell(x, y, false);
+      f.obstacles.setCell(x, y, false);
+    }
+  }
+  f.router.attachCorridor(&f.corridor);
+  f.router.setIncumbent(&around);
+  EXPECT_EQ(f.router.route(ACROSS, true), first);
+  EXPECT_EQ(f.router.lastSearchExpansions(), expansions);
+  EXPECT_EQ(f.router.boundRetries(), 0U);
+  f.router.setIncumbent(nullptr);
+}
+
+TEST(DubinsRouter, AnIncumbentBoundsTheOrthogonalSearchToo) {
+  Fixture f;
+  Path wire;
+  for (uint32_t y = 20; y < 180; ++y) {
+    wire.push_back({.x = 150,
+                    .y = y,
+                    .heading = 4,
+                    .primitive = f.primitives->straight(4)});
+  }
+  f.router.buildOrthogonalConstraints({wire}, {false}, 6);
+  f.block(100, 60, 140, 140);
+  const Path first = f.router.routeOrthogonal(ACROSS, true);
+  ASSERT_FALSE(first.empty());
+  const auto expansions = f.router.lastSearchExpansions();
+  f.router.setIncumbent(&first);
+  EXPECT_EQ(f.router.routeOrthogonal(ACROSS, true), first);
+  EXPECT_EQ(f.router.lastSearchExpansions(), expansions);
+  EXPECT_EQ(f.router.boundRetries(), 0U);
+  // The free search prices the same way without the crossing rule, and
+  // finds its own way all the same.
+  const Path free = f.router.route(ACROSS, true);
+  f.router.setIncumbent(nullptr);
+  EXPECT_EQ(f.router.route(ACROSS, true), free);
 }
 
 TEST(DubinsRouter, ARouterOutlivesWhateverBuiltItsPrimitives) {

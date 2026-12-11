@@ -29014,10 +29014,15 @@ private:
     router_.setCrossingExemption(exempt);
     // A wire under the feedline constraints crosses a feedline at a right
     // angle only; a feedline edge itself is searched free, as the
-    // prototype searches it.
+    // prototype searches it. The way the wire has, when it has one, prices
+    // an upper bound on the search (`routing::DubinsRouter::setIncumbent`).
+    if (!wire.way.empty()) {
+      router_.setIncumbent(&wire.way);
+    }
     auto found = feedlinePass_ && !wire.feedline
                      ? router_.routeOrthogonal(wire.objective, usePenalty)
                      : router_.route(wire.objective, usePenalty);
+    router_.setIncumbent(nullptr);
     ++searchCount_;
     searchFailed_ += found.empty() ? 1 : 0;
     searchExpansions_ += router_.lastSearchExpansions();
