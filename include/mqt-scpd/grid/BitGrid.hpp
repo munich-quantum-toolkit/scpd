@@ -158,6 +158,25 @@ public:
    */
   void setRange(std::size_t first, std::size_t last);
 
+  /**
+   * @brief Reads 64 cells in a row by their row-major indices.
+   * @param first The row-major index of the first cell.
+   * @pre @p first is less than size().
+   * @return A word whose bit @c k is the cell of index @p first plus @c k.
+   * The bits of the cells past the last one are clear.
+   */
+  [[nodiscard]] uint64_t bitsAt(std::size_t first) const;
+
+  /**
+   * @brief Writes some of 64 cells in a row by their row-major indices.
+   * @param first The row-major index of the first cell.
+   * @param bits The cells to write: bit @c k names the cell of index
+   * @p first plus @c k. The other cells keep their value.
+   * @param value The new value of the cells named.
+   * @pre Every cell @p bits names has an index less than size().
+   */
+  void setBits(std::size_t first, uint64_t bits, bool value = true);
+
 private:
   /// The number of cells along x.
   uint32_t gridWidth = 0;

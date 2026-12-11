@@ -61,4 +61,33 @@ void BitGrid::setRange(const std::size_t first, const std::size_t last) {
   packedWords[to] |= high;
 }
 
+uint64_t BitGrid::bitsAt(const std::size_t first) const {
+  const auto word = first >> 6U;
+  const auto shift = first & 63U;
+  uint64_t bits = packedWords[word] >> shift;
+  if (shift != 0 && word + 1 < packedWords.size()) {
+    bits |= packedWords[word + 1] << (64U - shift);
+  }
+  return bits;
+}
+
+void BitGrid::setBits(const std::size_t first, const uint64_t bits,
+                      const bool value) {
+  const auto word = first >> 6U;
+  const auto shift = first & 63U;
+  const uint64_t low = bits << shift;
+  const uint64_t high = shift == 0 ? 0 : bits >> (64U - shift);
+  if (value) {
+    packedWords[word] |= low;
+    if (high != 0) {
+      packedWords[word + 1] |= high;
+    }
+  } else {
+    packedWords[word] &= ~low;
+    if (high != 0) {
+      packedWords[word + 1] &= ~high;
+    }
+  }
+}
+
 } // namespace mqt::scpd::grid

@@ -60,6 +60,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <initializer_list>
@@ -1931,7 +1932,7 @@ public:
                  .bendPenalty = tuning.bendPenalty}),
         field_(scene.router, tuning),
         corridor_(scene.router.width, scene.router.height),
-        proximity_(scene.router.cells(), 0), seen_(scene.router.cells(), 0),
+        proximity_(scene.router.cells(), 0),
         bodies_(scene.router.width, scene.router.height),
         approaches_(scene.router.width, scene.router.height) {
     router_.attachObstacles(&scene_.blocked);
@@ -29046,54 +29047,7 @@ private:
     // touch the rest of the grid. On the 21-qubit chip a short wire's box is
     // a fortieth of it.
     box_ = boxOf(wire, reach);
-    ++pass_;
-    if (pass_ == 0) {
-      std::ranges::fill(seen_, 0);
-      pass_ = 1;
-    }
-    const auto width = static_cast<std::int64_t>(scene_.router.width);
-    queue_.clear();
-    depth_.clear();
-
-    const auto visit = [&](const std::int64_t x, const std::int64_t y,
-                           const std::uint32_t depth) {
-      if (x < box_.minX || y < box_.minY || x > box_.maxX || y > box_.maxY) {
-        return;
-      }
-      const auto cell = static_cast<std::size_t>((y * width) + x);
-      // A coupler body stands in the way of a wire that has to go around it,
-      // but not of a feedline: the feedline is what the coupler is there to
-      // meet, and it runs along the body on purpose.
-      if (seen_[cell] == pass_ || scene_.blocked.test(cell) ||
-          (blockOnBodies_ && bodies_.test(cell))) {
-        return;
-      }
-      seen_[cell] = pass_;
-      queue_.push_back(cell);
-      depth_.push_back(depth);
-      corridor_.set(cell, false);
-      stretchOpenBox(x, y);
-    };
-
-    for (const auto& point : wire.way) {
-      visit(point.x, point.y, 0);
-    }
-    for (std::size_t head = 0; head < queue_.size(); ++head) {
-      const auto depth = depth_[head];
-      if (depth >= reach) {
-        continue;
-      }
-      const auto cell = queue_[head];
-      const auto x = static_cast<std::int64_t>(cell % scene_.router.width);
-      const auto y = static_cast<std::int64_t>(cell / scene_.router.width);
-      for (std::int64_t dy = -1; dy <= 1; ++dy) {
-        for (std::int64_t dx = -1; dx <= 1; ++dx) {
-          if (dx != 0 || dy != 0) {
-            visit(x + dx, y + dy, depth + 1);
-          }
-        }
-      }
-    }
+    walkBand(wire.way, reach);
     // The guards in front of the other wires' target ports and behind their
     // source ports' stubs (`beginPass`).
     for (const auto& guard : targetGuards_) {
@@ -29134,6 +29088,150 @@ private:
     }
     closeNeighbourStarts(wire);
     openFixedPlaces(wire);
+  }
+
+  /// The band of `buildCorridor`: open every cell of `box_` that is not
+  /// artwork — nor a coupler body, under `blockOnBodies_` — and that a walk
+  /// of at most `reach` steps from a cell of `way` reaches, each step onto
+  /// one of the eight neighbours and over such cells only; and grow
+  /// `openBox_` over them.
+  ///
+  /// A breadth-first walk, level by level, over a byte map of the box with a
+  /// border of closed cells round it, so that no step needs a bounds check.
+  /// The walk enters every cell at the least number of steps, so a cell
+  /// entered from a neighbour is not offered the three cells that neighbour
+  /// touches: each is closed or was entered a level earlier at the latest.
+  /// On the 9-qubit chip the band opens a quarter of a million cells a
+  /// search, so the artwork goes into the byte map a word at a time and the
+  /// open cells come out of it the same way.
+  void walkBand(const Path& way, const std::uint32_t reach) {
+    constexpr std::uint8_t FREE = 0;
+    constexpr std::uint8_t OPEN = 1;
+    constexpr std::uint8_t CLOSED = 2;
+    const auto width = static_cast<std::int64_t>(scene_.router.width);
+    const auto columns = box_.maxX - box_.minX + 1;
+    const auto rows = box_.maxY - box_.minY + 1;
+    const auto stride = static_cast<std::size_t>(columns + 2);
+    band_.assign(stride * static_cast<std::size_t>(rows + 2), CLOSED);
+    const auto rowOf = [&](const std::int64_t y) {
+      return band_.data() + ((static_cast<std::size_t>(y) + 1) * stride) + 1;
+    };
+    const auto cellOf = [&](const std::int64_t y) {
+      return static_cast<std::size_t>(((box_.minY + y) * width) + box_.minX);
+    };
+    // A coupler body stands in the way of a wire that has to go around it,
+    // but not of a feedline: the feedline is what the coupler is there to
+    // meet, and it runs along the body on purpose.
+    for (std::int64_t y = 0; y < rows; ++y) {
+      auto* const row = rowOf(y);
+      auto cell = cellOf(y);
+      for (std::int64_t x = 0; x < columns; x += 64, cell += 64) {
+        auto closed = scene_.blocked.bitsAt(cell);
+        if (blockOnBodies_) {
+          closed |= bodies_.bitsAt(cell);
+        }
+        std::array<std::uint8_t, 64> bytes{};
+        for (std::size_t k = 0; k < 8; ++k) {
+          const auto eight =
+              bytesOfBits(static_cast<std::uint8_t>(closed >> (8 * k))) << 1U;
+          std::memcpy(bytes.data() + (8 * k), &eight, 8);
+        }
+        std::memcpy(
+            row + x, bytes.data(),
+            static_cast<std::size_t>(std::min<std::int64_t>(64, columns - x)));
+      }
+    }
+
+    // The steps onto the eight neighbours, (-1, -1) first and (1, 1) last,
+    // so that step `k` and step `7 - k` are opposite; and, for a cell
+    // entered by the neighbour at step `came`, the steps still to offer,
+    // as a bit per step. A cell entered first, with no such neighbour, is
+    // offered all eight.
+    const auto across = static_cast<std::ptrdiff_t>(stride);
+    const std::array<std::ptrdiff_t, 8> steps{
+        -across - 1, -across,    -across + 1, -1,
+        1,           across - 1, across,      across + 1};
+    constexpr std::array<std::uint8_t, 9> OFFERED{0xF4, 0xF8, 0xE9, 0xD6, 0x6B,
+                                                  0x97, 0x1F, 0x2F, 0xFF};
+    const auto enter = [&](const std::size_t cell, const std::uint32_t came) {
+      band_[cell] = OPEN;
+      bandQueue_.push_back((static_cast<std::uint32_t>(cell) << 4U) | came);
+    };
+    bandQueue_.clear();
+    for (const auto& point : way) {
+      if (point.x < box_.minX || point.x > box_.maxX || point.y < box_.minY ||
+          point.y > box_.maxY) {
+        continue;
+      }
+      const auto cell =
+          (static_cast<std::size_t>(point.y - box_.minY + 1) * stride) +
+          static_cast<std::size_t>(point.x - box_.minX + 1);
+      if (band_[cell] == FREE) {
+        enter(cell, 8);
+      }
+    }
+    std::size_t head = 0;
+    for (std::uint32_t depth = 0; depth < reach && head < bandQueue_.size();
+         ++depth) {
+      const auto level = bandQueue_.size();
+      for (; head < level; ++head) {
+        const auto entry = bandQueue_[head];
+        const auto cell = static_cast<std::ptrdiff_t>(entry >> 4U);
+        for (auto offered = OFFERED[entry & 15U]; offered != 0;
+             offered &= static_cast<std::uint8_t>(offered - 1U)) {
+          const auto k = static_cast<std::size_t>(std::countr_zero(offered));
+          const auto next = static_cast<std::size_t>(cell + steps[k]);
+          if (band_[next] == FREE) {
+            enter(next, static_cast<std::uint32_t>(7 - k));
+          }
+        }
+      }
+    }
+
+    for (std::int64_t y = 0; y < rows; ++y) {
+      const auto* const row = rowOf(y);
+      auto cell = cellOf(y);
+      auto first = columns;
+      std::int64_t last = -1;
+      for (std::int64_t x = 0; x < columns; x += 64, cell += 64) {
+        const auto count = std::min<std::int64_t>(64, columns - x);
+        std::uint64_t open = 0;
+        std::int64_t k = 0;
+        for (; k + 8 <= count; k += 8) {
+          std::uint64_t eight = 0;
+          std::memcpy(&eight, row + x + k, 8);
+          open |= static_cast<std::uint64_t>(bitsOfBytes(eight)) << k;
+        }
+        for (; k < count; ++k) {
+          open |= static_cast<std::uint64_t>(row[x + k] == OPEN) << k;
+        }
+        if (open == 0) {
+          continue;
+        }
+        corridor_.setBits(cell, open, false);
+        first = std::min(first, x + std::countr_zero(open));
+        last = x + 63 - std::countl_zero(open);
+      }
+      if (last >= 0) {
+        stretchOpenBox(box_.minX + first, box_.minY + y);
+        stretchOpenBox(box_.minX + last, box_.minY + y);
+      }
+    }
+  }
+
+  /// The eight bits of a byte as eight bytes of 0 or 1, bit `k` as byte `k`.
+  [[nodiscard]] static std::uint64_t bytesOfBits(const std::uint8_t bits) {
+    const auto copies =
+        static_cast<std::uint64_t>(bits) * 0x0101010101010101ULL;
+    return (((copies & 0x8040201008040201ULL) + 0x7F7F7F7F7F7F7F7FULL) >> 7U) &
+           0x0101010101010101ULL;
+  }
+
+  /// The lowest bit of each of eight bytes as eight bits, byte `k` as bit
+  /// `k`.
+  [[nodiscard]] static std::uint8_t bitsOfBytes(const std::uint64_t bytes) {
+    return static_cast<std::uint8_t>(
+        ((bytes & 0x0101010101010101ULL) * 0x0102040810204080ULL) >> 56U);
   }
 
   /// Fence a search in: the ways of these wires, inflated by the clearance,
@@ -31464,9 +31562,12 @@ private:
   Field field_;
   grid::BitGrid corridor_;
   std::vector<std::uint16_t> proximity_;
-  std::vector<std::uint32_t> seen_;
-  std::vector<std::size_t> queue_;
-  std::vector<std::uint32_t> depth_;
+  /// The cells of the box of the corridor being built, a byte each, with a
+  /// border of closed cells round them (`walkBand`).
+  std::vector<std::uint8_t> band_;
+  /// The cells `walkBand` entered, in order, each with the step back onto
+  /// the neighbour it was entered from.
+  std::vector<std::uint32_t> bandQueue_;
   std::vector<std::int32_t> wall_;
   std::vector<std::int32_t> middle_;
   std::unordered_map<std::uint32_t, Stencil> stencils_;
@@ -31479,7 +31580,6 @@ private:
   /// The cells of the corridor opened since `buildCorridor` began it, as a
   /// box: every open cell of the corridor lies inside it. See `priceRoom`.
   Box openBox_;
-  std::uint32_t pass_ = 0;
   mutable routing::PathLoopScratch loopScratch_;
   /// Whether a resonator is made the target length exactly, once its
   /// coupler is in, rather than at least `meander_length`.

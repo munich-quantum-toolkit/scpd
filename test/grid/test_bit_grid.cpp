@@ -12,6 +12,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <vector>
 
 namespace {
@@ -48,6 +49,34 @@ TEST(BitGrid, FillCountsExactly) {
   EXPECT_EQ(grid.count(), 210U);
   EXPECT_EQ(grid, BitGrid(70, 3, true));
   EXPECT_NE(grid, BitGrid(70, 3));
+}
+
+TEST(BitGrid, ReadsAndWritesWordsAcrossWordBoundaries) {
+  BitGrid grid(100, 2);
+  grid.setBits(60, 0b1011U);
+  EXPECT_TRUE(grid.test(60));
+  EXPECT_TRUE(grid.test(61));
+  EXPECT_FALSE(grid.test(62));
+  EXPECT_TRUE(grid.test(63));
+  grid.setBits(62, std::uint64_t{1} << 63U);
+  EXPECT_TRUE(grid.test(125));
+  EXPECT_EQ(grid.count(), 4U);
+  EXPECT_EQ(grid.bitsAt(60), 0b1011U);
+  EXPECT_EQ(grid.bitsAt(62),
+            (std::uint64_t{1} << 1U) | (std::uint64_t{1} << 63U));
+
+  grid.setBits(60, 0b1011U, false);
+  EXPECT_EQ(grid.count(), 1U);
+  EXPECT_EQ(grid.bitsAt(62), std::uint64_t{1} << 63U);
+}
+
+TEST(BitGrid, WordsPastTheLastCellReadClear) {
+  BitGrid grid(70, 1, true);
+  EXPECT_EQ(grid.bitsAt(10), ~std::uint64_t{0} >> 4U);
+  EXPECT_EQ(grid.bitsAt(64), (std::uint64_t{1} << 6U) - 1U);
+  grid.setBits(66, 0b1111U, false);
+  EXPECT_EQ(grid.count(), 66U);
+  EXPECT_EQ(grid.bitsAt(64), 0b11U);
 }
 
 } // namespace
