@@ -452,6 +452,14 @@ TEST(FinalRouter,
   EXPECT_EQ(routing.wires.front()->path, initial.wires.front()->path);
   EXPECT_FALSE(holds(*routing.wires.front(), FinalVerdict::Open));
   EXPECT_FALSE(holds(*routing.inner.front(), FinalVerdict::Open));
+
+  // Without the inner wire, refinement should take the shortcut.
+  planned.global.connections.clear();
+  planned.detail.inner.clear();
+  const auto clear = routeMini(planned, {}, config);
+  ASSERT_FALSE(clear.wires.front()->path.empty());
+  EXPECT_LT(clear.wires.front()->length,
+            clear.phases.front()->wires.front()->length);
 }
 
 TEST(FinalRouter, RefinementKeepsEnoughLengthAfterTheCoupler) {
