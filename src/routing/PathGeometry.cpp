@@ -190,9 +190,106 @@ double renderedLength(const MovePrimitives& primitives, const Path& path) {
   if (path.empty()) {
     return 0.0;
   }
-  Path copy = path;
-  std::vector<PathSegment> segments;
-  return polylineLength(samplePath(primitives, copy, copy.front(), segments));
+  // The walk of `samplePath` and `polylineLength` in one pass, without the
+  // copy of the path, its segments or the polyline: the steps are rendered
+  // in the order the segments hold them, and every point adds its distance
+  // from the one before, so the sum is the polyline's to the last bit. A
+  // straight segment renders each cell as it comes; a turn renders once, on
+  // the last cell it sweeps, so a turn waits until the next segment begins.
+  double total = 0.0;
+  double xCurrent = path.front().x;
+  double yCurrent = path.front().y;
+  double xBefore = xCurrent;
+  double yBefore = yCurrent;
+  constexpr double maxTaper = 20.0;
+  constexpr double zeroDisplacement = 1e-6;
+  std::vector<Point> unit;
+  const auto render = [&](const PathPoint& cell, const Heading heading,
+                          const uint16_t primitive) {
+    const auto trueX = static_cast<double>(cell.x);
+    const auto trueY = static_cast<double>(cell.y);
+    if (std::abs(trueX - xCurrent) < zeroDisplacement &&
+        std::abs(trueY - yCurrent) < zeroDisplacement) {
+      return;
+    }
+    unit.clear();
+    if (const Primitive* move = primitives.find(heading, primitive);
+        move != nullptr) {
+      // The first sample is the origin and is skipped.
+      for (std::size_t k = 1; k < move->samples.size(); ++k) {
+        const Point& s = move->samples[k];
+        unit.emplace_back(xCurrent + s.x(), yCurrent + s.y());
+      }
+    }
+    if (unit.empty()) {
+      unit.emplace_back(trueX, trueY);
+    } else {
+      const double errX = trueX - unit.back().x();
+      const double errY = trueY - unit.back().y();
+      if (std::sqrt((errX * errX) + (errY * errY)) > maxTaper) {
+        unit.clear();
+        unit.emplace_back(trueX, trueY);
+      } else {
+        const std::size_t added = unit.size();
+        for (std::size_t k = 0; k < added; ++k) {
+          const double t =
+              static_cast<double>(k + 1) / static_cast<double>(added);
+          Point& p = unit[k];
+          p = Point(p.x() + (t * errX), p.y() + (t * errY));
+        }
+      }
+    }
+    xCurrent = trueX;
+    yCurrent = trueY;
+    for (const Point& p : unit) {
+      total += std::hypot(p.x() - xBefore, p.y() - yBefore);
+      xBefore = p.x();
+      yBefore = p.y();
+    }
+  };
+  // The segment state of `reconstructSegments`, over the path with its
+  // consecutive repeats of a cell dropped.
+  bool started = false;
+  Heading heading = 0;
+  uint16_t primitive = 0;
+  uint32_t x = 0;
+  uint32_t y = 0;
+  const PathPoint* turnEnd = nullptr;
+  const PathPoint* kept = nullptr;
+  for (const PathPoint& point : path) {
+    if (kept != nullptr && kept->samePlace(point)) {
+      continue;
+    }
+    kept = &point;
+    if (!started || heading != point.heading || primitive != point.primitive) {
+      if (turnEnd != nullptr) {
+        render(*turnEnd, heading, primitive);
+        turnEnd = nullptr;
+      }
+      started = true;
+      heading = point.heading;
+      primitive = point.primitive;
+      x = point.x;
+      y = point.y;
+      if (primitives.isStraight(heading, primitive)) {
+        render(point, heading, primitive);
+      } else {
+        turnEnd = &point;
+      }
+    } else if (!(x == point.x && y == point.y)) {
+      x = point.x;
+      y = point.y;
+      if (primitives.isStraight(heading, primitive)) {
+        render(point, heading, primitive);
+      } else {
+        turnEnd = &point;
+      }
+    }
+  }
+  if (turnEnd != nullptr) {
+    render(*turnEnd, heading, primitive);
+  }
+  return total;
 }
 
 uint32_t countBends(const Path& path) {

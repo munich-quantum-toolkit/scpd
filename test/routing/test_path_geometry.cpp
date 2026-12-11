@@ -113,6 +113,51 @@ TEST(PathGeometry, SamplingRendersTheStraightRunAtItsRealLength) {
   EXPECT_NEAR(segments.back().lengthAt.back(), 20.0, 1e-9);
 }
 
+TEST(PathGeometry, TheRenderedLengthIsThePolylineLengthOfTheSampling) {
+  // Straight runs, a quarter turn, a cell re-emitted on a heading change, a
+  // turn that ends the path, and a jump the taper refuses: the one-pass
+  // length is the sampled polyline's, bit for bit.
+  const Primitive* quarter = nullptr;
+  for (const Primitive& p : PRIMITIVES.of(0)) {
+    if (p.exitHeading == 6) {
+      quarter = &p;
+      break;
+    }
+  }
+  ASSERT_NE(quarter, nullptr);
+  Path path = straightRun(50, 80, 0, 10);
+  path.push_back({.x = 60, .y = 80, .heading = 0, .primitive = quarter->id});
+  for (const CellOffset& cell : quarter->swept) {
+    path.push_back({.x = static_cast<uint32_t>(60 + cell.dx),
+                    .y = static_cast<uint32_t>(80 + cell.dy),
+                    .heading = 0,
+                    .primitive = quarter->id});
+  }
+  const Path onward = straightRun(path.back().x, path.back().y, 6, 7);
+  path.insert(path.end(), onward.begin(), onward.end());
+  path.push_back(path.back());
+  const Path jumped = straightRun(path.back().x + 40, path.back().y + 5, 2, 3);
+  path.insert(path.end(), jumped.begin(), jumped.end());
+  path.push_back({.x = jumped.back().x,
+                  .y = jumped.back().y,
+                  .heading = 2,
+                  .primitive = quarter->id});
+  path.push_back({.x = jumped.back().x + 2,
+                  .y = jumped.back().y + 3,
+                  .heading = 2,
+                  .primitive = quarter->id});
+  for (std::size_t cut = 1; cut <= path.size(); ++cut) {
+    Path copy(path.begin(), path.begin() + static_cast<std::ptrdiff_t>(cut));
+    std::vector<PathSegment> segments;
+    const double sampled =
+        polylineLength(samplePath(PRIMITIVES, copy, copy.front(), segments));
+    const Path piece(path.begin(),
+                     path.begin() + static_cast<std::ptrdiff_t>(cut));
+    EXPECT_EQ(renderedLength(PRIMITIVES, piece), sampled) << "cut " << cut;
+  }
+  EXPECT_EQ(renderedLength(PRIMITIVES, Path{}), 0.0);
+}
+
 TEST(PathGeometry, SamplingSnapsEveryStepOntoItsGridCell) {
   const Primitive* quarter = nullptr;
   for (const Primitive& p : PRIMITIVES.of(0)) {
