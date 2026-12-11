@@ -30510,83 +30510,82 @@ private:
     const auto lowY = std::max(box_.minY, openBox_.minY - 1);
     const auto highX = std::min(box_.maxX, openBox_.maxX + 1);
     const auto highY = std::min(box_.maxY, openBox_.maxY + 1);
+    const auto rowOf = [width](std::vector<std::int32_t>& field,
+                               const std::int64_t y) {
+      return field.data() + static_cast<std::size_t>(y * width);
+    };
     for (std::int64_t y = lowY; y <= highY; ++y) {
-      for (std::int64_t x = lowX; x <= highX; ++x) {
-        const auto cell = static_cast<std::size_t>((y * width) + x);
-        const bool border = y == lowY || x == lowX || y == highY || x == highX;
-        wall_[cell] = (corridor_.test(cell) || border) ? 0 : FAR;
-        middle_[cell] = FAR;
+      auto* const wall = rowOf(wall_, y);
+      auto* const middle = rowOf(middle_, y);
+      const bool edge = y == lowY || y == highY;
+      auto cell = static_cast<std::size_t>((y * width) + lowX);
+      for (std::int64_t x = lowX; x <= highX; x += 64, cell += 64) {
+        const auto closed = corridor_.bitsAt(cell);
+        const auto count = std::min<std::int64_t>(64, highX + 1 - x);
+        for (std::int64_t k = 0; k < count; ++k) {
+          const bool border = edge || x + k == lowX || x + k == highX;
+          wall[x + k] = (((closed >> k) & 1U) != 0U || border) ? 0 : FAR;
+          middle[x + k] = FAR;
+        }
       }
     }
-    const auto step = static_cast<std::size_t>(width);
-    for (std::int64_t y = lowY + 1; y < highY; ++y) {
+    // The two chamfer passes over a field, down the box and then up it:
+    // every cell takes the least of its own value and one more than each of
+    // the four neighbours before it in the pass, except a wall under the
+    // middle distance, which keeps its own. The three neighbours in the row
+    // before go into `least_` in one sweep along the row, which the compiler
+    // runs several cells at once, and the one beside comes in on a second
+    // sweep, cell after cell, which carries the last value along rather
+    // than reading it back. A wall of the wall distance needs no exception:
+    // it holds 0, and nothing is less.
+    least_.resize(static_cast<std::size_t>(width));
+    const auto sweep = [&](std::int32_t* const row,
+                           const std::int32_t* const before,
+                           const std::int32_t* const walls, const bool down) {
       for (std::int64_t x = lowX + 1; x < highX; ++x) {
-        const auto cell = static_cast<std::size_t>((y * width) + x);
-        if (wall_[cell] == 0) {
-          continue;
-        }
-        wall_[cell] = std::min(
-            {wall_[cell], wall_[cell - step - 1] + 1, wall_[cell - step] + 1,
-             wall_[cell - step + 1] + 1, wall_[cell - 1] + 1});
+        least_[static_cast<std::size_t>(x)] =
+            std::min({before[x - 1], before[x], before[x + 1]}) + 1;
       }
-    }
-    for (std::int64_t y = highY - 1; y > lowY; --y) {
-      for (std::int64_t x = highX - 1; x > lowX; --x) {
-        const auto cell = static_cast<std::size_t>((y * width) + x);
-        if (wall_[cell] == 0) {
-          continue;
-        }
-        wall_[cell] = std::min(
-            {wall_[cell], wall_[cell + 1] + 1, wall_[cell + step - 1] + 1,
-             wall_[cell + step] + 1, wall_[cell + step + 1] + 1});
+      const std::int64_t by = down ? 1 : -1;
+      const auto from = down ? lowX + 1 : highX - 1;
+      auto last = row[from - by];
+      for (std::int64_t x = from; x > lowX && x < highX; x += by) {
+        const auto own = row[x];
+        const auto least =
+            std::min({own, least_[static_cast<std::size_t>(x)], last + 1});
+        last = walls != nullptr && walls[x] == 0 ? own : least;
+        row[x] = last;
       }
-    }
+    };
+    const auto chamfer = [&](std::vector<std::int32_t>& field,
+                             const bool middle) {
+      for (std::int64_t y = lowY + 1; y < highY; ++y) {
+        sweep(rowOf(field, y), rowOf(field, y - 1),
+              middle ? rowOf(wall_, y) : nullptr, true);
+      }
+      for (std::int64_t y = highY - 1; y > lowY; --y) {
+        sweep(rowOf(field, y), rowOf(field, y + 1),
+              middle ? rowOf(wall_, y) : nullptr, false);
+      }
+    };
+    chamfer(wall_, false);
 
     for (std::int64_t y = lowY + 1; y < highY; ++y) {
+      const auto* const above = rowOf(wall_, y - 1);
+      const auto* const wall = rowOf(wall_, y);
+      const auto* const below = rowOf(wall_, y + 1);
+      auto* const middle = rowOf(middle_, y);
       for (std::int64_t x = lowX + 1; x < highX; ++x) {
-        const auto cell = static_cast<std::size_t>((y * width) + x);
-        if (wall_[cell] == 0) {
-          continue;
-        }
-        bool peak = true;
-        for (std::int64_t dy = -1; dy <= 1 && peak; ++dy) {
-          for (std::int64_t dx = -1; dx <= 1; ++dx) {
-            const auto other = static_cast<std::size_t>(
-                static_cast<std::int64_t>(cell) + (dy * width) + dx);
-            if (wall_[other] > wall_[cell]) {
-              peak = false;
-              break;
-            }
-          }
-        }
-        if (peak) {
-          middle_[cell] = 0;
-        }
+        const auto here = wall[x];
+        const bool peak = here != 0 && above[x - 1] <= here &&
+                          above[x] <= here && above[x + 1] <= here &&
+                          wall[x - 1] <= here && wall[x + 1] <= here &&
+                          below[x - 1] <= here && below[x] <= here &&
+                          below[x + 1] <= here;
+        middle[x] = peak ? 0 : middle[x];
       }
     }
-    for (std::int64_t y = lowY + 1; y < highY; ++y) {
-      for (std::int64_t x = lowX + 1; x < highX; ++x) {
-        const auto cell = static_cast<std::size_t>((y * width) + x);
-        if (wall_[cell] == 0) {
-          continue;
-        }
-        middle_[cell] =
-            std::min({middle_[cell], middle_[cell - step - 1] + 1,
-                      middle_[cell - step] + 1, middle_[cell - step + 1] + 1,
-                      middle_[cell - 1] + 1});
-      }
-    }
-    for (std::int64_t y = highY - 1; y > lowY; --y) {
-      for (std::int64_t x = highX - 1; x > lowX; --x) {
-        const auto cell = static_cast<std::size_t>((y * width) + x);
-        if (wall_[cell] == 0) {
-          continue;
-        }
-        middle_[cell] = std::min(
-            {middle_[cell], middle_[cell + 1] + 1, middle_[cell + step - 1] + 1,
-             middle_[cell + step] + 1, middle_[cell + step + 1] + 1});
-      }
-    }
+    chamfer(middle_, true);
 
     for (std::int64_t y = lowY + 1; y < highY; ++y) {
       for (std::int64_t x = lowX + 1; x < highX; ++x) {
@@ -31605,6 +31604,9 @@ private:
   std::vector<std::uint32_t> bandQueue_;
   std::vector<std::int32_t> wall_;
   std::vector<std::int32_t> middle_;
+  /// One row of a chamfer pass of `priceRoom`: the least of the three
+  /// neighbours in the row before.
+  std::vector<std::int32_t> least_;
   std::unordered_map<std::uint32_t, Stencil> stencils_;
   /// The disc of the design rule (`clearanceStencilOf`).
   Stencil clearanceStencil_ = clearanceStencilOf(tuning_);
