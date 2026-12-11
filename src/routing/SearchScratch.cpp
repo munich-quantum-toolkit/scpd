@@ -10,6 +10,7 @@
 
 #include "mqt-scpd/routing/SearchScratch.hpp"
 
+#include "mqt-scpd/grid/HugePages.hpp"
 #include "mqt-scpd/routing/Heading.hpp"
 
 #include <algorithm>
@@ -26,24 +27,28 @@ SearchScratch::SearchScratch(const uint32_t width, const uint32_t height)
   if (states > 0xFFFFFFFFULL) {
     throw std::invalid_argument("the grid has more states than a search index");
   }
-  nodes_.resize(states);
+  grid::allocateOnHugePages(cost_, states);
+  grid::allocateOnHugePages(move_, states);
+  setWindow(0, 0, width, height);
+}
+
+void SearchScratch::setWindow(const uint32_t originX, const uint32_t originY,
+                              const uint32_t stride, const uint32_t rows) {
+  originX_ = originX;
+  originY_ = originY;
+  stride_ = stride == 0 ? 1 : stride;
+  const std::size_t states =
+      static_cast<std::size_t>(stride_) * rows * NUM_HEADINGS;
+  reached_.resize((states + 63) / 64);
 }
 
 void SearchScratch::beginSearch() {
-  ++iteration_;
-  if (iteration_ == 0) {
-    std::fill(nodes_.begin(), nodes_.end(), SearchNode{});
-    iteration_ = 1;
-  }
+  std::fill(reached_.begin(), reached_.end(), uint64_t{0});
 }
 
 void SearchScratch::setStart(const uint32_t index) {
-  SearchNode& node = nodes_[index];
-  node.g = 0;
-  node.iteration = iteration_;
-  node.primitive = 0;
-  node.parentHeading = index & 7U;
-  node.closed = 0;
+  reach(index, 0);
+  move_[index] = packMove(0, index & 7U);
 }
 
 } // namespace mqt::scpd::routing

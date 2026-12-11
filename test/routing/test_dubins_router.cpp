@@ -716,6 +716,19 @@ TEST(DubinsRouter, TheBendRadiusMustMatchThePrimitives) {
   EXPECT_THROW(router.setParams(wrong), std::invalid_argument);
 }
 
+TEST(DubinsRouter, ThePrimitivesMustReachNoFartherThanTheWindowPads) {
+  // The records of a search cover the open cells and a pad around them, so
+  // a move that reaches past the pad would read a cell without a record.
+  auto primitives = std::make_shared<const MovePrimitives>(9);
+  SearchScratch scratch(WIDTH, HEIGHT);
+  const SearchParams wide{.startStraightLength = 10,
+                          .endStraightLength = 10,
+                          .minRadius = 9,
+                          .bendPenalty = 500};
+  EXPECT_THROW(static_cast<void>(DubinsRouter(primitives, scratch, wide)),
+               std::invalid_argument);
+}
+
 TEST(DubinsRouter, TheRouterGridMustFitTheSearchState) {
   auto primitives = std::make_shared<const MovePrimitives>(5);
   SearchScratch scratch(WIDTH, HEIGHT);

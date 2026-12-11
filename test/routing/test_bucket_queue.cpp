@@ -95,6 +95,28 @@ TEST(BucketQueue, ClearingKeepsTheQueueUsable) {
   EXPECT_TRUE(queue.empty());
 }
 
+TEST(BucketQueue, EntriesOfOnePriorityComeOutLastPushedFirst) {
+  // The search ties states of one priority by their push order, the last
+  // pushed first; what the fine level holds and what comes in from the
+  // coarse level are ordered the same way.
+  BucketQueue<Entry> queue;
+  for (uint32_t k = 1; k <= 3; ++k) {
+    queue.push({.f = 10, .payload = k}, 10);
+  }
+  for (uint32_t k = 4; k <= 6; ++k) {
+    queue.push({.f = 5000, .payload = k}, 5000);
+  }
+  queue.push({.f = 4999, .payload = 7}, 4999);
+  EXPECT_EQ(queue.pop().payload, 3U);
+  EXPECT_EQ(queue.pop().payload, 2U);
+  EXPECT_EQ(queue.pop().payload, 1U);
+  EXPECT_EQ(queue.pop().payload, 7U);
+  EXPECT_EQ(queue.pop().payload, 6U);
+  EXPECT_EQ(queue.pop().payload, 5U);
+  EXPECT_EQ(queue.pop().payload, 4U);
+  EXPECT_TRUE(queue.empty());
+}
+
 TEST(BucketQueue, PeekLooksAheadOnceTheScanPositionIsOnTheBucket) {
   BucketQueue<Entry> queue;
   queue.push({.f = 300, .payload = 3}, 300);

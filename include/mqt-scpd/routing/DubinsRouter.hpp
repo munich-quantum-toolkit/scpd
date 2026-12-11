@@ -417,7 +417,9 @@ private:
     uint8_t heading = 0;
     /// Eighth-turns made so far on the way to this state, for `setMaxTurns`.
     uint8_t turns = 0;
-    uint16_t primitive = 0;
+    /// The move that reached the state, as `SearchScratch::packMove` packs
+    /// it.
+    uint16_t move = 0;
     uint32_t f = 0;
     uint32_t g = 0;
   };
@@ -467,9 +469,6 @@ private:
   template <bool USE_PENALTY, bool ORTHOGONAL>
   [[nodiscard]] uint32_t priceOfIncumbent(const RoutingObjective& objective,
                                           bool onlyStraight) const;
-  /// Start loading the records of every state the moves of an entry can
-  /// end on, so that its expansion finds them in the cache.
-  void prefetchCandidates(const QueueEntry& entry) const;
   /// `freeStripAlong`, with a memo or without one.
   [[nodiscard]] CellBox freeStrip(PathPoint from, PathPoint to,
                                   FreeStripMemo* memo) const;
@@ -626,7 +625,8 @@ private:
   /// The row stride the tries' `linear` offsets were built for.
   uint32_t trieStride_ = 0;
   /// How far the window reaches past the open cells: at least the reach of
-  /// a move, so that every cell a move reads has a record.
+  /// a move, so that every cell a move reads has a record. `buildTables`
+  /// refuses primitives that reach farther.
   static constexpr uint32_t WINDOW_PAD = 8;
   bool fieldValid_ = false;
   std::array<std::vector<uint32_t>, FIELD_BUCKETS> fieldBuckets_;

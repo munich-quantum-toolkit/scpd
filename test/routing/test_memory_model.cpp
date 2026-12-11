@@ -15,11 +15,11 @@
 // scratch, which is one record per cell and heading, and the grids, which
 // the prototype copied into every router on every wire.
 //
-// Here the scratch is eight bytes per state and belongs to one thread; the
-// obstacle mask and the corridor are bit grids attached by pointer and
-// shared by every thread; the wire proximity is a view. The per-cell costs
-// below are what a peak figure is computed from, so they are asserted rather
-// than described.
+// Here the scratch is six bytes per state, and a bit per state of the
+// window, and belongs to one thread; the obstacle mask and the corridor are
+// bit grids attached by pointer and shared by every thread; the wire
+// proximity is a view. The per-cell costs below are what a peak figure is
+// computed from, so they are asserted rather than described.
 
 #include "mqt-scpd/grid/BitGrid.hpp"
 #include "mqt-scpd/routing/DubinsRouter.hpp"
@@ -52,18 +52,18 @@ TEST(MemoryModel, TheObstacleMaskIsOneBitPerCell) {
   EXPECT_LT(static_cast<double>(bytes) / MEGABYTE, 1.5);
 }
 
-TEST(MemoryModel, TheSearchScratchIsEightBytesPerState) {
-  EXPECT_EQ(sizeof(SearchNode), 8U);
+TEST(MemoryModel, TheSearchScratchIsSixBytesPerState) {
+  EXPECT_EQ(SearchScratch::BYTES_PER_STATE, 6U);
   const SearchScratch scratch(1000, 1000);
   EXPECT_EQ(scratch.size(), 1000ULL * 1000ULL * 8ULL);
   const double perCell =
-      static_cast<double>(scratch.size() * sizeof(SearchNode)) /
+      static_cast<double>(scratch.size() * SearchScratch::BYTES_PER_STATE) /
       (1000.0 * 1000.0);
-  EXPECT_DOUBLE_EQ(perCell, 64.0);
+  EXPECT_DOUBLE_EQ(perCell, 48.0);
   // The scratch of the largest benchmark, per thread.
   const double largest =
       static_cast<double>(LARGEST_CELLS) * perCell / MEGABYTE;
-  EXPECT_LT(largest, 600.0);
+  EXPECT_LT(largest, 450.0);
 }
 
 TEST(MemoryModel, ARouterCopiesNeitherTheObstaclesNorTheCorridor) {
@@ -109,15 +109,16 @@ TEST(MemoryModel, TheRoutersOwnGridsAreASmallMultipleOfTheCells) {
   // (the distance field, the two penalties and the crossing rule of the
   // cell) is eight. The crossing constraints and the single-crossing
   // overlay are one each, and both exist only once a caller builds them.
-  // Eleven bytes per cell in total, against the sixty-four of the scratch.
+  // Eleven bytes per cell in total, against the forty-eight of the scratch
+  // and the byte of its reached bits.
   EXPECT_EQ(router.staticProximity().size(), cells);
 }
 
 TEST(MemoryModel, TheBudgetOfTheLargestBenchmarkFitsThreeThreads) {
-  // Per cell: sixty-four bytes of scratch, one of static proximity, eight of
-  // the search record, one of the crossing constraints and one of the
-  // single-crossing overlay.
-  constexpr double perCellPerThread = 64.0 + 1.0 + 8.0 + 1.0 + 1.0;
+  // Per cell: forty-eight bytes of scratch and one of its reached bits, one
+  // of static proximity, eight of the search record, one of the crossing
+  // constraints and one of the single-crossing overlay.
+  constexpr double perCellPerThread = 48.0 + 1.0 + 1.0 + 8.0 + 1.0 + 1.0;
   // Shared by every thread: the obstacle mask and the corridor as bits, and
   // the wire proximity as a byte per cell.
   constexpr double perCellShared = 0.125 + 0.125 + 1.0;

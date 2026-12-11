@@ -11,6 +11,7 @@
 #include "mqt-scpd/routing/DubinsRouter.hpp"
 
 #include "mqt-scpd/grid/BitGrid.hpp"
+#include "mqt-scpd/grid/HugePages.hpp"
 #include "mqt-scpd/routing/BucketQueue.hpp"
 #include "mqt-scpd/routing/CrossingConstraints.hpp"
 #include "mqt-scpd/routing/Heading.hpp"
@@ -42,7 +43,7 @@ constexpr uint32_t STRAIGHT_COST = 100;
 constexpr uint32_t DIAGONAL_COST = 141;
 constexpr uint32_t PENALTY_SCALE = 100;
 
-/// Start loading a node record the next pop will need, so that the
+/// Start loading the cost the next pop will need, so that the
 /// record is in the cache by the time the expansion reads it.
 inline void prefetchForWrite([[maybe_unused]] const void* address) {
 #if defined(__GNUC__) || defined(__clang__)
@@ -731,6 +732,10 @@ void DubinsRouter::buildTables() {
       tpaths.emplace_back(cellsOfMove.begin() + 1, cellsOfMove.end());
     }
 
+    if (std::max({left, right, up, down}) > static_cast<int32_t>(WINDOW_PAD)) {
+      throw std::invalid_argument(
+          "a primitive reaches farther than the search window pads");
+    }
     marginLeft_[heading] = static_cast<uint32_t>(left);
     marginRight_[heading] = static_cast<uint32_t>(right);
     marginUp_[heading] = static_cast<uint32_t>(up);
@@ -876,7 +881,7 @@ void DubinsRouter::windowSearch(const PathPoint& source,
                                 const PathPoint& target) {
   const std::size_t n = cells();
   if (records_.size() != n) {
-    records_.assign(n, CellRecord{});
+    grid::allocateOnHugePages(records_, n);
     fieldStamp_ = 0;
   }
   // The box of the cells the corridor leaves open.
@@ -948,7 +953,7 @@ void DubinsRouter::windowSearch(const PathPoint& source,
       std::min<std::size_t>(maxY + WINDOW_PAD, height_ - 1));
   boxW_ = x1 - boxX0_ + 1;
   boxH_ = y1 - boxY0_ + 1;
-  scratch_.setWindow(boxX0_, boxY0_, boxW_);
+  scratch_.setWindow(boxX0_, boxY0_, boxW_, boxH_);
   if (trieStride_ != boxW_) {
     for (auto& flat : trie_) {
       for (TrieNode& tn : flat) {
@@ -988,9 +993,9 @@ uint8_t DubinsRouter::allowedMaskAt(const uint32_t x, const uint32_t y,
 }
 
 uint32_t DubinsRouter::parentState(const uint32_t index) const {
-  const SearchNode& node = scratch_.at(index);
-  const auto parentHeading = static_cast<Heading>(node.parentHeading & 7U);
-  const Primitive* primitive = primitives_->find(parentHeading, node.primitive);
+  const Heading parentHeading = scratch_.parentHeading(index);
+  const Primitive* primitive =
+      primitives_->find(parentHeading, scratch_.primitive(index));
   const int32_t dx = primitive != nullptr ? primitive->dx : 0;
   const int32_t dy = primitive != nullptr ? primitive->dy : 0;
   const PathPoint c = unpackState(index);
@@ -1005,9 +1010,8 @@ Path DubinsRouter::reconstruct(const uint32_t goalIndex,
   uint32_t current = goalIndex;
   path.push_back(unpackState(current));
   while (current != startIndex) {
-    const SearchNode& node = scratch_.at(current);
     const uint32_t parentIndex = parentState(current);
-    const uint16_t edge = node.primitive;
+    const uint16_t edge = scratch_.primitive(current);
     PathPoint parent = unpackState(parentIndex);
     if (const Primitive* primitive = primitives_->find(parent.heading, edge)) {
       std::vector<PathPoint> segment;
@@ -1257,7 +1261,6 @@ Path DubinsRouter::route(const RoutingObjective& objective,
   if (!inGrid(moved.source) || !inGrid(moved.target)) {
     return {};
   }
-  scratch_.beginSearch();
   return guarded([&] {
     return usePenalty ? searchFree<true>(moved, objective.source,
                                          objective.target, onlyStraight)
@@ -1294,11 +1297,12 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
   bound_ = priceOfIncumbent<USE_PENALTY, false>(objective, onlyStraight);
   for (;;) {
     open_.clear();
+    scratch_.beginSearch();
     scratch_.setStart(startIndex);
     open_.push({.x = static_cast<uint16_t>(objective.source.x),
                 .y = static_cast<uint16_t>(objective.source.y),
                 .heading = objective.source.heading,
-                .primitive = 0,
+                .move = SearchScratch::packMove(0, objective.source.heading),
                 .f = 0,
                 .g = 0},
                0);
@@ -1306,25 +1310,21 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
     boundWindow_ = {};
     while (!open_.empty()) {
       const QueueEntry current = open_.pop();
-      // The next pop and the states its moves reach are loaded while this
-      // one is expanded.
+      // The next pop's cost is loaded while this one is expanded.
       if (const QueueEntry* next = open_.peek()) {
         const uint32_t nextIndex = stateIndex(next->x, next->y, next->heading);
         if (nextIndex < scratch_.size()) {
-          prefetchForWrite(scratch_.data() + nextIndex);
+          prefetchForWrite(scratch_.costs() + nextIndex);
         }
-        prefetchCandidates(*next);
       }
       const uint32_t currentIndex =
           stateIndex(current.x, current.y, current.heading);
-      SearchNode& node = scratch_.at(currentIndex);
-      if (node.iteration == scratch_.iteration() && node.closed != 0U) {
+      // The entry is stale when its state is closed or holds a lower cost.
+      const uint32_t cost = scratch_.cost(currentIndex);
+      if ((cost & SearchScratch::CLOSED) != 0U || current.g > cost) {
         continue;
       }
-      if (current.g > node.g) {
-        continue;
-      }
-      node.closed = 1;
+      scratch_.close(currentIndex, current.move);
       ++expansions_;
 
       if (current.x == objective.target.x && current.y == objective.target.y &&
@@ -1342,25 +1342,6 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
     bound_ = NO_BOUND;
     ++boundRetries_;
     expansions_ = 0;
-    scratch_.beginSearch();
-  }
-}
-
-void DubinsRouter::prefetchCandidates(const QueueEntry& entry) const {
-  const uint32_t heading = entry.heading & 7U;
-  const uint32_t cx = entry.x;
-  const uint32_t cy = entry.y;
-  const SearchNode* nodes = scratch_.data();
-  for (const TriePrimitive& p : triePrimitives_[heading]) {
-    const auto nx = static_cast<uint32_t>(static_cast<int32_t>(cx) + p.endDx);
-    const auto ny = static_cast<uint32_t>(static_cast<int32_t>(cy) + p.endDy);
-    if (nx >= width_ || ny >= height_) {
-      continue;
-    }
-    const uint32_t index = stateIndex(nx, ny, static_cast<Heading>(p.exit));
-    if (index < scratch_.size()) {
-      prefetchForWrite(nodes + index);
-    }
   }
 }
 
@@ -1422,13 +1403,6 @@ void DubinsRouter::expandFree(const QueueEntry& current,
     if ((r.field >> FIELD_DISTANCE_BITS) != stamp) {
       continue; // Closed, or unable to reach the target.
     }
-    const uint32_t index = stateIndex(nx, ny, static_cast<Heading>(p.exit));
-    const SearchNode& n = scratch_.at(index);
-    if (n.iteration == scratch_.iteration()) {
-      if (n.closed != 0U || current.g + p.costBend >= n.g) {
-        continue;
-      }
-    }
     // The distance term of the state: the field, or the octile distance.
     endDistance[i] =
         useField ? (r.field & FIELD_DISTANCE_MASK)
@@ -1439,6 +1413,16 @@ void DubinsRouter::expandFree(const QueueEntry& current,
       // before its cells are swept.
       if (current.g + p.costBend + endDistance[i] + bendLb_[p.exit & 7U] >
           bound_) {
+        continue;
+      }
+    }
+    // A state the search has reached is dominated when it is closed or
+    // holds a cost no higher than this move can offer it.
+    const uint32_t index = stateIndex(nx, ny, static_cast<Heading>(p.exit));
+    if (scratch_.reached(index)) {
+      const uint32_t cost = scratch_.cost(index);
+      if ((cost & SearchScratch::CLOSED) != 0U ||
+          current.g + p.costBend >= cost) {
         continue;
       }
     }
@@ -1508,12 +1492,14 @@ void DubinsRouter::expandFree(const QueueEntry& current,
             PENALTY_SCALE * (sum + (uint32_t{end.wire} * (1U + p.sweptCount)));
       }
       const uint32_t tentative = current.g + p.costBend + penaltyTerm;
-      SearchNode& n = scratch_.at(index);
-      const bool seen = n.iteration == scratch_.iteration();
+      bool improves = true;
+      if (scratch_.reached(index)) {
+        const uint32_t cost = scratch_.cost(index);
+        improves = (cost & SearchScratch::CLOSED) == 0U && tentative < cost;
+      }
       // The turns the reached state still owes at least, when the search
       // bounds them (`setTurnLowerBound`). A move whose way cannot end
       // within the turn bound is dropped as one that exceeds it.
-      const bool improves = !(seen && (n.closed != 0U || tentative >= n.g));
       const uint32_t owed =
           (improves && !turnGoals_.empty())
               ? turnBoundOf(endX[tn.completes], endY[tn.completes],
@@ -1533,13 +1519,7 @@ void DubinsRouter::expandFree(const QueueEntry& current,
             std::max(boundWindow_.passed, turnsAfter(p.exit) + owed);
       }
       if (improves && !overBound) {
-        if (!seen) {
-          n.iteration = scratch_.iteration();
-          n.closed = 0;
-        }
-        n.g = tentative;
-        n.parentHeading = heading & 7U;
-        n.primitive = p.id & 0x3FFU;
+        scratch_.reach(index, tentative);
         const uint32_t turning =
             std::max(bendLb_[p.exit & 7U], owed * params_.bendPenalty);
         const uint32_t f = tentative + endDistance[tn.completes] + turning;
@@ -1549,7 +1529,7 @@ void DubinsRouter::expandFree(const QueueEntry& current,
                       .heading = static_cast<uint8_t>(p.exit),
                       .turns = static_cast<uint8_t>(
                           std::min<uint32_t>(255U, turnsAfter(p.exit))),
-                      .primitive = p.id,
+                      .move = SearchScratch::packMove(p.id, heading),
                       .f = f,
                       .g = tentative},
                      f);
@@ -1579,7 +1559,6 @@ Path DubinsRouter::routeOrthogonal(const RoutingObjective& objective,
   if (!inGrid(moved.source) || !inGrid(moved.target)) {
     return {};
   }
-  scratch_.beginSearch();
   const bool overlay =
       beginSingleCrossingOverlay(objective.source, objective.target);
   Path path = guarded([&] {
@@ -1713,36 +1692,33 @@ Path DubinsRouter::searchOrthogonal(const RoutingObjective& objective,
   bound_ = priceOfIncumbent<USE_PENALTY, true>(objective, onlyStraight);
   for (;;) {
     open_.clear();
+    scratch_.beginSearch();
     scratch_.setStart(startIndex);
     open_.push({.x = static_cast<uint16_t>(objective.source.x),
                 .y = static_cast<uint16_t>(objective.source.y),
                 .heading = objective.source.heading,
-                .primitive = 0,
+                .move = SearchScratch::packMove(0, objective.source.heading),
                 .f = 0,
                 .g = 0},
                0);
     cutOff_ = false;
     while (!open_.empty()) {
       const QueueEntry current = open_.pop();
-      // The next pop and the states its moves reach are loaded while this
-      // one is expanded.
+      // The next pop's cost is loaded while this one is expanded.
       if (const QueueEntry* next = open_.peek()) {
         const uint32_t nextIndex = stateIndex(next->x, next->y, next->heading);
         if (nextIndex < scratch_.size()) {
-          prefetchForWrite(scratch_.data() + nextIndex);
+          prefetchForWrite(scratch_.costs() + nextIndex);
         }
-        prefetchCandidates(*next);
       }
       const uint32_t currentIndex =
           stateIndex(current.x, current.y, current.heading);
-      SearchNode& node = scratch_.at(currentIndex);
-      if (node.iteration == scratch_.iteration() && node.closed != 0U) {
+      // The entry is stale when its state is closed or holds a lower cost.
+      const uint32_t cost = scratch_.cost(currentIndex);
+      if ((cost & SearchScratch::CLOSED) != 0U || current.g > cost) {
         continue;
       }
-      if (current.g > node.g) {
-        continue;
-      }
-      node.closed = 1;
+      scratch_.close(currentIndex, current.move);
       if (current.x == objective.target.x && current.y == objective.target.y &&
           current.heading == objective.target.heading) {
         return assemble(reconstruct(currentIndex, startIndex), source, target);
@@ -1756,7 +1732,6 @@ Path DubinsRouter::searchOrthogonal(const RoutingObjective& objective,
     // runs again without it. See `setIncumbent`.
     bound_ = NO_BOUND;
     ++boundRetries_;
-    scratch_.beginSearch();
   }
 }
 
@@ -1822,13 +1797,6 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
         (exitCheck_ && ((r.allowed >> (p.exit & 7U)) & 1U) == 0U)) {
       continue;
     }
-    const uint32_t index = stateIndex(nx, ny, static_cast<Heading>(p.exit));
-    const SearchNode& n = scratch_.at(index);
-    if (n.iteration == scratch_.iteration()) {
-      if (n.closed != 0U || current.g + p.costBend >= n.g) {
-        continue;
-      }
-    }
     endDistance[i] = octile(nx, ny, objective.target.x, objective.target.y);
     if (bound_ != NO_BOUND) {
       // The least the state can cost by this move: no penalty, and the
@@ -1839,6 +1807,16 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
                                             objective.target.heading) *
                             params_.bendPenalty);
       if (current.g + p.costBend + least > bound_) {
+        continue;
+      }
+    }
+    // A state the search has reached is dominated when it is closed or
+    // holds a cost no higher than this move can offer it.
+    const uint32_t index = stateIndex(nx, ny, static_cast<Heading>(p.exit));
+    if (scratch_.reached(index)) {
+      const uint32_t cost = scratch_.cost(index);
+      if ((cost & SearchScratch::CLOSED) != 0U ||
+          current.g + p.costBend >= cost) {
         continue;
       }
     }
@@ -1907,16 +1885,14 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
             (PENALTY_SCALE * uint32_t{end.wire} * (1U + p.sweptCount));
       }
       const uint32_t tentative = current.g + p.costBend + penaltyTerm;
-      SearchNode& n = scratch_.at(endIndex[tn.completes]);
-      const bool seen = n.iteration == scratch_.iteration();
-      if (!(seen && (n.closed != 0U || tentative >= n.g))) {
-        if (!seen) {
-          n.iteration = scratch_.iteration();
-          n.closed = 0;
-        }
-        n.g = tentative;
-        n.parentHeading = heading & 7U;
-        n.primitive = p.id & 0x3FFU;
+      const uint32_t index = endIndex[tn.completes];
+      bool improves = true;
+      if (scratch_.reached(index)) {
+        const uint32_t cost = scratch_.cost(index);
+        improves = (cost & SearchScratch::CLOSED) == 0U && tentative < cost;
+      }
+      if (improves) {
+        scratch_.reach(index, tentative);
         // The unavoidable turning toward the target heading is a lower bound
         // on the bend penalties still to pay.
         const uint32_t owed =
@@ -1936,7 +1912,7 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
                       .heading = static_cast<uint8_t>(p.exit),
                       .turns = static_cast<uint8_t>(
                           std::min<uint32_t>(255U, turnsAfter(p.exit))),
-                      .primitive = p.id,
+                      .move = SearchScratch::packMove(p.id, heading),
                       .f = f,
                       .g = tentative},
                      f);

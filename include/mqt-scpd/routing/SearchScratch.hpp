@@ -19,33 +19,41 @@
 
 namespace mqt::scpd::routing {
 
-/// The record of one search state: a cell and a heading.
+/// The per-thread scratch of the search: a record per state of a grid, a
+/// state being a cell and a heading.
 ///
-/// Eight bytes, so that a record never straddles two cache lines. The
-/// predecessor is not stored: the state was reached through the primitive
-/// (parentHeading, primitive), whose end offset the primitive table holds, so
-/// the parent is the cell minus that offset at parentHeading.
-struct SearchNode {
-  static constexpr uint32_t UNSEEN = 0xFFFFFFFFU;
-  uint32_t g = UNSEEN;
-  /// The search that last wrote the record; a record of another search reads
-  /// as unseen without the array being cleared between searches.
-  uint16_t iteration = 0;
-  uint16_t primitive : 10;
-  uint16_t parentHeading : 3;
-  uint16_t closed : 1;
-  uint16_t unused : 2;
-};
-static_assert(sizeof(SearchNode) == 8, "a search node is eight bytes");
-
-/// The per-thread scratch of the search: one record per state of a grid.
+/// A record is the cost of the state in four bytes, whose top bit (`CLOSED`)
+/// marks the state closed, and the move that reached it in two: the
+/// primitive and the heading it set out from. The search reads and writes
+/// the costs at every move and the moves once per state, so the two lie in
+/// separate arrays, and a cost never straddles two cache lines. The
+/// predecessor is not stored: the parent of a state is its cell minus the
+/// end offset of the move's primitive, at the move's heading.
 ///
-/// This is the one large allocation of a router context, eight bytes times
-/// eight headings per cell, 582 MB on the router grid of the largest
-/// benchmark. It belongs to the thread that searches with it and nothing else
-/// is copied per thread; the grids a search reads are shared.
+/// Whether a search has reached a state is one bit per state of the window
+/// (`setWindow`), cleared when a search begins: a state the search has not
+/// reached costs no read of the arrays, and no array is cleared between
+/// searches.
+///
+/// This is the one large allocation of a router context, six bytes times
+/// eight headings per cell, 437 MB on the router grid of the largest
+/// benchmark. It belongs to the thread that searches with it and nothing
+/// else is copied per thread; the grids a search reads are shared.
 class MQT_SCPD_ROUTING_EXPORT SearchScratch {
 public:
+  /// The bit of a cost that marks the state closed. A cost stays below it:
+  /// a search prices a move in hundreds, so the costs of a way stay far
+  /// below the bit.
+  static constexpr uint32_t CLOSED = 0x80000000U;
+  /// The bytes of a state's record: its cost and its move.
+  static constexpr std::size_t BYTES_PER_STATE =
+      sizeof(uint32_t) + sizeof(uint16_t);
+  /// The bits of a move that hold the primitive; the heading follows them.
+  static constexpr uint32_t MOVE_PRIMITIVE_BITS = 10;
+  /// The bits of a move that hold the primitive, as a mask.
+  static constexpr uint16_t MOVE_PRIMITIVE_MASK =
+      (1U << MOVE_PRIMITIVE_BITS) - 1U;
+
   SearchScratch(uint32_t width, uint32_t height);
 
   [[nodiscard]] uint32_t width() const { return width_; }
@@ -65,30 +73,62 @@ public:
     return originY_ + ((index >> 3U) / stride_);
   }
   /// Indexes the states of the next searches within the window of cells
-  /// `originX .. originX + stride - 1` across, from `originY` down, so that
-  /// the nodes a search touches lie close together.
-  void setWindow(const uint32_t originX, const uint32_t originY,
-                 const uint32_t stride) {
-    originX_ = originX;
-    originY_ = originY;
-    stride_ = stride == 0 ? 1 : stride;
+  /// `originX .. originX + stride - 1` across and `originY .. originY + rows
+  /// - 1` down, so that the records a search touches lie close together, and
+  /// sizes the reached bits to the window's states. The costs and moves stay
+  /// where they were written. A search over the window begins with
+  /// `beginSearch`, and `reached`, `reach`, `close` and `setStart` take the
+  /// indices of the window that is set.
+  void setWindow(uint32_t originX, uint32_t originY, uint32_t stride,
+                 uint32_t rows);
+
+  /// Packs a move: a primitive of the heading it sets out from, and that
+  /// heading.
+  [[nodiscard]] static constexpr uint16_t
+  packMove(const uint16_t primitive, const uint32_t parentHeading) {
+    return static_cast<uint16_t>((primitive & MOVE_PRIMITIVE_MASK) |
+                                 ((parentHeading & 7U) << MOVE_PRIMITIVE_BITS));
   }
 
-  [[nodiscard]] SearchNode& at(const uint32_t index) { return nodes_[index]; }
-  [[nodiscard]] const SearchNode& at(const uint32_t index) const {
-    return nodes_[index];
+  /// Whether the search in progress has reached a state of the window.
+  [[nodiscard]] bool reached(const uint32_t index) const {
+    return ((reached_[index >> 6U] >> (index & 63U)) & 1U) != 0U;
   }
-  [[nodiscard]] std::size_t size() const { return nodes_.size(); }
-  [[nodiscard]] const SearchNode* data() const { return nodes_.data(); }
+  /// The cost of a state the search has reached, with `CLOSED` set once the
+  /// state is closed.
+  [[nodiscard]] uint32_t cost(const uint32_t index) const {
+    return cost_[index];
+  }
+  /// Records that a move reaches a state of the window at a cost, which is
+  /// below `CLOSED`.
+  void reach(const uint32_t index, const uint32_t cost) {
+    cost_[index] = cost;
+    reached_[index >> 6U] |= uint64_t{1} << (index & 63U);
+  }
+  /// Closes a state the search has reached, with the move that reached it
+  /// at its cost.
+  void close(const uint32_t index, const uint16_t move) {
+    cost_[index] |= CLOSED;
+    move_[index] = move;
+  }
+  /// The primitive of the move that reached a closed state.
+  [[nodiscard]] uint16_t primitive(const uint32_t index) const {
+    return move_[index] & MOVE_PRIMITIVE_MASK;
+  }
+  /// The heading the move that reached a closed state set out from.
+  [[nodiscard]] Heading parentHeading(const uint32_t index) const {
+    return static_cast<Heading>((move_[index] >> MOVE_PRIMITIVE_BITS) & 7U);
+  }
 
-  /// The iteration of the search in progress.
-  [[nodiscard]] uint16_t iteration() const { return iteration_; }
+  /// The number of states.
+  [[nodiscard]] std::size_t size() const { return cost_.size(); }
+  /// The costs, for a prefetch.
+  [[nodiscard]] const uint32_t* costs() const { return cost_.data(); }
 
-  /// Start a new search: every record of the previous searches reads as
-  /// unseen. When the iteration counter wraps, the array is cleared.
+  /// Starts a search: no state of the window is reached.
   void beginSearch();
 
-  /// Set the start state of a search.
+  /// Sets the start state of a search: reached at cost zero, by no move.
   void setStart(uint32_t index);
 
 private:
@@ -97,8 +137,9 @@ private:
   uint32_t originX_ = 0;
   uint32_t originY_ = 0;
   uint32_t stride_;
-  std::vector<SearchNode> nodes_;
-  uint16_t iteration_ = 0;
+  std::vector<uint32_t> cost_;
+  std::vector<uint16_t> move_;
+  std::vector<uint64_t> reached_;
 };
 
 } // namespace mqt::scpd::routing
