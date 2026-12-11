@@ -167,4 +167,75 @@ TEST(SelfIntersection, AShortPathHasNothingToFind) {
   EXPECT_FALSE(pathSelfIntersects(pathOf({{5, 5}, {6, 5}}), 100, 100, scratch));
 }
 
+TEST(SelfIntersection, RasterizingAUnitStepKeepsBothCells) {
+  // The short cut for one-cell steps gives what the interpolation gives:
+  // every cell once, a repeated cell dropped, a diagonal step kept whole.
+  const Path path = pathOf({{2, 2}, {3, 2}, {3, 2}, {4, 3}, {4, 3}, {4, 4}});
+  PathLoopScratch scratch;
+  rasterizePathCells(path, 20, 20, scratch.xs, scratch.ys);
+  const std::vector<int32_t> xs{2, 3, 4, 4};
+  const std::vector<int32_t> ys{2, 2, 3, 4};
+  EXPECT_EQ(scratch.xs, xs);
+  EXPECT_EQ(scratch.ys, ys);
+}
+
+TEST(StampedMap, FindsWhatWasPutAndNothingElse) {
+  StampedMap<std::size_t> map;
+  EXPECT_EQ(map.find(7), nullptr);
+  EXPECT_EQ(map.size(), 0U);
+  map.emplace(7, 70);
+  map.emplace(8, 80);
+  ASSERT_NE(map.find(7), nullptr);
+  EXPECT_EQ(*map.find(7), 70U);
+  ASSERT_NE(map.find(8), nullptr);
+  EXPECT_EQ(*map.find(8), 80U);
+  EXPECT_EQ(map.find(9), nullptr);
+  EXPECT_EQ(map.size(), 2U);
+  *map.find(7) = 71;
+  EXPECT_EQ(*map.find(7), 71U);
+}
+
+TEST(StampedMap, AClearEmptiesItAndLaterEntriesAreFound) {
+  StampedMap<std::size_t> map;
+  map.emplace(7, 70);
+  map.clear();
+  EXPECT_EQ(map.size(), 0U);
+  EXPECT_EQ(map.find(7), nullptr);
+  map.emplace(8, 80);
+  EXPECT_EQ(map.find(7), nullptr);
+  ASSERT_NE(map.find(8), nullptr);
+  EXPECT_EQ(*map.find(8), 80U);
+  // Many clears in a row cost nothing and lose nothing.
+  for (std::size_t round = 0; round < 100000; ++round) {
+    map.clear();
+  }
+  EXPECT_EQ(map.find(8), nullptr);
+  map.emplace(9, 90);
+  ASSERT_NE(map.find(9), nullptr);
+  EXPECT_EQ(*map.find(9), 90U);
+}
+
+TEST(StampedMap, EntriesSurviveGrowthAndReserve) {
+  StampedMap<std::size_t> map;
+  for (std::size_t key = 0; key < 5000; ++key) {
+    map.emplace(key * 2654435761ULL, key);
+  }
+  map.reserve(20000);
+  EXPECT_EQ(map.size(), 5000U);
+  for (std::size_t key = 0; key < 5000; ++key) {
+    const auto* value = map.find(key * 2654435761ULL);
+    ASSERT_NE(value, nullptr);
+    EXPECT_EQ(*value, key);
+  }
+  EXPECT_EQ(map.find(1), nullptr);
+}
+
+TEST(StampedMap, AStructValueStartsValueInitialized) {
+  StampedMap<PathLoopScratch::DiagonalVisit> map;
+  const auto& visit = map.emplace(3, PathLoopScratch::DiagonalVisit{});
+  EXPECT_EQ(visit.mask, 0U);
+  EXPECT_EQ(visit.at[0], 0U);
+  EXPECT_EQ(visit.at[1], 0U);
+}
+
 } // namespace

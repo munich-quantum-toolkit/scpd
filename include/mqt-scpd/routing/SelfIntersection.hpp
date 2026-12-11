@@ -15,7 +15,7 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace mqt::scpd::routing {
@@ -63,6 +63,112 @@ struct PathLoopHit {
   std::size_t secondIndex = 0;
 };
 
+/// A map from a 64-bit key to a value that empties in constant time.
+///
+/// Every slot carries the stamp of the clear it was written after, and a slot
+/// with an older stamp reads as empty, so a clear bumps the stamp and frees
+/// nothing. The detector clears its maps for every path and after every hit,
+/// and a hash map that destroys its nodes on every clear made that the cost
+/// of a check. Open addressing with linear probing; the table grows when it
+/// is half full and never shrinks.
+template <typename Value> class StampedMap {
+public:
+  /// Room for `count` keys without growing. Live entries are kept.
+  void reserve(const std::size_t count) {
+    std::size_t capacity = 16;
+    while (capacity < 2 * count) {
+      capacity *= 2;
+    }
+    if (capacity > slots_.size()) {
+      rehash(capacity);
+    }
+  }
+
+  /// Empties the map in constant time.
+  void clear() {
+    ++stamp_;
+    if (stamp_ == 0) {
+      // The stamp wrapped: no slot may read as live by chance.
+      for (auto& slot : slots_) {
+        slot.stamp = 0;
+      }
+      stamp_ = 1;
+    }
+    size_ = 0;
+  }
+
+  [[nodiscard]] std::size_t size() const { return size_; }
+
+  /// The value under a key, or nothing.
+  [[nodiscard]] Value* find(const uint64_t key) {
+    if (slots_.empty()) {
+      return nullptr;
+    }
+    for (auto at = home(key);; at = (at + 1) & (slots_.size() - 1)) {
+      auto& slot = slots_[at];
+      if (slot.stamp != stamp_) {
+        return nullptr;
+      }
+      if (slot.key == key) {
+        return &slot.value;
+      }
+    }
+  }
+
+  /// Puts a value under a key that is not in the map, and returns it.
+  Value& emplace(const uint64_t key, Value value) {
+    if (2 * (size_ + 1) > slots_.size()) {
+      rehash(slots_.empty() ? 16 : 2 * slots_.size());
+    }
+    auto at = home(key);
+    while (slots_[at].stamp == stamp_) {
+      at = (at + 1) & (slots_.size() - 1);
+    }
+    auto& slot = slots_[at];
+    slot.key = key;
+    slot.stamp = stamp_;
+    slot.value = std::move(value);
+    ++size_;
+    return slot.value;
+  }
+
+private:
+  struct Slot {
+    uint64_t key = 0;
+    uint32_t stamp = 0;
+    Value value{};
+  };
+
+  [[nodiscard]] std::size_t home(const uint64_t key) const {
+    // Fibonacci hashing: the top bits of the product spread the keys.
+    return static_cast<std::size_t>((key * 0x9E3779B97F4A7C15ULL) >> shift_);
+  }
+
+  /// Moves the live entries into a table of `capacity` slots, a power of two.
+  void rehash(const std::size_t capacity) {
+    std::vector<Slot> old;
+    old.swap(slots_);
+    slots_.assign(capacity, Slot{});
+    shift_ = 64;
+    for (std::size_t bits = capacity; bits > 1; bits /= 2) {
+      --shift_;
+    }
+    const auto live = stamp_;
+    stamp_ = 1;
+    size_ = 0;
+    for (auto& slot : old) {
+      if (slot.stamp == live) {
+        emplace(slot.key, std::move(slot.value));
+      }
+    }
+  }
+
+  std::vector<Slot> slots_;
+  uint32_t stamp_ = 1;
+  unsigned shift_ = 64;
+  std::size_t size_ = 0;
+};
+
 /// The working set of the detector, reused across calls so that a caller in a
 /// hot loop allocates nothing.
 struct MQT_SCPD_ROUTING_EXPORT PathLoopScratch {
@@ -79,8 +185,10 @@ struct MQT_SCPD_ROUTING_EXPORT PathLoopScratch {
     uint8_t mask = 0;
     std::size_t at[2] = {0, 0};
   };
-  std::unordered_map<uint64_t, std::size_t> seenCell;
-  std::unordered_map<uint64_t, DiagonalVisit> seenDiagonal;
+  /// The step each cell was last seen on, and the diagonal steps seen in
+  /// each 2 by 2 block, since the scan last restarted.
+  StampedMap<std::size_t> seenCell;
+  StampedMap<DiagonalVisit> seenDiagonal;
 };
 
 /// Rasterize a path onto the router grid with the same walk the obstacle

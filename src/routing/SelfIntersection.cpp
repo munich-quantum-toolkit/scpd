@@ -62,7 +62,16 @@ void rasterizePathCells(const Path& path, const uint32_t width,
     const int32_t dx = x2 - x1;
     const int32_t dy = y2 - y1;
     const int32_t steps = std::max(std::abs(dx), std::abs(dy));
-    const double divisor = steps != 0 ? steps : 1;
+    // Nearly every step of a routed path is one cell long: the two cells
+    // are what the interpolation below would round to.
+    if (steps <= 1) {
+      push(x1, y1);
+      if (steps == 1) {
+        push(x2, y2);
+      }
+      continue;
+    }
+    const double divisor = steps;
     const double xInc = dx / divisor;
     const double yInc = dy / divisor;
     double x = x1;
@@ -87,7 +96,9 @@ uint32_t scanCellsForSelfIntersection(PathLoopScratch& scratch,
     return 0;
   }
   scratch.seenCell.clear();
+  scratch.seenCell.reserve(cx.size());
   scratch.seenDiagonal.clear();
+  scratch.seenDiagonal.reserve(cx.size());
   uint32_t found = 0;
 
   for (std::size_t j = 0; j < cx.size(); ++j) {
@@ -105,7 +116,11 @@ uint32_t scanCellsForSelfIntersection(PathLoopScratch& scratch,
             cellKey(std::min(cx[j], cx[j - 1]), std::min(cy[j], cy[j - 1]));
         const uint8_t bit = (dx * dy > 0) ? 0x1U : 0x2U;
         const std::size_t slot = (bit == 0x1U) ? 0U : 1U;
-        auto& seen = scratch.seenDiagonal[blockKey];
+        auto* visit = scratch.seenDiagonal.find(blockKey);
+        auto& seen = visit != nullptr
+                         ? *visit
+                         : scratch.seenDiagonal.emplace(
+                               blockKey, PathLoopScratch::DiagonalVisit{});
         if ((seen.mask & static_cast<uint8_t>(~bit)) != 0) {
           hit = true;
           kind = PathLoopKind::DiagonalCross;
@@ -121,18 +136,17 @@ uint32_t scanCellsForSelfIntersection(PathLoopScratch& scratch,
     // heading-change re-emission, in which case the newer visit replaces the
     // older one so that a chain of them cannot add up to a long-range hit.
     if (!hit) {
-      const auto it = scratch.seenCell.find(key);
-      if (it == scratch.seenCell.end()) {
+      auto* last = scratch.seenCell.find(key);
+      if (last == nullptr) {
         scratch.seenCell.emplace(key, j);
-      } else if (j - it->second <= PATH_LOOP_SPUR_WINDOW) {
+      } else if (j - *last <= PATH_LOOP_SPUR_WINDOW) {
         ++scratch.spurRevisitsIgnored;
-        scratch.maxSpurDistance =
-            std::max(scratch.maxSpurDistance, j - it->second);
-        it->second = j;
+        scratch.maxSpurDistance = std::max(scratch.maxSpurDistance, j - *last);
+        *last = j;
       } else {
         hit = true;
         kind = PathLoopKind::Revisit;
-        first = it->second;
+        first = *last;
       }
     }
 
