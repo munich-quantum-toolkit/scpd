@@ -5740,6 +5740,9 @@ public:
     // orientation's perfect point is another's impossible one, and the
     // whole coupler was built at the first point that suited *anybody*.
     const auto places = couplerPlace(resonator);
+    // What is left of the way from each place, once rendered: every offset,
+    // port and jog walks the same places.
+    std::vector<std::optional<double>> leftFrom(resonator.way.size());
     // Where each cell of the way stands in `places`, by its index on the way,
     // for the centred options of `coupler_option_extension`.
     std::unordered_map<std::size_t, std::size_t> placeRanks;
@@ -5789,7 +5792,8 @@ public:
             shiftX = 0;
             shiftY = 0;
             auto built = makeOption(resonator, spot, secondPort, secondStraight,
-                                    secondReverse, offset, &why, 0, 0, &miss);
+                                    secondReverse, offset, &why, 0, 0, &miss,
+                                    false, false, nullptr, 0.0, &leftFrom);
             for (std::uint32_t round = 0;
                  !built.has_value() && round < COUPLER_SHIFT_ROUNDS &&
                  (miss.first != 0 || miss.second != 0);
@@ -8491,6 +8495,12 @@ public:
   /// along the way, in place of the cell in front of the tip: the copies of
   /// `coupler_copy_cells`. The connector and the way onward from that cell
   /// are the resonator, and the length tests judge it.
+  ///
+  /// `leftFrom`, one entry per cell of the resonator's way, remembers the
+  /// rendered length of what is left of the way from a place, for a caller
+  /// that tries many places and orientations on one way: an option that is
+  /// not moved keeps that way, so its length is the same whatever else the
+  /// option does. A caller passes it only while the way does not change.
   [[nodiscard]] std::optional<CouplerOption>
   makeOption(const Wire& resonator, const CouplerPlace& place,
              const bool secondPort, const std::uint32_t secondStraight,
@@ -8499,8 +8509,8 @@ public:
              const std::int64_t moveY = 0,
              std::pair<std::int64_t, std::int64_t>* boxMiss = nullptr,
              const bool centred = false, const bool nearestJoin = false,
-             const LatticeAsk* lattice = nullptr,
-             const double longSlack = 0.0) const {
+             const LatticeAsk* lattice = nullptr, const double longSlack = 0.0,
+             std::vector<std::optional<double>>* leftFrom = nullptr) const {
     const auto refuse =
         [&why](std::string reason) -> std::optional<CouplerOption> {
       if (why != nullptr) {
@@ -8956,7 +8966,17 @@ public:
       // The resonator measures the lead as well as what is left, as the
       // shortfall test below says; without the lead a place up to one lead
       // too long passed.
-      const auto left = lengthOf(option.way);
+      const auto left = [&] {
+        if (leftFrom == nullptr || shiftX != 0 || shiftY != 0 ||
+            place.at >= leftFrom->size()) {
+          return lengthOf(option.way);
+        }
+        auto& known = (*leftFrom)[place.at];
+        if (!known.has_value()) {
+          known = lengthOf(option.way);
+        }
+        return *known;
+      }();
       // The lead the option leaves the pad on: under `coupler_option_fixes`
       // the one it has, the second dogleg of a jog included; before, the
       // plain lead, so that a jog passed up to its second dogleg too long.
