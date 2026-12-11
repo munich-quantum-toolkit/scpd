@@ -2881,8 +2881,9 @@ private:
       return;
     }
     const auto& wire = wires[members[slot]];
-    const auto pairs = std::min(tuning.lengthPointPairs,
-                                static_cast<std::uint32_t>(members.size() / 2));
+    const std::int64_t pairs =
+        std::min(tuning.lengthPointPairs,
+                 static_cast<std::uint32_t>(members.size() / 2));
     for (std::int64_t pair = 1; pair <= pairs; ++pair) {
       const auto left = ringNeighbour(members, slot, -pair);
       const auto right = ringNeighbour(members, slot, pair);
