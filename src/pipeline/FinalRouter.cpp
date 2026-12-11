@@ -9967,7 +9967,7 @@ public:
     // that meets it at its coupler, in the slots too. Any other edge keeps
     // it outside the meeting the feedline routing grants the two.
     const auto& points = chains_[edge.chain];
-    struct Meeting {
+    struct CouplerMeeting {
       /// The neighbour's port at the shared coupler.
       PathPoint port;
       /// This edge's port at the shared coupler.
@@ -9975,7 +9975,7 @@ public:
       /// The shared coupler's anchor.
       PathPoint anchor;
     };
-    std::vector<Meeting> meetings;
+    std::vector<CouplerMeeting> meetings;
     const bool whole = edge.terminal;
     {
       const auto anchorOf = [&](const Waypoint& point) {
@@ -9993,7 +9993,8 @@ public:
                             .anchor = anchorOf(points[edge.to])});
       }
     }
-    const auto meetingOf = [&](const Path& way) -> const Meeting* {
+    const auto couplerMeetingOf =
+        [&](const Path& way) -> const CouplerMeeting* {
       for (const auto& meeting : meetings) {
         const auto near = [&](const PathPoint& end) {
           return std::abs(static_cast<std::int64_t>(end.x) -
@@ -10015,24 +10016,25 @@ public:
     const auto link = static_cast<double>(tuning_.clearance);
     const auto reach =
         (0.5 * static_cast<double>(tuning_.couplerLength)) + link;
-    const auto meets = [&](const Meeting& meeting, const double x,
+    const auto meets = [&](const CouplerMeeting& meeting, const double x,
                            const double y) {
-      const auto from = [&](const PathPoint& at) {
-        return std::hypot(x - static_cast<double>(at.x),
-                          y - static_cast<double>(at.y));
+      const auto from = [&](const PathPoint& at, const double limit) {
+        return within(x - static_cast<double>(at.x),
+                      y - static_cast<double>(at.y), limit);
       };
-      if (from(meeting.anchor) <= reach) {
+      if (from(meeting.anchor, reach)) {
         return true;
       }
-      const auto apart = std::hypot(static_cast<double>(meeting.port.x) -
-                                        static_cast<double>(meeting.own.x),
-                                    static_cast<double>(meeting.port.y) -
-                                        static_cast<double>(meeting.own.y));
-      return apart <= link && (from(meeting.port) <= 1.5 * link ||
-                               from(meeting.own) <= 1.5 * link);
+      const bool apart = within(static_cast<double>(meeting.port.x) -
+                                    static_cast<double>(meeting.own.x),
+                                static_cast<double>(meeting.port.y) -
+                                    static_cast<double>(meeting.own.y),
+                                link);
+      return apart &&
+             (from(meeting.port, 1.5 * link) || from(meeting.own, 1.5 * link));
     };
     const auto closeCopper = [&](const Path& way) {
-      const auto* meeting = meetingOf(way);
+      const auto* meeting = couplerMeetingOf(way);
       const auto& stencil =
           meeting != nullptr && whole ? clearanceStencil_ : stencilFor(1);
       alongDisc(way, stencil, [&](const std::int64_t x, const std::int64_t y) {
