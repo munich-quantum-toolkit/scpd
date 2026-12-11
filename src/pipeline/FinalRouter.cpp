@@ -8530,10 +8530,7 @@ public:
     auto shiftY = moveY;
     // The way is cut at the place. Nothing is spliced in front of it: the
     // resonator simply runs out of the pad it ends on.
-    option.way.assign(resonator.way.begin() +
-                          static_cast<std::ptrdiff_t>(place.at),
-                      resonator.way.end());
-    if (option.way.size() < 2) {
+    if (resonator.way.size() < place.at + 2) {
       return refuse("what is left of the way is too short to draw");
     }
     // The place is where the **tip of the lead** has to land — the end of
@@ -8706,7 +8703,11 @@ public:
     // that cell is dropped. The routing draws the resonator again from the
     // tip; this way is where it starts.
     std::size_t connector = 0;
-    if (shiftX != 0 || shiftY != 0) {
+    if (shiftX == 0 && shiftY == 0) {
+      option.way.assign(resonator.way.begin() +
+                            static_cast<std::ptrdiff_t>(place.at),
+                        resonator.way.end());
+    } else {
       const auto tipX = place.x + shiftX;
       const auto tipY = place.y + shiftY;
       if (tipX < 0 || tipY < 0 ||
@@ -8791,8 +8792,9 @@ public:
                  std::abs((dx * across.dx) + (dy * across.dy)) <=
                      halfDepth * acrossNorm;
         };
-        // The feedline's stub along the far edge, as `stubs` below.
-        std::unordered_set<std::size_t> run;
+        // The feedline's stub along the far edge, as `stubs` below; sorted,
+        // for the binary search of `clear`.
+        std::vector<std::size_t> run;
         {
           const auto edgeX = padX + ((halfDepth + 1) * across.dx);
           const auto edgeY = padY + ((halfDepth + 1) * across.dy);
@@ -8801,9 +8803,10 @@ public:
             const auto x = edgeX + (k * along.dx);
             const auto y = edgeY + (k * along.dy);
             if (x >= 0 && y >= 0 && x < width && y < height) {
-              run.insert(static_cast<std::size_t>((y * width) + x));
+              run.push_back(static_cast<std::size_t>((y * width) + x));
             }
           }
+          std::ranges::sort(run);
         }
         // The lead, from the port to the tip.
         Path leadWay;
@@ -8854,7 +8857,8 @@ public:
             const auto y = static_cast<std::int64_t>(line[step].y);
             const auto cell = static_cast<std::size_t>((y * width) + x);
             if (onPad(x, y) || scene_.blocked.test(cell) ||
-                approaches_.test(cell) || run.contains(cell)) {
+                approaches_.test(cell) ||
+                std::ranges::binary_search(run, cell)) {
               return false;
             }
           }
@@ -8888,12 +8892,20 @@ public:
                    ((std::numbers::sqrt2 - 1.0) *
                     static_cast<double>(std::min(dx, dy)));
           };
-          std::vector<std::size_t> cells;
+          // A heap rather than a sort: the first cell or two is taken as a
+          // rule, and the heap hands out the nearest cells, equal distances
+          // in the order of the way, without ordering the rest.
+          std::vector<std::pair<double, std::size_t>> nearest;
+          nearest.reserve(resonator.way.size() -
+                          std::min(first + 1, resonator.way.size()));
           for (std::size_t at = first; at + 1 < resonator.way.size(); ++at) {
-            cells.push_back(at);
+            nearest.emplace_back(octile(at), at);
           }
-          std::ranges::stable_sort(cells, {}, octile);
-          for (const auto at : cells) {
+          std::ranges::make_heap(nearest, std::ranges::greater{});
+          while (!nearest.empty()) {
+            std::ranges::pop_heap(nearest, std::ranges::greater{});
+            const auto at = nearest.back().second;
+            nearest.pop_back();
             if (!clear(at)) {
               continue;
             }
@@ -9076,8 +9088,11 @@ public:
     if (option.body.empty()) {
       return refuse("the body has no cells");
     }
-    const std::unordered_set<std::size_t> pad(option.body.begin(),
-                                              option.body.end());
+    // The body was built row by row, so it is sorted and a cell is found in
+    // it by binary search.
+    const auto onBody = [&](const std::size_t cell) {
+      return std::ranges::binary_search(option.body, cell);
+    };
 
     // **What is left of the resonator may not run back through the pad.**
     //
@@ -9091,7 +9106,7 @@ public:
     // two feedline edges that have to reach the pad which pay for it — the
     // pad they must arrive at has the resonator lying across it.
     if (std::ranges::any_of(option.way, [&](const PathPoint& cell) {
-          return pad.contains(static_cast<std::size_t>(
+          return onBody(static_cast<std::size_t>(
               (static_cast<std::int64_t>(cell.y) * width) +
               static_cast<std::int64_t>(cell.x)));
         })) {
@@ -9148,7 +9163,7 @@ public:
         }
       }
     }
-    std::unordered_set<std::size_t> stubs;
+    std::vector<std::size_t> stubs;
     for (std::int64_t k = -halfRun - tuning_.straightStart;
          k <= halfRun + tuning_.straightStart + extra; ++k) {
       const auto x = edgeX + (k * along.dx);
@@ -9161,8 +9176,9 @@ public:
         return refuse(
             std::format("the feedline's run along the pad meets {}", blocker));
       }
-      stubs.insert(cell);
+      stubs.push_back(cell);
     }
+    std::ranges::sort(stubs);
     // The edge search holds the feedline to the pad's own run off each port
     // (`runsOfEdge`), which is longer than the stub tested above: 21 cells
     // against 11 on the benchmarks. An option whose forced run meets the
@@ -9196,7 +9212,7 @@ public:
           (static_cast<std::int64_t>(option.way[at].y) * width) +
           static_cast<std::int64_t>(option.way[at].x));
       if (scene_.blocked.test(cell) || approaches_.test(cell) ||
-          stubs.contains(cell)) {
+          std::ranges::binary_search(stubs, cell)) {
         return refuse("the connector of the moved tip meets the artwork, a "
                       "port's approach or the feedline's run");
       }
@@ -9292,7 +9308,7 @@ public:
       const auto cell = static_cast<std::size_t>((y * width) + x);
       // The lead runs off the pad's own near edge, so the pad is not in its
       // way; everything else is.
-      if (!pad.contains(cell) && !free(cell)) {
+      if (!onBody(cell) && !free(cell)) {
         return refuse(std::format("the resonator's lead meets {}", blocker));
       }
       const PathPoint here{.x = static_cast<std::uint32_t>(x),
