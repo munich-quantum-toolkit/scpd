@@ -1052,14 +1052,15 @@ struct Placed {
   uint64_t expansions = 0;
 };
 
+constexpr uint32_t ROOM_WIDTH = 90;
+constexpr uint32_t ROOM_HEIGHT = 60;
+
 /// A room of 90 x 60 cells with its corner at (`ox`, `oy`), every cell
 /// outside it closed: a wall to go round, a wire price that varies across
 /// the room and, for the orthogonal search, a wire to cross. The search runs
 /// from the west side of the room to the east side.
 Placed solveInRoom(const uint32_t ox, const uint32_t oy,
                    const bool orthogonal) {
-  constexpr uint32_t ROOM_WIDTH = 90;
-  constexpr uint32_t ROOM_HEIGHT = 60;
   Fixture f;
   for (uint32_t y = 0; y < HEIGHT; ++y) {
     for (uint32_t x = 0; x < WIDTH; ++x) {
@@ -1106,17 +1107,27 @@ Placed solveInRoom(const uint32_t ox, const uint32_t oy,
 }
 
 TEST(DubinsRouter, TheWayDoesNotDependOnWhereTheProblemLies) {
-  // The same problem twice: in the corner of the grid, where the moves of
-  // many states leave the grid, and well inside it, where none do. Both
-  // searches find the same way, at the same cost after the same expansions.
+  // The same problem in each corner of the grid, where the moves of many
+  // states leave the grid and the distance field meets its edge, and well
+  // inside it, where neither happens. Every search finds the same way, at
+  // the same cost after the same expansions.
+  const std::array<std::array<uint32_t, 2>, 4> corners{
+      {{0, 0},
+       {WIDTH - ROOM_WIDTH, 0},
+       {0, HEIGHT - ROOM_HEIGHT},
+       {WIDTH - ROOM_WIDTH, HEIGHT - ROOM_HEIGHT}}};
   for (const bool orthogonal : {false, true}) {
-    const Placed corner = solveInRoom(0, 0, orthogonal);
     const Placed inside = solveInRoom(110, 70, orthogonal);
-    ASSERT_FALSE(corner.way.empty()) << orthogonal;
-    EXPECT_EQ(corner.way, inside.way) << orthogonal;
-    EXPECT_EQ(corner.cost, inside.cost) << orthogonal;
-    EXPECT_EQ(corner.expansions, inside.expansions) << orthogonal;
-    EXPECT_GT(countBends(corner.way), 0U) << orthogonal;
+    ASSERT_FALSE(inside.way.empty()) << orthogonal;
+    EXPECT_GT(countBends(inside.way), 0U) << orthogonal;
+    for (const auto& [ox, oy] : corners) {
+      const Placed corner = solveInRoom(ox, oy, orthogonal);
+      EXPECT_EQ(corner.way, inside.way) << orthogonal << ' ' << ox << ' ' << oy;
+      EXPECT_EQ(corner.cost, inside.cost)
+          << orthogonal << ' ' << ox << ' ' << oy;
+      EXPECT_EQ(corner.expansions, inside.expansions)
+          << orthogonal << ' ' << ox << ' ' << oy;
+    }
   }
 }
 

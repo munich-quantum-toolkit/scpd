@@ -51,6 +51,12 @@ inline void prefetchForWrite([[maybe_unused]] const void* address) {
 #endif
 }
 
+inline void prefetchForRead([[maybe_unused]] const void* address) {
+#if defined(__GNUC__) || defined(__clang__)
+  __builtin_prefetch(address, 0, 3);
+#endif
+}
+
 constexpr uint32_t octile(const uint32_t x0, const uint32_t y0,
                           const uint32_t x1, const uint32_t y1) {
   const uint32_t dx = x0 > x1 ? x0 - x1 : x1 - x0;
@@ -826,6 +832,21 @@ void DubinsRouter::relinkTables(const uint32_t stride) {
   trieStride_ = stride;
 }
 
+void DubinsRouter::prefetchMoves(const uint32_t index) const {
+  const std::size_t local = index / NUM_HEADINGS;
+  const std::size_t cells = static_cast<std::size_t>(boxW_) * boxH_;
+  for (const TriePrimitive& p : triePrimitives_[index & 7U]) {
+    // A move that leaves the window wraps to a large index and is skipped.
+    const std::size_t end =
+        local +
+        static_cast<std::size_t>(static_cast<std::ptrdiff_t>(p.endLinear));
+    if (end < cells) {
+      prefetchForRead(records_.data() + end);
+      prefetchForRead(scratch_.costs() + (end * NUM_HEADINGS) + p.exit);
+    }
+  }
+}
+
 // --- Distance field
 // --------------------------------------------------------------
 
@@ -877,6 +898,22 @@ void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty,
   }
   touch(targetCell, tx, ty, 0);
   fieldBuckets_[0].push_back((ty << 16U) | tx);
+  // The eight neighbours of a cell in the order the loops below visit
+  // them, row by row: the step in the grid, in the records and in a packed
+  // cell, and the weight.
+  const auto gridRow = static_cast<std::ptrdiff_t>(width_);
+  const auto boxRow = static_cast<std::ptrdiff_t>(boxW_);
+  const std::array<std::ptrdiff_t, 8> gridStep{
+      -gridRow - 1, -gridRow, -gridRow + 1, -1, 1,
+      gridRow - 1,  gridRow,  gridRow + 1};
+  const std::array<std::ptrdiff_t, 8> recordStep{
+      -boxRow - 1, -boxRow, -boxRow + 1, -1, 1, boxRow - 1, boxRow, boxRow + 1};
+  constexpr std::array<int32_t, 8> PACKED_STEP{
+      -(1 << 16) - 1, -(1 << 16), -(1 << 16) + 1, -1, 1,
+      (1 << 16) - 1,  1 << 16,    (1 << 16) + 1};
+  constexpr std::array<uint32_t, 8> WEIGHT{
+      DIAGONAL_COST, STRAIGHT_COST, DIAGONAL_COST, STRAIGHT_COST,
+      STRAIGHT_COST, DIAGONAL_COST, STRAIGHT_COST, DIAGONAL_COST};
   std::size_t pending = 1;
   uint32_t d = 0;
   while (pending != 0) {
@@ -887,7 +924,46 @@ void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty,
       --pending;
       const uint32_t x = packed & 0xFFFFU;
       const uint32_t y = packed >> 16U;
-      if ((records[localCell(x, y)].field & FIELD_DISTANCE_MASK) != d) {
+      CellRecord* here = records + localCell(x, y);
+      if ((here->field & FIELD_DISTANCE_MASK) != d) {
+        continue;
+      }
+      if (x >= 1 && x + 1 < width_ && y >= 1 && y + 1 < height_) {
+        // Away from the border of the grid every neighbour lies in the
+        // window, which pads the open cells. A neighbour with a record of
+        // this field is open; only one without is looked up in the
+        // corridor.
+        const std::size_t index = (static_cast<std::size_t>(y) * width_) + x;
+        for (std::size_t k = 0; k < 8; ++k) {
+          const uint32_t nextDistance =
+              std::min(d + WEIGHT[k], FIELD_DISTANCE_MASK);
+          CellRecord& r = here[recordStep[k]];
+          if ((r.field >> FIELD_DISTANCE_BITS) == fieldStamp_) {
+            if ((r.field & FIELD_DISTANCE_MASK) <= nextDistance) {
+              continue;
+            }
+            r.field = stampHigh | nextDistance;
+          } else {
+            const auto nIndex = static_cast<std::size_t>(
+                static_cast<std::ptrdiff_t>(index) + gridStep[k]);
+            if (corridor.test(nIndex)) {
+              continue;
+            }
+            r.field = stampHigh | nextDistance;
+            r.wire = wire != nullptr ? wire[nIndex] : uint16_t{0};
+            r.penalty = statics[nIndex];
+            r.allowed =
+                orthogonal
+                    ? allowedMaskAt(static_cast<uint32_t>(nIndex % width_),
+                                    static_cast<uint32_t>(nIndex / width_),
+                                    nIndex)
+                    : uint8_t{0xFF};
+          }
+          fieldBuckets_[nextDistance % FIELD_BUCKETS].push_back(
+              static_cast<uint32_t>(static_cast<int32_t>(packed) +
+                                    PACKED_STEP[k]));
+          ++pending;
+        }
         continue;
       }
       const uint32_t x0 = (x == 0) ? 0 : x - 1;
@@ -1464,11 +1540,16 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
     boundWindow_ = {};
     while (!open_.empty()) {
       const QueueEntry current = open_.pop();
-      // The next pop's cost is loaded while this one is expanded.
+      // The next pop's cost, and with the interior expansion the records
+      // and the states its moves reach, are loaded while this one is
+      // expanded.
       if (const QueueEntry* next = open_.peek()) {
         const uint32_t nextIndex = stateIndex(next->x, next->y, next->heading);
         if (nextIndex < scratch_.size()) {
           prefetchForWrite(scratch_.costs() + nextIndex);
+          if (interior) {
+            prefetchMoves(nextIndex);
+          }
         }
       }
       const uint32_t currentIndex =
@@ -2008,11 +2089,16 @@ Path DubinsRouter::searchOrthogonal(const RoutingObjective& objective,
     cutOff_ = false;
     while (!open_.empty()) {
       const QueueEntry current = open_.pop();
-      // The next pop's cost is loaded while this one is expanded.
+      // The next pop's cost, and with the interior expansion the records
+      // and the states its moves reach, are loaded while this one is
+      // expanded.
       if (const QueueEntry* next = open_.peek()) {
         const uint32_t nextIndex = stateIndex(next->x, next->y, next->heading);
         if (nextIndex < scratch_.size()) {
           prefetchForWrite(scratch_.costs() + nextIndex);
+          if (interior) {
+            prefetchMoves(nextIndex);
+          }
         }
       }
       const uint32_t currentIndex =

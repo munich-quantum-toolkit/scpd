@@ -541,6 +541,9 @@ private:
   template <bool USE_PENALTY>
   void expandFree(const QueueEntry& current, const RoutingObjective& objective,
                   bool onlyStraight, bool useField);
+  /// Loads ahead the records of the cells the moves of state `index` end on
+  /// and the states they reach, which its expansion reads first.
+  void prefetchMoves(uint32_t index) const;
   /// Sets the offsets of the tables (`TrieNode::linear`,
   /// `TriePrimitive::endLinear` and `endState`, `pathLinear_`) for rows of
   /// `stride` cells.
