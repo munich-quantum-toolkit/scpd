@@ -23,6 +23,7 @@
 #include "mqt-scpd/grid/DistanceTransform.hpp"
 #include "mqt-scpd/grid/GridMetrics.hpp"
 #include "mqt-scpd/grid/PortBands.hpp"
+#include "mqt-scpd/grid/PriceGrid.hpp"
 #include "mqt-scpd/grid/ProfileCuts.hpp"
 #include "mqt-scpd/grid/Rasterize.hpp"
 #include "mqt-scpd/grid/RoutingBottlenecks.hpp"
@@ -1947,7 +1948,7 @@ public:
                  .bendPenalty = tuning.bendPenalty}),
         field_(scene.router, tuning),
         corridor_(scene.router.width, scene.router.height),
-        proximity_(scene.router.cells(), 0),
+        proximity_(scene.router.width, scene.router.height, 0),
         bodies_(scene.router.width, scene.router.height),
         approaches_(scene.router.width, scene.router.height) {
     router_.attachObstacles(&scene_.blocked);
@@ -1959,7 +1960,7 @@ public:
     // wherever there is room for it.
     router_.computeStaticProximity(tuning_.obstacleReach,
                                    tuning_.staticProximityPenalty);
-    router_.attachWireProximity(&proximity_);
+    router_.attachWireProximity(&proximity_.values());
     // The distance field, not the octile distance. It costs a backward
     // Dijkstra over the corridor per search — 15 to 23 % of the time a
     // search takes — and it earns it back on a fenced corridor, where it
@@ -4511,7 +4512,7 @@ public:
             // rather than saved and put back: a grid-sized copy per failed
             // resonator is 24 MB on the 69-qubit chip. The prototype does
             // not restore it either.
-            std::ranges::fill(proximity_, 0);
+            proximity_.fill(0);
             auto again = search(wire, pass.straightStart, true, false);
             std::string saidAgain("no way");
             bool reachedAgain = false;
@@ -26942,7 +26943,7 @@ private:
     // The length-point clearance of the outer routing: see
     // `tuning_.lengthPointRadius`.
     closeLengthBands(wire, {&before, &after}, pass);
-    std::ranges::fill(proximity_, 0);
+    proximity_.fill(0);
     // Under `length_point_soft = "all"` the same bands, priced on the
     // zeroes just laid.
     priceLengthBands(wire, {&before, &after}, pass);
@@ -27729,7 +27730,7 @@ private:
       if (neighbours) {
         fence(wire, {&before, &after});
       }
-      std::ranges::fill(proximity_, 0);
+      proximity_.fill(0);
       if (feedlines) {
         for (const auto& edge : edges_) {
           const auto& other = wires[edge.wire];
@@ -27773,7 +27774,7 @@ private:
     // What the search had, put back.
     buildCorridor(wire, pass.reach);
     fence(wire, {&before, &after});
-    std::ranges::fill(proximity_, 0);
+    proximity_.fill(0);
     constrainByFeedlines(wire, wires, pass);
     return " · in the way: " + blocked;
   }
@@ -29048,7 +29049,7 @@ private:
     // looked at. It is why four sweeps over the prices moved nothing and why
     // a toll of twenty-seven bends a cell left the ways exactly where they
     // were (user, 2026-10-01).
-    router_.attachWireProximity(&proximity_);
+    router_.attachWireProximity(&proximity_.values());
     router_.attachCorridor(&corridor_);
     // The crossing rule does not bind around a resonator's own coupler,
     // where the edges of its chain pin and run beside it on purpose.
@@ -29853,6 +29854,7 @@ private:
     if (maxX < minX || maxY < minY) {
       return;
     }
+    proximity_.mark(minX, minY, maxX, maxY);
     const auto boxW = maxX - minX + 1;
     const auto boxH = maxY - minY + 1;
     // How many of the nested discs each cell of the box lies in: the discs
@@ -30039,7 +30041,7 @@ private:
     const bool proto = feedlinePass_;
 
     const auto price = tuning_.wireProximityPenalty;
-    std::ranges::fill(proximity_, 0);
+    proximity_.fill(0);
     if (proto) {
       const auto lane = laneOf(wires, members, slot);
       if (!lane.rule.empty()) {
@@ -30057,7 +30059,7 @@ private:
       // The outer routing prices the room outside the lane polygon between
       // the two neighbours' ways: the ground first, the lane freed after, so
       // a degenerate polygon leaves everything priced.
-      std::ranges::fill(proximity_, price);
+      proximity_.fill(price);
       fillLane(wire.way, before.way, after.way, price, 0);
       if (searchWanted_) {
         frame_.laneCurrent = wire.way;
@@ -30149,6 +30151,13 @@ private:
     const std::int64_t perpY = dirX;
     const auto width = static_cast<std::int64_t>(scene_.router.width);
     const auto height = static_cast<std::int64_t>(scene_.router.height);
+    // Every strip lies within the run's length and the strip's half width of
+    // the end.
+    const auto span = static_cast<std::int64_t>(length) + half;
+    proximity_.mark(static_cast<std::int64_t>(end.x) - span,
+                    static_cast<std::int64_t>(end.y) - span,
+                    static_cast<std::int64_t>(end.x) + span,
+                    static_cast<std::int64_t>(end.y) + span);
     const auto strip = [&](const std::int64_t cx, const std::int64_t cy) {
       for (std::int64_t t = -half; t <= half; ++t) {
         const auto x = cx + (t * perpX);
@@ -30421,7 +30430,7 @@ private:
     if (polygon.size() < 3) {
       return;
     }
-    std::ranges::fill(proximity_, outside);
+    proximity_.fill(outside);
 
     double minY = polygon.front().second;
     double maxY = minY;
@@ -30436,14 +30445,46 @@ private:
     const auto lastRow = std::min<std::int64_t>(
         height - 1, static_cast<std::int64_t>(std::ceil(maxY)));
 
+    // The edges of the polygon by the rows they may cross: the line through
+    // the middle of a row crosses an edge when it lies at or above one end of
+    // the edge and below the other. The rows of an edge are taken one wider
+    // on either side, and the test of the crossing decides.
+    struct Edge {
+      std::pair<double, double> from;
+      std::pair<double, double> to;
+      std::int64_t first = 0;
+      std::int64_t last = 0;
+    };
+    std::vector<Edge> edges;
+    edges.reserve(polygon.size());
+    for (std::size_t i = 0, j = polygon.size() - 1; i < polygon.size();
+         j = i++) {
+      const auto low = std::min(polygon[i].second, polygon[j].second);
+      const auto high = std::max(polygon[i].second, polygon[j].second);
+      if (low == high) {
+        continue;
+      }
+      edges.push_back(
+          {.from = polygon[i],
+           .to = polygon[j],
+           .first = static_cast<std::int64_t>(std::floor(low - 0.5)),
+           .last = static_cast<std::int64_t>(std::ceil(high - 0.5))});
+    }
+    std::ranges::sort(edges, {}, &Edge::first);
+    std::vector<std::size_t> active;
+    std::size_t entering = 0;
     std::vector<double> crossings;
     for (std::int64_t y = firstRow; y <= lastRow; ++y) {
       const auto scan = static_cast<double>(y) + 0.5;
+      while (entering < edges.size() && edges[entering].first <= y) {
+        active.push_back(entering++);
+      }
+      std::erase_if(
+          active, [&](const std::size_t edge) { return edges[edge].last < y; });
       crossings.clear();
-      for (std::size_t i = 0, j = polygon.size() - 1; i < polygon.size();
-           j = i++) {
-        const auto [xi, yi] = polygon[i];
-        const auto [xj, yj] = polygon[j];
+      for (const auto edge : active) {
+        const auto [xi, yi] = edges[edge].from;
+        const auto [xj, yj] = edges[edge].to;
         if ((yi > scan) != (yj > scan)) {
           crossings.push_back(xi + ((scan - yi) * (xj - xi) / (yj - yi)));
         }
@@ -30455,6 +30496,7 @@ private:
         const auto to = std::min<std::int64_t>(
             width - 1,
             static_cast<std::int64_t>(std::floor(crossings[at + 1] - 0.5)));
+        proximity_.mark(from, y, to, y);
         for (std::int64_t x = from; x <= to; ++x) {
           proximity_[static_cast<std::size_t>((y * width) + x)] = inside;
         }
@@ -30476,6 +30518,13 @@ private:
       return;
     }
     const auto width = static_cast<std::int64_t>(scene_.router.width);
+    const auto reach = static_cast<std::int64_t>(radius);
+    for (const auto& point : way) {
+      proximity_.mark(static_cast<std::int64_t>(point.x) - reach,
+                      static_cast<std::int64_t>(point.y) - reach,
+                      static_cast<std::int64_t>(point.x) + reach,
+                      static_cast<std::int64_t>(point.y) + reach);
+    }
     alongDisc(way, stencilFor(radius),
               [&](const std::int64_t x, const std::int64_t y) {
                 auto& cell =
@@ -30536,6 +30585,7 @@ private:
     minY = std::max<std::int64_t>(0, minY - r);
     maxX = std::min<std::int64_t>(width - 1, maxX + r);
     maxY = std::min<std::int64_t>(height - 1, maxY + r);
+    proximity_.mark(minX, minY, maxX, maxY);
     const auto boxW = static_cast<std::uint32_t>(maxX - minX + 1);
     const auto boxH = static_cast<std::uint32_t>(maxY - minY + 1);
     const auto cells = static_cast<std::size_t>(boxW) * boxH;
@@ -30644,7 +30694,7 @@ private:
   /// by.
   void priceRoom() {
     const auto price = tuning_.wireProximityPenalty;
-    std::ranges::fill(proximity_, price);
+    proximity_.fill(price);
     if (price == 0) {
       return;
     }
@@ -30743,6 +30793,7 @@ private:
     }
     chamfer(middle_, true);
 
+    proximity_.mark(lowX + 1, lowY + 1, highX - 1, highY - 1);
     for (std::int64_t y = lowY + 1; y < highY; ++y) {
       for (std::int64_t x = lowX + 1; x < highX; ++x) {
         const auto cell = static_cast<std::size_t>((y * width) + x);
@@ -31751,7 +31802,7 @@ private:
   routing::DubinsRouter router_;
   Field field_;
   grid::BitGrid corridor_;
-  std::vector<std::uint16_t> proximity_;
+  grid::PriceGrid proximity_;
   /// The cells of the box of the corridor being built, a byte each, with a
   /// border of closed cells round them (`walkBand`).
   std::vector<std::uint8_t> band_;
