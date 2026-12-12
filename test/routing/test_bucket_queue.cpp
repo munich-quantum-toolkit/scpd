@@ -13,7 +13,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <map>
 #include <random>
 #include <vector>
 
@@ -131,6 +133,70 @@ TEST(BucketQueue, PeekLooksAheadOnceTheScanPositionIsOnTheBucket) {
   EXPECT_EQ(queue.peek()->payload, 1U);
   EXPECT_EQ(queue.pop().payload, 1U);
   EXPECT_EQ(queue.pop().payload, 3U);
+}
+
+/// Pushes and pops at random and checks every pop against a model: the
+/// lowest priority first, the last pushed first within it, and a priority
+/// below the last one popped taken as that one. Most priorities lie near the
+/// last pop, some many fine blocks ahead.
+template <uint32_t FINE_SIZE>
+void expectTheModelOrder(const std::uint32_t seed, const uint32_t reach) {
+  BucketQueue<Entry, FINE_SIZE> queue;
+  std::map<uint32_t, std::vector<uint32_t>> model;
+  std::mt19937 rng(seed);
+  std::uniform_int_distribution<uint32_t> percent(0, 99);
+  std::uniform_int_distribution<uint32_t> near(0, reach - 1);
+  std::uniform_int_distribution<uint32_t> far(0, (20 * reach) - 1);
+  uint32_t last = 0;
+  uint32_t payload = 0;
+  std::size_t held = 0;
+  const auto popOne = [&] {
+    const auto lowest = model.begin();
+    const uint32_t expected = lowest->second.back();
+    last = lowest->first;
+    lowest->second.pop_back();
+    if (lowest->second.empty()) {
+      model.erase(lowest);
+    }
+    --held;
+    EXPECT_EQ(queue.pop().payload, expected);
+  };
+  for (int round = 0; round < 3; ++round) {
+    for (int step = 0; step < 50'000; ++step) {
+      if (model.empty() || percent(rng) < 55) {
+        uint32_t f = last + (percent(rng) < 2 ? far(rng) : near(rng));
+        if (percent(rng) == 0 && last > 10) {
+          f = last - 5;
+        }
+        queue.push({.f = f, .payload = payload}, f);
+        model[std::max(f, last)].push_back(payload);
+        ++payload;
+        ++held;
+      } else {
+        popOne();
+      }
+      ASSERT_EQ(queue.size(), held);
+    }
+    if (round == 1) {
+      queue.clear();
+      model.clear();
+      last = 0;
+      held = 0;
+      continue;
+    }
+    while (!model.empty()) {
+      popOne();
+    }
+    EXPECT_TRUE(queue.empty());
+  }
+}
+
+TEST(BucketQueue, InterleavedPushesAndPopsFollowTheModel) {
+  for (const std::uint32_t seed : {1U, 2U, 3U}) {
+    SCOPED_TRACE(seed);
+    expectTheModelOrder<128>(seed, 300);
+    expectTheModelOrder<1024>(seed, 3000);
+  }
 }
 
 } // namespace

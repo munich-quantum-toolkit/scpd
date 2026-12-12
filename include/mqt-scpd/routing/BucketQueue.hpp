@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -25,16 +26,21 @@ namespace mqt::scpd::routing {
 ///
 /// Two levels of buckets: the fine level holds one aligned block of
 /// FINE_SIZE consecutive priorities, one bucket per priority, and the coarse
-/// level holds every block above it, one bucket per block. A pop takes the
-/// last entry of the lowest non-empty fine bucket; when the fine block is
-/// exhausted, the next non-empty coarse block is moved into it. Every level
-/// keeps a bitmask of its non-empty buckets, so the next bucket is found by
-/// counting trailing zeros rather than by scanning.
+/// level holds every block above it, one bucket per block. When the fine
+/// block is exhausted, the next non-empty coarse block moves into it: a
+/// counting sort puts its entries into one array in the order of their
+/// priorities, and each fine bucket takes its range of that array. An entry
+/// pushed into the fine block after that goes onto the stack of its bucket.
+/// A pop takes the last entry of the lowest non-empty fine bucket: the top of
+/// its stack, else the last entry of its range. Every level keeps a bitmask
+/// of its non-empty buckets, so the next bucket is found by counting trailing
+/// zeros rather than by scanning.
 ///
 /// Each fine bucket holds exactly one priority, so the pops come out in
-/// ascending order. The span of the priorities held at one time must stay
-/// below FINE_SIZE times COARSE_SIZE. The entry type carries its own priority
-/// in a member named f.
+/// ascending order; within one priority, the last entry pushed comes out
+/// first. The span of the priorities held at one time must stay below
+/// FINE_SIZE times COARSE_SIZE. The entry type carries its own priority in a
+/// member named f.
 template <typename Entry, uint32_t FINE_SIZE = 1024,
           uint32_t COARSE_SIZE = 1024>
 class BucketQueue {
@@ -50,12 +56,30 @@ class BucketQueue {
   static constexpr uint32_t COARSE_WORDS = COARSE_SIZE / 64;
 
 public:
-  BucketQueue() : fine_(FINE_SIZE), coarse_(COARSE_SIZE) {}
+  BucketQueue() : stacks_(FINE_SIZE), coarse_(COARSE_SIZE) {}
 
   /// Remove every entry. The buckets keep their capacity.
   void clear() {
-    clearLevel(fine_, fineMask_);
-    clearLevel(coarse_, coarseMask_);
+    for (std::size_t w = 0; w < FINE_WORDS; ++w) {
+      uint64_t bits = fineMask_[w];
+      while (bits != 0) {
+        const auto index =
+            (w << 6U) | static_cast<uint32_t>(std::countr_zero(bits));
+        stacks_[index].clear();
+        rangeEnd_[index] = rangeBegin_[index];
+        bits &= bits - 1;
+      }
+      fineMask_[w] = 0;
+    }
+    for (std::size_t w = 0; w < COARSE_WORDS; ++w) {
+      uint64_t bits = coarseMask_[w];
+      while (bits != 0) {
+        coarse_[(w << 6U) | static_cast<uint32_t>(std::countr_zero(bits))]
+            .clear();
+        bits &= bits - 1;
+      }
+      coarseMask_[w] = 0;
+    }
     size_ = 0;
     currentMin_ = 0;
   }
@@ -69,7 +93,7 @@ public:
     }
     if ((priority / FINE_SIZE) == (currentMin_ / FINE_SIZE)) {
       const uint32_t index = priority & FINE_MASK;
-      fine_[index].push_back(std::move(entry));
+      stacks_[index].push_back(std::move(entry));
       fineMask_[index >> 6U] |= (uint64_t{1} << (index & 63U));
     } else {
       const uint32_t index = (priority / FINE_SIZE) & COARSE_MASK;
@@ -83,10 +107,22 @@ public:
   Entry pop() {
     while (true) {
       const uint32_t index = currentMin_ & FINE_MASK;
-      if (!fine_[index].empty()) {
-        Entry entry = std::move(fine_[index].back());
-        fine_[index].pop_back();
-        if (fine_[index].empty()) {
+      auto& stack = stacks_[index];
+      if (!stack.empty()) {
+        Entry entry = std::move(stack.back());
+        stack.pop_back();
+        if (stack.empty() && rangeEnd_[index] == rangeBegin_[index]) {
+          fineMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
+        }
+        --size_;
+        if (entry.f > currentMin_) {
+          currentMin_ = entry.f;
+        }
+        return entry;
+      }
+      if (rangeEnd_[index] != rangeBegin_[index]) {
+        Entry entry = std::move(sorted_[--rangeEnd_[index]]);
+        if (rangeEnd_[index] == rangeBegin_[index]) {
           fineMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
         }
         --size_;
@@ -113,8 +149,14 @@ public:
   /// The entry the next pop returns, when it lies in the fine bucket at the
   /// scan position; otherwise nothing. Lets a search prefetch its node data.
   [[nodiscard]] const Entry* peek() const {
-    const auto& bucket = fine_[currentMin_ & FINE_MASK];
-    return bucket.empty() ? nullptr : &bucket.back();
+    const uint32_t index = currentMin_ & FINE_MASK;
+    const auto& stack = stacks_[index];
+    if (!stack.empty()) {
+      return &stack.back();
+    }
+    return rangeEnd_[index] != rangeBegin_[index]
+               ? &sorted_[rangeEnd_[index] - 1]
+               : nullptr;
   }
 
   [[nodiscard]] bool empty() const { return size_ == 0; }
@@ -139,21 +181,10 @@ private:
     }
   }
 
-  template <typename Mask>
-  static void clearLevel(std::vector<std::vector<Entry>>& level, Mask& mask) {
-    for (std::size_t w = 0; w < mask.size(); ++w) {
-      uint64_t bits = mask[w];
-      while (bits != 0) {
-        level[(w << 6U) | static_cast<uint32_t>(std::countr_zero(bits))]
-            .clear();
-        bits &= bits - 1;
-      }
-      mask[w] = 0;
-    }
-  }
-
   /// Move the next non-empty coarse block into the fine level and set the
-  /// scan position to its start. False when nothing is left.
+  /// scan position to its start. False when nothing is left. The fine level
+  /// is empty here: a push lands at or above the scan position, and the scan
+  /// moves on only past empty buckets.
   bool refillFine() {
     const uint32_t currentBlock = currentMin_ / FINE_SIZE;
     const uint32_t start = (currentBlock + 1) & COARSE_MASK;
@@ -168,19 +199,51 @@ private:
       }
       block = currentBlock + 1 + (COARSE_SIZE - start) + index;
     }
-    for (auto& entry : coarse_[index]) {
-      const uint32_t bucket = entry.f & FINE_MASK;
-      fine_[bucket].push_back(std::move(entry));
-      fineMask_[bucket >> 6U] |= (uint64_t{1} << (bucket & 63U));
+    // A counting sort by priority, stable, so that the entries of one
+    // priority keep the order in which they were pushed.
+    auto& source = coarse_[index];
+    if (sorted_.size() < source.size()) {
+      sorted_.resize(source.size());
     }
-    coarse_[index].clear();
+    uint32_t low = FINE_SIZE;
+    uint32_t high = 0;
+    for (const auto& entry : source) {
+      const uint32_t bucket = entry.f & FINE_MASK;
+      ++tally_[bucket];
+      low = std::min(low, bucket);
+      high = std::max(high, bucket);
+    }
+    uint32_t at = 0;
+    for (uint32_t bucket = low; bucket <= high; ++bucket) {
+      const uint32_t count = tally_[bucket];
+      tally_[bucket] = 0;
+      rangeBegin_[bucket] = at;
+      rangeEnd_[bucket] = at;
+      if (count != 0) {
+        fineMask_[bucket >> 6U] |= (uint64_t{1} << (bucket & 63U));
+      }
+      at += count;
+    }
+    for (auto& entry : source) {
+      const uint32_t bucket = entry.f & FINE_MASK;
+      sorted_[rangeEnd_[bucket]++] = std::move(entry);
+    }
+    source.clear();
     coarseMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
     currentMin_ = block * FINE_SIZE;
     return true;
   }
 
-  std::vector<std::vector<Entry>> fine_;
+  /// The entries pushed into the fine block, one stack per priority.
+  std::vector<std::vector<Entry>> stacks_;
   std::vector<std::vector<Entry>> coarse_;
+  /// The entries of the coarse block that moved in last, sorted by priority;
+  /// a fine bucket's range is [rangeBegin_, rangeEnd_).
+  std::vector<Entry> sorted_;
+  std::array<uint32_t, FINE_SIZE> rangeBegin_{};
+  std::array<uint32_t, FINE_SIZE> rangeEnd_{};
+  /// The counts of the counting sort; all zero between two moves.
+  std::array<uint32_t, FINE_SIZE> tally_{};
   std::array<uint64_t, FINE_WORDS> fineMask_{};
   std::array<uint64_t, COARSE_WORDS> coarseMask_{};
   uint32_t currentMin_ = 0;
