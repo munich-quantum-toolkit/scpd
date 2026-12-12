@@ -33,6 +33,15 @@ and `"searches"` for the ways the stage drew wire by wire. The blind repair now
 runs as many trials at once as `threads` allows (`greedy_repair_workers = 0`); a
 configuration that set `greedy_repair_workers` keeps its number.
 
+### The refinement band of the Final stage
+
+The two refinements of the Final stage now search a wire within twice its last
+move plus `[stages.final] refinement_band_margin` wire spacings after the wire's
+first search of a pass, `1` by default, and in the whole band again only when
+the way found reaches the edge of that narrower band or none is found. This
+draws other ways than the whole band did; set `refinement_band_margin = 0` for
+the ways the refinements drew before.
+
 ### Routing a chip
 
 A run now goes on from the corridors to the two routing stages, `detail` and

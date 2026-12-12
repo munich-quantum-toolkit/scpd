@@ -214,6 +214,9 @@ inline Benchmark load(const std::string& chip, const std::string& resonator,
   config.stages->final->refinement_corridor_spacings =
       readScalar(configText, "refinement_corridor_spacings",
                  config.stages->final->refinement_corridor_spacings);
+  config.stages->final->refinement_band_margin =
+      readScalar(configText, "refinement_band_margin",
+                 config.stages->final->refinement_band_margin);
   // The repair's budget as the benchmark ships it, so that the pipeline
   // tests run the repair the CLI runs: at the schema's 100 the Final suites
   // over every chip ran the blind repair for hours (handover-chain-astar,

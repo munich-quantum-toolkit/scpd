@@ -1751,6 +1751,38 @@ TEST(FinalRouter, TheChainBoundDefaultsToTheStubBound) {
   }));
 }
 
+/// After a wire's first refinement search of a pass, a round searches the
+/// wire within twice its last move plus `refinement_band_margin` and says how
+/// many wires it searched so; `0` searches the whole band in every round. The
+/// chip is drawn whole either way.
+TEST(FinalRouter, TheRefinementSearchesWithinTheLastMoveUnlessTheMarginIsZero) {
+  for (const std::uint32_t margin : {1U, 0U}) {
+    auto benchmark = fourQubit();
+    finalParamsOf(benchmark).refinement_band_margin = margin;
+    const auto planned = plan(benchmark);
+    std::vector<std::string> lines;
+    const auto routing = finalRouters().make("dubins")->run(
+        benchmark.chip, planned.capacity, planned.global, planned.assignment,
+        planned.detail, benchmark.config, linesInto(lines));
+
+    EXPECT_EQ(std::ranges::any_of(
+                  lines,
+                  [](const std::string& line) {
+                    return line.find("searched within their last move") !=
+                           std::string::npos;
+                  }),
+              margin != 0)
+        << "margin " << margin;
+    for (const auto* list :
+         {&routing.wires, &routing.inner, &routing.feedlines}) {
+      for (const auto& wire : *list) {
+        EXPECT_EQ(static_cast<std::uint8_t>(wire->verdict), 0)
+            << "margin " << margin;
+      }
+    }
+  }
+}
+
 /// A coupler session holds the stage after its coupler insertion. A coupler
 /// moved to another option stands on it, its two feedline edges are drawn
 /// again, and the capacity graph is analysed on the chip as it stands.

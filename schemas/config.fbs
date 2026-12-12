@@ -841,6 +841,16 @@ table FinalParams {
   /// takes the smallest that keeps two blocks of one turn apart, and a
   /// smaller one is raised to it.
   block_size: uint32 = 0;
+  /// The band a refinement round searches a wire in after the wire's first
+  /// search of the pass, as a margin in wire spacings: twice the move that
+  /// search made plus the margin, and at least twice the margin, within the
+  /// band of `refinement_corridor_spacings`. A wire that moves little is
+  /// searched in a band a fraction of the whole, which costs a fraction of
+  /// the search. A way that reaches the edge of the narrowed band, and a
+  /// search that finds none, is searched again in the whole band; the room
+  /// price is priced on the whole band either way. Zero searches the whole
+  /// band in every round.
+  refinement_band_margin: uint32 = 1;
 }
 
 /// How the mixed-integer programs of the planning stages are solved.

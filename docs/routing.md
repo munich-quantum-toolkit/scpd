@@ -122,8 +122,12 @@ the length-point bands off.
 `refinement_rounds` rounds with a price on the room it leaves, so that a wire
 with room to spare moves into the middle of it. The band is
 `refinement_corridor_spacings` wire spacings, `fence_pairs` ring neighbours to
-either side are hard, and nothing is ripped up. A way is taken only when the
-wire's conflicts do not rise.
+either side are hard, and nothing is ripped up. After a wire's first search of a
+pass, a round searches the wire within twice its last move plus
+`refinement_band_margin` wire spacings, and in the whole band again when the way
+found reaches the edge of that narrower band or when none is found; the room is
+priced on the whole band either way. A way is taken only when the wire's
+conflicts do not rise.
 
 **Feedline insertion.** One coupler per drawn resonator, and the feedline chains
 through them. The next section describes it in depth.
@@ -747,6 +751,7 @@ The routing passes:
 | `corridor_spacings`             | `11`      | The band to either side of its way a ring wire may move in, in wire spacings                                         |
 | `inner_corridor_spacings`       | `11`      | The same for the inner circuit                                                                                       |
 | `refinement_corridor_spacings`  | `6`       | The band of both refinements, in wire spacings; `0` takes `corridor_spacings`                                        |
+| `refinement_band_margin`        | `1`       | A later refinement search's band: twice the wire's last move plus this margin, in spacings; `0` keeps the whole band |
 | `rounds`                        | `30`      | The most sweeps of the outer routing and the feedline routing                                                        |
 | `inner_rounds`                  | `4`       | The most sweeps of the inner routing                                                                                 |
 | `max_relaxation`                | `10`      | How many neighbouring wires a wire without a way may let go of                                                       |

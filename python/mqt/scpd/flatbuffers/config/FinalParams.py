@@ -1565,8 +1565,24 @@ class FinalParams(object):
             return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
         return 0
 
+    # The band a refinement round searches a wire in after the wire's first
+    # search of the pass, as a margin in wire spacings: twice the move that
+    # search made plus the margin, and at least twice the margin, within the
+    # band of `refinement_corridor_spacings`. A wire that moves little is
+    # searched in a band a fraction of the whole, which costs a fraction of
+    # the search. A way that reaches the edge of the narrowed band, and a
+    # search that finds none, is searched again in the whole band; the room
+    # price is priced on the whole band either way. Zero searches the whole
+    # band in every round.
+    # FinalParams
+    def RefinementBandMargin(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(298))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
+        return 1
+
 def FinalParamsStart(builder: flatbuffers.Builder):
-    builder.StartObject(147)
+    builder.StartObject(148)
 
 def Start(builder: flatbuffers.Builder):
     FinalParamsStart(builder)
@@ -2453,6 +2469,12 @@ def FinalParamsAddBlockSize(builder: flatbuffers.Builder, blockSize: int):
 def AddBlockSize(builder: flatbuffers.Builder, blockSize: int):
     FinalParamsAddBlockSize(builder, blockSize)
 
+def FinalParamsAddRefinementBandMargin(builder: flatbuffers.Builder, refinementBandMargin: int):
+    builder.PrependUint32Slot(147, refinementBandMargin, 1)
+
+def AddRefinementBandMargin(builder: flatbuffers.Builder, refinementBandMargin: int):
+    FinalParamsAddRefinementBandMargin(builder, refinementBandMargin)
+
 def FinalParamsEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()
 
@@ -2612,6 +2634,7 @@ class FinalParamsT(object):
         ripupSchedule = None,
         refinementSchedule = None,
         blockSize = 0,
+        refinementBandMargin = 1,
     ):
         self.router = router  # type: Optional[str]
         self.corridorSpacings = corridorSpacings  # type: int
@@ -2760,6 +2783,7 @@ class FinalParamsT(object):
         self.ripupSchedule = ripupSchedule  # type: Optional[str]
         self.refinementSchedule = refinementSchedule  # type: Optional[str]
         self.blockSize = blockSize  # type: int
+        self.refinementBandMargin = refinementBandMargin  # type: int
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -2953,6 +2977,7 @@ class FinalParamsT(object):
         if self.refinementSchedule is not None:
             self.refinementSchedule = self.refinementSchedule.decode('utf-8')
         self.blockSize = finalParams.BlockSize()
+        self.refinementBandMargin = finalParams.RefinementBandMargin()
 
     # FinalParamsT
     def Pack(self, builder):
@@ -3140,5 +3165,6 @@ class FinalParamsT(object):
         if self.refinementSchedule is not None:
             FinalParamsAddRefinementSchedule(builder, refinementSchedule)
         FinalParamsAddBlockSize(builder, self.blockSize)
+        FinalParamsAddRefinementBandMargin(builder, self.refinementBandMargin)
         finalParams = FinalParamsEnd(builder)
         return finalParams

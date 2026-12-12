@@ -403,6 +403,15 @@ releases may include breaking changes.
   from 419 s to 343 s, 57q from 473 s to 365 s and 69q from 1327 s to 1093 s,
   with the same output byte for byte on every one of them ([#XXX])
   ([**@FeldmeierMichael**])
+- ⚡ Add `[stages.final] refinement_band_margin`, `1` by default: after a wire's
+  first refinement search of a pass, a refinement round searches the wire within
+  twice its last move plus the margin, in wire spacings, and in the whole band
+  again only when the way found reaches the edge of that narrower band or none
+  is found. The room is priced on the whole band either way, so a wire that
+  moves little, as most do after the first round, is searched in a fraction of
+  its band at a fraction of the cost. Both refinements draw other ways than with
+  the whole band; `0` keeps the whole band in every round ([#XXX])
+  ([**@FeldmeierMichael**])
 - 🔧 The `standing` local check of a chain and the window check of the local SAT
   benchmark no longer route the terminal edges of the other chains: they only
   name the mouths between the chains (`SlotGraph::Wire::standing`); in the

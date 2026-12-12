@@ -1337,6 +1337,7 @@ struct FinalParamsT : public ::flatbuffers::NativeTable {
   std::string ripup_schedule{};
   std::string refinement_schedule{};
   uint32_t block_size = 0;
+  uint32_t refinement_band_margin = 1;
 };
 
 /// What the Final stage is allowed to do.
@@ -1501,7 +1502,8 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_THREADS = 290,
     VT_RIPUP_SCHEDULE = 292,
     VT_REFINEMENT_SCHEDULE = 294,
-    VT_BLOCK_SIZE = 296
+    VT_BLOCK_SIZE = 296,
+    VT_REFINEMENT_BAND_MARGIN = 298
   };
   /// The implementation, by the name it is registered under.
   const ::flatbuffers::String *router() const {
@@ -2446,6 +2448,18 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   uint32_t block_size() const {
     return GetField<uint32_t>(VT_BLOCK_SIZE, 0);
   }
+  /// The band a refinement round searches a wire in after the wire's first
+  /// search of the pass, as a margin in wire spacings: twice the move that
+  /// search made plus the margin, and at least twice the margin, within the
+  /// band of `refinement_corridor_spacings`. A wire that moves little is
+  /// searched in a band a fraction of the whole, which costs a fraction of
+  /// the search. A way that reaches the edge of the narrowed band, and a
+  /// search that finds none, is searched again in the whole band; the room
+  /// price is priced on the whole band either way. Zero searches the whole
+  /// band in every round.
+  uint32_t refinement_band_margin() const {
+    return GetField<uint32_t>(VT_REFINEMENT_BAND_MARGIN, 1);
+  }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
     return VerifyTableStart(verifier) &&
@@ -2608,6 +2622,7 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            VerifyOffset(verifier, VT_REFINEMENT_SCHEDULE) &&
            verifier.VerifyString(refinement_schedule()) &&
            VerifyField<uint32_t>(verifier, VT_BLOCK_SIZE, 4) &&
+           VerifyField<uint32_t>(verifier, VT_REFINEMENT_BAND_MARGIN, 4) &&
            verifier.EndTable();
   }
   FinalParamsT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -3060,6 +3075,9 @@ struct FinalParamsBuilder {
   void add_block_size(uint32_t block_size) {
     fbb_.AddElement<uint32_t>(FinalParams::VT_BLOCK_SIZE, block_size, 0);
   }
+  void add_refinement_band_margin(uint32_t refinement_band_margin) {
+    fbb_.AddElement<uint32_t>(FinalParams::VT_REFINEMENT_BAND_MARGIN, refinement_band_margin, 1);
+  }
   explicit FinalParamsBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
     start_ = fbb_.StartTable();
@@ -3219,7 +3237,8 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(
     uint32_t threads = 0,
     ::flatbuffers::Offset<::flatbuffers::String> ripup_schedule = 0,
     ::flatbuffers::Offset<::flatbuffers::String> refinement_schedule = 0,
-    uint32_t block_size = 0) {
+    uint32_t block_size = 0,
+    uint32_t refinement_band_margin = 1) {
   FinalParamsBuilder builder_(_fbb);
   builder_.add_launcher_escape_cells(launcher_escape_cells);
   builder_.add_capacity_escape_cells(capacity_escape_cells);
@@ -3250,6 +3269,7 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(
   builder_.add_static_proximity_penalty_norm(static_proximity_penalty_norm);
   builder_.add_wire_proximity_penalty_norm(wire_proximity_penalty_norm);
   builder_.add_bend_penalty_norm(bend_penalty_norm);
+  builder_.add_refinement_band_margin(refinement_band_margin);
   builder_.add_block_size(block_size);
   builder_.add_refinement_schedule(refinement_schedule);
   builder_.add_ripup_schedule(ripup_schedule);
@@ -3524,7 +3544,8 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParamsDirect(
     uint32_t threads = 0,
     const char *ripup_schedule = nullptr,
     const char *refinement_schedule = nullptr,
-    uint32_t block_size = 0) {
+    uint32_t block_size = 0,
+    uint32_t refinement_band_margin = 1) {
   auto router__ = router ? _fbb.CreateString(router) : 0;
   auto coupler_offsets__ = coupler_offsets ? _fbb.CreateString(coupler_offsets) : 0;
   auto jog_options__ = jog_options ? _fbb.CreateString(jog_options) : 0;
@@ -3685,7 +3706,8 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParamsDirect(
       threads,
       ripup_schedule__,
       refinement_schedule__,
-      block_size);
+      block_size,
+      refinement_band_margin);
 }
 
 ::flatbuffers::Offset<FinalParams> CreateFinalParams(::flatbuffers::FlatBufferBuilder &_fbb, const FinalParamsT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -5041,7 +5063,8 @@ inline bool operator==(const FinalParamsT &lhs, const FinalParamsT &rhs) {
       (lhs.threads == rhs.threads) &&
       (lhs.ripup_schedule == rhs.ripup_schedule) &&
       (lhs.refinement_schedule == rhs.refinement_schedule) &&
-      (lhs.block_size == rhs.block_size);
+      (lhs.block_size == rhs.block_size) &&
+      (lhs.refinement_band_margin == rhs.refinement_band_margin);
 }
 
 inline bool operator!=(const FinalParamsT &lhs, const FinalParamsT &rhs) {
@@ -5205,6 +5228,7 @@ inline void FinalParams::UnPackTo(FinalParamsT *_o, const ::flatbuffers::resolve
   { auto _e = ripup_schedule(); if (_e) _o->ripup_schedule = _e->str(); }
   { auto _e = refinement_schedule(); if (_e) _o->refinement_schedule = _e->str(); }
   { auto _e = block_size(); _o->block_size = _e; }
+  { auto _e = refinement_band_margin(); _o->refinement_band_margin = _e; }
 }
 
 inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(::flatbuffers::FlatBufferBuilder &_fbb, const FinalParamsT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -5362,6 +5386,7 @@ inline ::flatbuffers::Offset<FinalParams> FinalParams::Pack(::flatbuffers::FlatB
   auto _ripup_schedule = _o->ripup_schedule.empty() ? 0 : _fbb.CreateString(_o->ripup_schedule);
   auto _refinement_schedule = _o->refinement_schedule.empty() ? 0 : _fbb.CreateString(_o->refinement_schedule);
   auto _block_size = _o->block_size;
+  auto _refinement_band_margin = _o->refinement_band_margin;
   return mqt::scpd::flatbuffers::config::CreateFinalParams(
       _fbb,
       _router,
@@ -5510,7 +5535,8 @@ inline ::flatbuffers::Offset<FinalParams> FinalParams::Pack(::flatbuffers::FlatB
       _threads,
       _ripup_schedule,
       _refinement_schedule,
-      _block_size);
+      _block_size,
+      _refinement_band_margin);
 }
 
 
@@ -6189,6 +6215,7 @@ inline const ::flatbuffers::TypeTable *FinalParamsTypeTable() {
     { ::flatbuffers::ET_UINT, 0, -1 },
     { ::flatbuffers::ET_STRING, 0, -1 },
     { ::flatbuffers::ET_STRING, 0, -1 },
+    { ::flatbuffers::ET_UINT, 0, -1 },
     { ::flatbuffers::ET_UINT, 0, -1 }
   };
   static const char * const names[] = {
@@ -6338,10 +6365,11 @@ inline const ::flatbuffers::TypeTable *FinalParamsTypeTable() {
     "threads",
     "ripup_schedule",
     "refinement_schedule",
-    "block_size"
+    "block_size",
+    "refinement_band_margin"
   };
   static const ::flatbuffers::TypeTable tt = {
-    ::flatbuffers::ST_TABLE, 147, type_codes, nullptr, nullptr, nullptr, names
+    ::flatbuffers::ST_TABLE, 148, type_codes, nullptr, nullptr, nullptr, names
   };
   return &tt;
 }

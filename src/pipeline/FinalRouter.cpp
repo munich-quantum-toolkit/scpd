@@ -112,6 +112,9 @@ using routing::RoutingObjective;
 
 /// No wire holds this cell.
 constexpr std::uint32_t NO_OWNER = std::numeric_limits<std::uint32_t>::max();
+/// A wire whose last refinement search of the pass is unknown or found
+/// nothing (`Wire::lastMove`).
+constexpr std::uint32_t NO_MOVE = std::numeric_limits<std::uint32_t>::max();
 
 /// The bend radius of the primitives, in cells.
 ///
@@ -186,6 +189,10 @@ struct Tuning {
   std::uint32_t reach = 0;
   /// The same for both refinements: `refinement_corridor_spacings`.
   std::uint32_t refinementReach = 0;
+  /// The margin of the band a refinement search after a wire's first is
+  /// narrowed to, in cells; zero for the whole band every time
+  /// (`refinement_band_margin`).
+  std::uint32_t refinementBandMargin = 0;
   std::uint32_t innerReach = 0;
   std::uint32_t rounds = 0;
   std::uint32_t innerRounds = 0;
@@ -803,6 +810,8 @@ snapShiftsOf(const std::string& text, std::vector<std::int32_t> fallback) {
           ? tuning.reach
           : std::max(1U,
                      params.refinement_corridor_spacings * tuning.clearance);
+  tuning.refinementBandMargin =
+      params.refinement_band_margin * tuning.clearance;
   tuning.innerReach =
       std::max(1U, params.inner_corridor_spacings * tuning.clearance);
   tuning.rounds = std::max(1U, params.rounds);
@@ -1651,6 +1660,12 @@ struct Wire {
   /// The sweep and the round, one based, in which the wire found no way at
   /// any level of the relaxation; 0 for none.
   std::uint64_t relaxedOut = 0;
+  /// How far the wire's last refinement search of the pass running now
+  /// moved it: the most steps of the band any cell of the way it found lay
+  /// from the way it had; `NO_MOVE` before its first search of the pass and
+  /// after one that found nothing. The band of its next search is sized by
+  /// it (`refinement_band_margin`).
+  std::uint32_t lastMove = NO_MOVE;
   /// The sweep and the round, one based, in which the wire's turn put a new
   /// meander into its way; 0 when its way carries none put in by its last
   /// turn. With it, the box of that meander, the other placements the
@@ -2210,6 +2225,7 @@ public:
                 {"reach", tuning_.reach},
                 {"innerReach", tuning_.innerReach},
                 {"refinementReach", tuning_.refinementReach},
+                {"refinementBandMargin", tuning_.refinementBandMargin},
                 {"wirePrice", tuning_.wireProximityPenalty},
                 {"obstaclePrice", tuning_.staticProximityPenalty},
                 {"obstacleReach", tuning_.obstacleReach},
@@ -2754,6 +2770,7 @@ public:
     out.put(static_cast<std::uint8_t>(wire.tooLong));
     out.put(static_cast<std::uint8_t>(wire.ripped));
     out.put(wire.relaxedOut);
+    out.put(wire.lastMove);
     out.put(wire.meanderRound);
     out.put(wire.meanderBox);
     out.put(static_cast<std::uint64_t>(wire.meanderAlternatives.size()));
@@ -2775,7 +2792,7 @@ public:
         a.placed != b.placed || a.endsOnly != b.endsOnly ||
         a.tooShort != b.tooShort || a.tooLong != b.tooLong ||
         a.ripped != b.ripped || a.relaxedOut != b.relaxedOut ||
-        a.meanderRound != b.meanderRound ||
+        a.lastMove != b.lastMove || a.meanderRound != b.meanderRound ||
         !sameBox(a.meanderBox, b.meanderBox) ||
         a.meanderBare != b.meanderBare ||
         a.meanderAlternatives.size() != b.meanderAlternatives.size()) {
@@ -2813,6 +2830,7 @@ public:
     wire.tooLong = in.get<std::uint8_t>() != 0;
     wire.ripped = in.get<std::uint8_t>() != 0;
     wire.relaxedOut = in.get<std::uint64_t>();
+    wire.lastMove = in.get<std::uint32_t>();
     wire.meanderRound = in.get<std::uint64_t>();
     wire.meanderBox = in.get<routing::CellBox>();
     wire.meanderAlternatives.resize(
@@ -4324,6 +4342,12 @@ public:
     // resonator that has reached it rolls back onto a way that is still at
     // its length, so a second search buys nothing.
     std::vector<std::uint8_t> fitted(wires.size(), 0);
+    // The move of a wire's last search in this pass (`Wire::lastMove`),
+    // which sizes the band of its next, begins unknown.
+    for (const auto member : members) {
+      wires[member].lastMove = NO_MOVE;
+    }
+    bandDepthWanted_ = tuning_.refinementBandMargin != 0;
     ++sweepSerial_;
     for (std::uint32_t round = 0; round < pass.rounds; ++round) {
       std::uint32_t fallbacksTried = 0;
@@ -4332,6 +4356,11 @@ public:
       // (`length_point_soft = "fallback"`), and how many found a way.
       std::uint32_t bandFallbacksTried = 0;
       std::uint32_t bandFallbacksFound = 0;
+      // The searches within the move of the wire's last search
+      // (`refinement_band_margin`), and how many of them searched
+      // the whole band again.
+      std::uint32_t narrowedSearches = 0;
+      std::uint32_t widenedSearches = 0;
       const bool forward = (round % 2) == 0;
       frame_.pass = passTag(pass.name);
       frame_.round = round;
@@ -4399,7 +4428,25 @@ public:
         frame_.ripped.clear();
         // Priced by the room, not by a lane.
         frame_.clearLane();
-        auto found = search(wire, pass.straightStart, true, !lengthensIn(wire));
+        // Within the move the wire's last search of the pass made, under
+        // `refinement_band_margin`: the band is narrowed to it and
+        // widened again when the way found reaches its edge or there is
+        // none. The room is priced on the whole band either way.
+        const auto limit = narrowReachOf(wire);
+        Path found;
+        if (limit < lastReach_) {
+          ++narrowedSearches;
+          narrowBand(limit);
+          found = search(wire, pass.straightStart, true, !lengthensIn(wire));
+          widenBand();
+          if (found.empty() || moveOf(found) + 1 >= limit) {
+            ++widenedSearches;
+            found = search(wire, pass.straightStart, true, !lengthensIn(wire));
+          }
+        } else {
+          found = search(wire, pass.straightStart, true, !lengthensIn(wire));
+        }
+        wire.lastMove = found.empty() ? NO_MOVE : moveOf(found);
         // Under `length_point_soft = "fallback"`: a wire the closed bands
         // leave with no way — one that sits inside a neighbour's band, as
         // the recovery or a relaxation left it — is searched once more with
@@ -4552,6 +4599,8 @@ public:
               fallbacksTaken = 0;
               bandFallbacksTried = 0;
               bandFallbacksFound = 0;
+              narrowedSearches = 0;
+              widenedSearches = 0;
               fittedBefore = fitted;
             },
             [&](forked::Writer* out, forked::Reader* in, const RoundRecord*) {
@@ -4561,6 +4610,8 @@ public:
                 out->put(fallbacksTaken);
                 out->put(bandFallbacksTried);
                 out->put(bandFallbacksFound);
+                out->put(narrowedSearches);
+                out->put(widenedSearches);
                 std::vector<std::uint32_t> marked;
                 for (std::uint32_t key = 0; key < fitted.size(); ++key) {
                   if (fitted[key] != fittedBefore[key]) {
@@ -4575,6 +4626,8 @@ public:
               fallbacksTaken += in->get<std::uint32_t>();
               bandFallbacksTried += in->get<std::uint32_t>();
               bandFallbacksFound += in->get<std::uint32_t>();
+              narrowedSearches += in->get<std::uint32_t>();
+              widenedSearches += in->get<std::uint32_t>();
               for (const auto key : in->vector<std::uint32_t>()) {
                 fitted[key] = 1;
               }
@@ -4597,14 +4650,19 @@ public:
         place(wire);
       }
       say(std::format("{} round {} {}: moved {} of {}, {} too close to "
-                      "another{}",
+                      "another{}{}",
                       pass.name, round, forward ? "forward " : "backward",
                       moved, total, crowded,
                       fallbacksTried == 0
                           ? std::string{}
                           : std::format(", {} of {} searches without the room "
                                         "price took their length",
-                                        fallbacksTaken, fallbacksTried)));
+                                        fallbacksTaken, fallbacksTried),
+                      narrowedSearches == 0
+                          ? std::string{}
+                          : std::format(", {} searched within their last "
+                                        "move, {} of them the whole band again",
+                                        narrowedSearches, widenedSearches)));
       if (bandFallbacksTried != 0) {
         say(std::format("{} round {}: {} of {} wires the closed length-point "
                         "bands left with no way found one with them priced",
@@ -4612,6 +4670,7 @@ public:
                         bandFallbacksTried));
       }
     }
+    bandDepthWanted_ = false;
     // The guarantees of the insertion, said again on what the refinement
     // left: it moves feedline edges, and the insertion's lines were about
     // the edges as it drew them.
@@ -29161,6 +29220,10 @@ private:
     const auto rows = box_.maxY - box_.minY + 1;
     const auto stride = static_cast<std::size_t>(columns + 2);
     band_.assign(stride * static_cast<std::size_t>(rows + 2), CLOSED);
+    bandDepth_.resize(band_.size());
+    if (bandDepthWanted_) {
+      std::ranges::fill(bandDepth_, std::uint16_t{0});
+    }
     const auto rowOf = [&](const std::int64_t y) {
       return band_.data() + ((static_cast<std::size_t>(y) + 1) * stride) + 1;
     };
@@ -29201,8 +29264,11 @@ private:
         1,           across - 1, across,      across + 1};
     constexpr std::array<std::uint8_t, 9> OFFERED{0xF4, 0xF8, 0xE9, 0xD6, 0x6B,
                                                   0x97, 0x1F, 0x2F, 0xFF};
-    const auto enter = [&](const std::size_t cell, const std::uint32_t came) {
+    const auto enter = [&](const std::size_t cell, const std::uint32_t came,
+                           const std::uint32_t depth) {
       band_[cell] = OPEN;
+      bandDepth_[cell] =
+          static_cast<std::uint16_t>(std::min<std::uint32_t>(depth, 65535U));
       bandQueue_.push_back((static_cast<std::uint32_t>(cell) << 4U) | came);
     };
     bandQueue_.clear();
@@ -29215,10 +29281,12 @@ private:
           (static_cast<std::size_t>(point.y - box_.minY + 1) * stride) +
           static_cast<std::size_t>(point.x - box_.minX + 1);
       if (band_[cell] == FREE) {
-        enter(cell, 8);
+        enter(cell, 8, 0);
       }
     }
     std::size_t head = 0;
+    bandLevelEnds_.assign(static_cast<std::size_t>(reach) + 1, 0);
+    bandLevelEnds_[0] = static_cast<std::uint32_t>(bandQueue_.size());
     for (std::uint32_t depth = 0; depth < reach && head < bandQueue_.size();
          ++depth) {
       const auto level = bandQueue_.size();
@@ -29230,10 +29298,16 @@ private:
           const auto k = static_cast<std::size_t>(std::countr_zero(offered));
           const auto next = static_cast<std::size_t>(cell + steps[k]);
           if (band_[next] == FREE) {
-            enter(next, static_cast<std::uint32_t>(7 - k));
+            enter(next, static_cast<std::uint32_t>(7 - k), depth + 1);
           }
         }
       }
+      bandLevelEnds_[depth + 1] = static_cast<std::uint32_t>(bandQueue_.size());
+    }
+    // A walk that ran out of cells before its reach: the levels it never
+    // reached end where it ended.
+    for (std::size_t d = 1; d < bandLevelEnds_.size(); ++d) {
+      bandLevelEnds_[d] = std::max(bandLevelEnds_[d], bandLevelEnds_[d - 1]);
     }
 
     for (std::int64_t y = 0; y < rows; ++y) {
@@ -29265,6 +29339,81 @@ private:
         stretchOpenBox(box_.minX + last, box_.minY + y);
       }
     }
+  }
+
+  /// The index in `band_` of a cell of the grid inside `box_`, or none.
+  [[nodiscard]] std::optional<std::size_t>
+  bandIndexOf(const PathPoint& at) const {
+    const auto x = static_cast<std::int64_t>(at.x);
+    const auto y = static_cast<std::int64_t>(at.y);
+    if (x < box_.minX || x > box_.maxX || y < box_.minY || y > box_.maxY) {
+      return std::nullopt;
+    }
+    const auto stride = static_cast<std::size_t>(box_.maxX - box_.minX + 3);
+    return (static_cast<std::size_t>(y - box_.minY + 1) * stride) +
+           static_cast<std::size_t>(x - box_.minX + 1);
+  }
+
+  /// The cell of the grid at an index of `band_`.
+  [[nodiscard]] std::size_t gridCellOfBand(const std::size_t index) const {
+    const auto stride = static_cast<std::size_t>(box_.maxX - box_.minX + 3);
+    const auto row = static_cast<std::int64_t>(index / stride) - 1;
+    const auto column = static_cast<std::int64_t>(index % stride) - 1;
+    return static_cast<std::size_t>(
+        ((box_.minY + row) * static_cast<std::int64_t>(scene_.router.width)) +
+        box_.minX + column);
+  }
+
+  /// The band a refinement searches a wire in: the band built, or, under
+  /// `refinement_band_margin`, twice the move the wire's last
+  /// search of the pass made plus the margin, at least twice the margin,
+  /// where that is less.
+  [[nodiscard]] std::uint32_t narrowReachOf(const Wire& wire) const {
+    const auto margin = tuning_.refinementBandMargin;
+    if (margin == 0 || wire.lastMove == NO_MOVE) {
+      return lastReach_;
+    }
+    return std::min(lastReach_,
+                    std::max(2 * margin, (2 * wire.lastMove) + margin));
+  }
+
+  /// Close every open cell of the corridor more than `limit` steps of the
+  /// band from the way, and remember them for `widenBand`. The room price
+  /// stands as the whole band priced it.
+  void narrowBand(const std::uint32_t limit) {
+    narrowed_.clear();
+    if (limit >= bandLevelEnds_.size()) {
+      return;
+    }
+    for (auto at = static_cast<std::size_t>(bandLevelEnds_[limit]);
+         at < bandQueue_.size(); ++at) {
+      const auto cell =
+          gridCellOfBand(static_cast<std::size_t>(bandQueue_[at] >> 4U));
+      if (!corridor_.test(cell)) {
+        corridor_.set(cell, true);
+        narrowed_.push_back(cell);
+      }
+    }
+  }
+
+  /// Open the cells `narrowBand` closed again.
+  void widenBand() {
+    for (const auto cell : narrowed_) {
+      corridor_.set(cell, false);
+    }
+    narrowed_.clear();
+  }
+
+  /// The most steps of the band any cell of a way lies from the way the
+  /// band was walked from: how far the way moved.
+  [[nodiscard]] std::uint32_t moveOf(const Path& way) const {
+    std::uint32_t most = 0;
+    for (const auto& point : way) {
+      if (const auto index = bandIndexOf(point)) {
+        most = std::max<std::uint32_t>(most, bandDepth_[*index]);
+      }
+    }
+    return most;
   }
 
   /// The eight bits of a byte as eight bytes of 0 or 1, bit `k` as byte `k`.
@@ -31609,6 +31758,16 @@ private:
   /// The cells `walkBand` entered, in order, each with the step back onto
   /// the neighbour it was entered from.
   std::vector<std::uint32_t> bandQueue_;
+  /// How many cells `bandQueue_` holds at most `d` steps from the way, for
+  /// each `d` up to the reach of the walk.
+  std::vector<std::uint32_t> bandLevelEnds_;
+  /// The steps from the way at which `walkBand` entered each cell of the
+  /// box, indexed like `band_`; cleared only while `bandDepthWanted_`
+  /// holds, which a refinement that narrows its bands asks for.
+  std::vector<std::uint16_t> bandDepth_;
+  bool bandDepthWanted_ = false;
+  /// The cells `narrowBand` closed, to open again (`widenBand`).
+  std::vector<std::size_t> narrowed_;
   std::vector<std::int32_t> wall_;
   std::vector<std::int32_t> middle_;
   /// One row of a chamfer pass of `priceRoom`: the least of the three
