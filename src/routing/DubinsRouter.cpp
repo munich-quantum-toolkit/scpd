@@ -1677,9 +1677,14 @@ void DubinsRouter::expandFree(const QueueEntry& current,
 
   uint32_t penaltyCurrent = 0;
   if constexpr (USE_PENALTY) {
-    // From the grid, not the record: the source of a search may lie on a
-    // closed cell, which has no record.
-    penaltyCurrent = static_[(static_cast<std::size_t>(cy) * width_) + cx];
+    // From the record when the cell has one: the expansion reads it anyway.
+    // From the grid otherwise: the source of a search may lie on a closed
+    // cell, which has no record.
+    const CellRecord& own = records[currentLocal];
+    penaltyCurrent =
+        (own.field >> FIELD_DISTANCE_BITS) == stamp
+            ? uint32_t{own.penalty}
+            : uint32_t{static_[(static_cast<std::size_t>(cy) * width_) + cx]};
   }
   std::array<uint32_t, MAX_TRIE_DEPTH + 2> penaltyAcc{};
 
@@ -1842,9 +1847,14 @@ bool DubinsRouter::expandInterior(
 
   uint32_t penaltyCurrent = 0;
   if constexpr (USE_PENALTY) {
-    // From the grid, not the record: the source of a search may lie on a
-    // closed cell, which has no record.
-    penaltyCurrent = static_[(static_cast<std::size_t>(cy) * width_) + cx];
+    // From the record when the cell has one: the expansion reads it anyway.
+    // From the grid otherwise: the source of a search may lie on a closed
+    // cell, which has no record.
+    const CellRecord& own = here[0];
+    penaltyCurrent =
+        (own.field >> FIELD_DISTANCE_BITS) == stamp
+            ? uint32_t{own.penalty}
+            : uint32_t{static_[(static_cast<std::size_t>(cy) * width_) + cx]};
   }
   const int32_t* paths = pathLinear_[heading].data();
   const auto& order = completionOrder_[heading];
@@ -2226,9 +2236,14 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
 
   uint32_t penaltyCurrent = 0;
   if constexpr (USE_PENALTY) {
-    // From the grid, not the record: the source of a search may lie on a
-    // closed cell, which has no record.
-    penaltyCurrent = static_[(static_cast<std::size_t>(cy) * width_) + cx];
+    // From the record when the cell has one: the expansion reads it anyway.
+    // From the grid otherwise: the source of a search may lie on a closed
+    // cell, which has no record.
+    const CellRecord& own = records[currentLocal];
+    penaltyCurrent =
+        (own.field >> FIELD_DISTANCE_BITS) == stamp
+            ? uint32_t{own.penalty}
+            : uint32_t{static_[(static_cast<std::size_t>(cy) * width_) + cx]};
   }
   std::array<uint32_t, MAX_TRIE_DEPTH + 2> penaltyAcc{};
   const TrieNode* flat = tflat.data();
