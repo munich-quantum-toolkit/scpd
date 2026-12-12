@@ -26,6 +26,7 @@
 #include "mqt-scpd/grid/PriceGrid.hpp"
 #include "mqt-scpd/grid/ProfileCuts.hpp"
 #include "mqt-scpd/grid/Rasterize.hpp"
+#include "mqt-scpd/grid/RoomPrice.hpp"
 #include "mqt-scpd/grid/RoutingBottlenecks.hpp"
 #include "mqt-scpd/grid/Stencil.hpp"
 #include "mqt-scpd/grid/Voronoi.hpp"
@@ -30714,130 +30715,25 @@ private:
     return stencils_.emplace(radius, stencilOf(radius)).first->second;
   }
 
-  /// The price that pulls a wire into the middle of the room it has.
-  ///
-  /// Two chamfer passes give every free cell of the corridor its distance to
-  /// the nearest wall; the cells that are a local maximum of that distance are
-  /// the middle of the channel, and two more passes give every cell its
-  /// distance to the middle. What a cell costs is then the share of the way
-  /// from the middle to the wall it stands at, so the middle is free and the
-  /// wall is the full price. This is the prototype's
+  /// The price that pulls a wire into the middle of the room it has, over
+  /// the open cells of the corridor (`grid::priceRoom`): the middle is free,
+  /// and a wall keeps the full price. This is the prototype's
   /// `compute_corridor_proximity_decay`, which is what its refinement steers
   /// by.
   void priceRoom() {
     const auto price = tuning_.wireProximityPenalty;
     proximity_.fill(price);
-    if (price == 0) {
+    if (price == 0 || box_.empty() || openBox_.empty()) {
       return;
     }
-    if (box_.empty() || openBox_.empty()) {
-      return;
-    }
-    const auto width = static_cast<std::int64_t>(scene_.router.width);
-    constexpr std::int32_t FAR = 1000000;
-    // Every pass below reads and writes this box alone, and every cell
-    // outside it keeps the full price of the fill above, so the two fields
-    // are sized once and set inside the box only.
-    wall_.resize(scene_.router.cells());
-    middle_.resize(scene_.router.cells());
-
     // The open cells grown by one, within the band's box. A cell of the box
     // outside it is a wall, and the passes carry no distance through a wall,
     // so the field inside is the field the whole box would give.
-    const auto lowX = std::max(box_.minX, openBox_.minX - 1);
-    const auto lowY = std::max(box_.minY, openBox_.minY - 1);
-    const auto highX = std::min(box_.maxX, openBox_.maxX + 1);
-    const auto highY = std::min(box_.maxY, openBox_.maxY + 1);
-    const auto rowOf = [width](std::vector<std::int32_t>& field,
-                               const std::int64_t y) {
-      return field.data() + static_cast<std::size_t>(y * width);
-    };
-    for (std::int64_t y = lowY; y <= highY; ++y) {
-      auto* const wall = rowOf(wall_, y);
-      auto* const middle = rowOf(middle_, y);
-      const bool edge = y == lowY || y == highY;
-      auto cell = static_cast<std::size_t>((y * width) + lowX);
-      for (std::int64_t x = lowX; x <= highX; x += 64, cell += 64) {
-        const auto closed = corridor_.bitsAt(cell);
-        const auto count = std::min<std::int64_t>(64, highX + 1 - x);
-        for (std::int64_t k = 0; k < count; ++k) {
-          const bool border = edge || x + k == lowX || x + k == highX;
-          wall[x + k] = (((closed >> k) & 1U) != 0U || border) ? 0 : FAR;
-          middle[x + k] = FAR;
-        }
-      }
-    }
-    // The two chamfer passes over a field, down the box and then up it:
-    // every cell takes the least of its own value and one more than each of
-    // the four neighbours before it in the pass, except a wall under the
-    // middle distance, which keeps its own. The three neighbours in the row
-    // before go into `least_` in one sweep along the row, which the compiler
-    // runs several cells at once, and the one beside comes in on a second
-    // sweep, cell after cell, which carries the last value along rather
-    // than reading it back. A wall of the wall distance needs no exception:
-    // it holds 0, and nothing is less.
-    least_.resize(static_cast<std::size_t>(width));
-    const auto sweep = [&](std::int32_t* const row,
-                           const std::int32_t* const before,
-                           const std::int32_t* const walls, const bool down) {
-      for (std::int64_t x = lowX + 1; x < highX; ++x) {
-        least_[static_cast<std::size_t>(x)] =
-            std::min({before[x - 1], before[x], before[x + 1]}) + 1;
-      }
-      const std::int64_t by = down ? 1 : -1;
-      const auto from = down ? lowX + 1 : highX - 1;
-      auto last = row[from - by];
-      for (std::int64_t x = from; x > lowX && x < highX; x += by) {
-        const auto own = row[x];
-        const auto least =
-            std::min({own, least_[static_cast<std::size_t>(x)], last + 1});
-        last = walls != nullptr && walls[x] == 0 ? own : least;
-        row[x] = last;
-      }
-    };
-    const auto chamfer = [&](std::vector<std::int32_t>& field,
-                             const bool middle) {
-      for (std::int64_t y = lowY + 1; y < highY; ++y) {
-        sweep(rowOf(field, y), rowOf(field, y - 1),
-              middle ? rowOf(wall_, y) : nullptr, true);
-      }
-      for (std::int64_t y = highY - 1; y > lowY; --y) {
-        sweep(rowOf(field, y), rowOf(field, y + 1),
-              middle ? rowOf(wall_, y) : nullptr, false);
-      }
-    };
-    chamfer(wall_, false);
-
-    for (std::int64_t y = lowY + 1; y < highY; ++y) {
-      const auto* const above = rowOf(wall_, y - 1);
-      const auto* const wall = rowOf(wall_, y);
-      const auto* const below = rowOf(wall_, y + 1);
-      auto* const middle = rowOf(middle_, y);
-      for (std::int64_t x = lowX + 1; x < highX; ++x) {
-        const auto here = wall[x];
-        const bool peak = here != 0 && above[x - 1] <= here &&
-                          above[x] <= here && above[x + 1] <= here &&
-                          wall[x - 1] <= here && wall[x + 1] <= here &&
-                          below[x - 1] <= here && below[x] <= here &&
-                          below[x + 1] <= here;
-        middle[x] = peak ? 0 : middle[x];
-      }
-    }
-    chamfer(middle_, true);
-
-    proximity_.mark(lowX + 1, lowY + 1, highX - 1, highY - 1);
-    for (std::int64_t y = lowY + 1; y < highY; ++y) {
-      for (std::int64_t x = lowX + 1; x < highX; ++x) {
-        const auto cell = static_cast<std::size_t>((y * width) + x);
-        const auto dw = wall_[cell];
-        const auto dc = middle_[cell];
-        if (dw == 0 || dc >= FAR) {
-          continue;
-        }
-        proximity_[cell] = static_cast<std::uint8_t>(
-            ((dc * price) + ((dc + dw) / 2)) / (dc + dw));
-      }
-    }
+    grid::priceRoom(corridor_, std::max(box_.minX, openBox_.minX - 1),
+                    std::max(box_.minY, openBox_.minY - 1),
+                    std::min(box_.maxX, openBox_.maxX + 1),
+                    std::min(box_.maxY, openBox_.maxY + 1), price, roomFields_,
+                    proximity_);
   }
 
   /// The box a band can reach, so that nothing sweeps the whole grid.
@@ -31854,11 +31750,8 @@ private:
   bool bandDepthWanted_ = false;
   /// The cells `narrowBand` closed, to open again (`widenBand`).
   std::vector<std::size_t> narrowed_;
-  std::vector<std::int32_t> wall_;
-  std::vector<std::int32_t> middle_;
-  /// One row of a chamfer pass of `priceRoom`: the least of the three
-  /// neighbours in the row before.
-  std::vector<std::int32_t> least_;
+  /// The memory of `priceRoom`.
+  grid::RoomFields roomFields_;
   std::unordered_map<std::uint32_t, Stencil> stencils_;
   /// The disc of the design rule (`clearanceStencilOf`).
   Stencil clearanceStencil_ = clearanceStencilOf(tuning_);
