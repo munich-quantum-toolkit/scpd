@@ -88,31 +88,60 @@ TEST(DistanceTransform, AGridWithoutObstaclesIsUnbounded) {
   }
 }
 
+/// Checks that every cell names a blocked cell at the exact distance, or
+/// none when the grid has no blocked cell.
+void expectExactNearest(const BitGrid& blocked) {
+  const auto nearest = nearestBlocked(blocked);
+  const auto exact = bruteForce(blocked);
+  const auto width = static_cast<int64_t>(blocked.width());
+  for (std::size_t i = 0; i < blocked.size(); ++i) {
+    ASSERT_EQ(nearest.squared[i], exact[i]) << "cell " << i;
+    if (exact[i] == DISTANCE_UNBOUNDED) {
+      EXPECT_EQ(nearest.cell[i], NO_NEAREST);
+      continue;
+    }
+    const auto site = nearest.cell[i];
+    ASSERT_NE(site, NO_NEAREST);
+    ASSERT_TRUE(blocked.test(site));
+    const auto cell = static_cast<int64_t>(i);
+    const auto at = static_cast<int64_t>(site);
+    const auto dx = (cell % width) - (at % width);
+    const auto dy = (cell / width) - (at / width);
+    EXPECT_EQ(static_cast<uint32_t>((dx * dx) + (dy * dy)), exact[i]);
+  }
+}
+
+BitGrid randomGrid(const uint32_t width, const uint32_t height,
+                   const double density, const std::uint32_t seed) {
+  std::mt19937 rng(seed);
+  std::bernoulli_distribution coin(density);
+  BitGrid blocked(width, height);
+  for (std::size_t i = 0; i < blocked.size(); ++i) {
+    if (coin(rng)) {
+      blocked.set(i);
+    }
+  }
+  return blocked;
+}
+
 TEST(NearestBlocked, NamesABlockedCellAtTheExactDistance) {
   for (const std::uint32_t seed : {7U, 8U, 9U}) {
-    std::mt19937 rng(seed);
-    std::bernoulli_distribution coin(seed == 9U ? 0.004 : 0.08);
-    BitGrid blocked(41, 29);
-    for (std::size_t i = 0; i < blocked.size(); ++i) {
-      if (coin(rng)) {
-        blocked.set(i);
+    SCOPED_TRACE(seed);
+    expectExactNearest(randomGrid(41, 29, seed == 9U ? 0.004 : 0.08, seed));
+  }
+}
+
+TEST(NearestBlocked, IsExactOnGridsOfEveryShape) {
+  // Narrow and wide grids, tall and flat ones, and widths on either side of
+  // the powers of two.
+  std::uint32_t seed = 20;
+  for (const uint32_t width : {1U, 2U, 3U, 15U, 16U, 17U, 31U, 33U, 64U, 70U}) {
+    for (const uint32_t height : {1U, 5U, 23U}) {
+      for (const double density : {0.01, 0.15}) {
+        SCOPED_TRACE(testing::Message()
+                     << width << " x " << height << " at " << density);
+        expectExactNearest(randomGrid(width, height, density, ++seed));
       }
-    }
-    const auto nearest = nearestBlocked(blocked);
-    const auto exact = bruteForce(blocked);
-    for (std::size_t i = 0; i < blocked.size(); ++i) {
-      ASSERT_EQ(nearest.squared[i], exact[i]) << seed << " cell " << i;
-      if (exact[i] == DISTANCE_UNBOUNDED) {
-        continue;
-      }
-      const auto site = nearest.cell[i];
-      ASSERT_NE(site, NO_NEAREST);
-      ASSERT_TRUE(blocked.test(site));
-      const auto dx =
-          static_cast<int64_t>(i % 41) - static_cast<int64_t>(site % 41);
-      const auto dy =
-          static_cast<int64_t>(i / 41) - static_cast<int64_t>(site / 41);
-      EXPECT_EQ(static_cast<uint32_t>((dx * dx) + (dy * dy)), exact[i]);
     }
   }
 }

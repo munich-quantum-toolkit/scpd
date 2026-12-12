@@ -13,6 +13,7 @@
 #include "mqt-scpd/grid/BitGrid.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -154,54 +155,76 @@ NearestBlocked nearestBlocked(const BitGrid& blocked) {
     }
   }
   // Down each column: the lower envelope of one parabola per row that has a
-  // blocked cell, as in `squaredDistanceTransform`.
-  std::vector<int64_t> rowCost(height);
-  std::vector<uint32_t> root(height);
-  std::vector<double> from(static_cast<std::size_t>(height) + 1);
-  for (uint32_t x = 0; x < width; ++x) {
-    std::size_t parabolas = 0;
-    const auto cost = [&](const uint32_t r) {
-      return static_cast<double>(rowCost[r]) +
-             (static_cast<double>(r) * static_cast<double>(r));
-    };
+  // blocked cell, as in `squaredDistanceTransform`. The columns go TILE at a
+  // time, each with an envelope of its own: the TILE cells of a row lie side
+  // by side in memory, so the pass uses whole cache lines rather than one
+  // value of each line it loads.
+  constexpr uint32_t TILE = 16;
+  std::vector<int64_t> rowCost(static_cast<std::size_t>(height) * TILE);
+  std::vector<uint32_t> root(static_cast<std::size_t>(height) * TILE);
+  std::vector<double> from((static_cast<std::size_t>(height) + 1) * TILE);
+  std::array<std::size_t, TILE> parabolas{};
+  std::array<std::size_t, TILE> at{};
+  const auto cost = [&](const uint32_t r, const uint32_t c) {
+    return static_cast<double>(
+               rowCost[(static_cast<std::size_t>(r) * TILE) + c]) +
+           (static_cast<double>(r) * static_cast<double>(r));
+  };
+  for (uint32_t left = 0; left < width; left += TILE) {
+    const uint32_t columns = std::min(TILE, width - left);
+    parabolas.fill(0);
     for (uint32_t y = 0; y < height; ++y) {
-      const auto nearest = column[(static_cast<std::size_t>(y) * width) + x];
-      if (nearest == NONE) {
-        continue;
-      }
-      const auto dx = static_cast<int64_t>(nearest) - static_cast<int64_t>(x);
-      rowCost[y] = dx * dx;
-      double meets = 0.0;
-      while (parabolas > 0) {
-        const auto last = root[parabolas - 1];
-        meets = (cost(y) - cost(last)) /
-                (2.0 * (static_cast<double>(y) - static_cast<double>(last)));
-        if (parabolas == 1 || meets > from[parabolas - 1]) {
-          break;
+      const uint32_t* const nearestInRow =
+          column.data() + (static_cast<std::size_t>(y) * width) + left;
+      for (uint32_t c = 0; c < columns; ++c) {
+        const auto nearest = nearestInRow[c];
+        if (nearest == NONE) {
+          continue;
         }
-        --parabolas;
+        const auto dx =
+            static_cast<int64_t>(nearest) - static_cast<int64_t>(left + c);
+        rowCost[(static_cast<std::size_t>(y) * TILE) + c] = dx * dx;
+        auto& count = parabolas[c];
+        double meets = 0.0;
+        while (count > 0) {
+          const auto last = root[((count - 1) * TILE) + c];
+          meets = (cost(y, c) - cost(last, c)) /
+                  (2.0 * (static_cast<double>(y) - static_cast<double>(last)));
+          if (count == 1 || meets > from[((count - 1) * TILE) + c]) {
+            break;
+          }
+          --count;
+        }
+        root[(count * TILE) + c] = y;
+        from[(count * TILE) + c] =
+            count == 0 ? -std::numeric_limits<double>::infinity() : meets;
+        ++count;
       }
-      root[parabolas] = y;
-      from[parabolas] =
-          parabolas == 0 ? -std::numeric_limits<double>::infinity() : meets;
-      ++parabolas;
     }
-    if (parabolas == 0) {
-      continue;
-    }
-    std::size_t k = 0;
+    at.fill(0);
     for (uint32_t y = 0; y < height; ++y) {
-      while (k + 1 < parabolas && from[k + 1] <= static_cast<double>(y)) {
-        ++k;
+      const auto row = static_cast<std::size_t>(y) * width;
+      for (uint32_t c = 0; c < columns; ++c) {
+        const auto count = parabolas[c];
+        if (count == 0) {
+          continue;
+        }
+        auto& k = at[c];
+        while (k + 1 < count &&
+               from[((k + 1) * TILE) + c] <= static_cast<double>(y)) {
+          ++k;
+        }
+        const auto site = root[(k * TILE) + c];
+        const auto dy = static_cast<int64_t>(y) - static_cast<int64_t>(site);
+        const auto value =
+            rowCost[(static_cast<std::size_t>(site) * TILE) + c] + (dy * dy);
+        const auto cell = row + left + c;
+        result.squared[cell] =
+            static_cast<uint32_t>(std::min<int64_t>(value, DISTANCE_UNBOUNDED));
+        result.cell[cell] =
+            (static_cast<std::size_t>(site) * width) +
+            column[(static_cast<std::size_t>(site) * width) + left + c];
       }
-      const auto dy = static_cast<int64_t>(y) - static_cast<int64_t>(root[k]);
-      const auto cell = (static_cast<std::size_t>(y) * width) + x;
-      const auto value = rowCost[root[k]] + (dy * dy);
-      result.squared[cell] =
-          static_cast<uint32_t>(std::min<int64_t>(value, DISTANCE_UNBOUNDED));
-      result.cell[cell] =
-          (static_cast<std::size_t>(root[k]) * width) +
-          column[(static_cast<std::size_t>(root[k]) * width) + x];
     }
   }
   return result;
