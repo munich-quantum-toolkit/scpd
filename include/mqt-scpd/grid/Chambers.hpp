@@ -85,6 +85,9 @@ struct Chambers {
   /// it, so that it separates nothing; more where its line ends among
   /// several.
   std::vector<std::vector<std::uint32_t>> beside;
+  /// The number of the call of `chambersOfCached` that wrote the labels,
+  /// unique over all caches, or 0 when another call wrote them.
+  std::uint64_t serial = 0;
 };
 
 /// Cut the free space of a mask into chambers: the groups of free cells a
@@ -141,6 +144,24 @@ struct ChamberCache {
   std::size_t computed = 0;
   std::size_t added = 0;
   std::size_t removed = 0;
+  /// A row's cells from `from` to `to` of one chamber.
+  struct Span {
+    std::uint32_t from = 0;
+    std::uint32_t to = 0;
+    std::uint32_t chamber = 0;
+    bool operator==(const Span&) const = default;
+  };
+  /// The labels of the last call as spans, row by row, and where the spans
+  /// of each row begin. Every cell outside the spans holds `NO_CHAMBER`.
+  std::vector<Span> spans;
+  std::vector<std::size_t> spanRows;
+  /// The number of the last call (`Chambers::serial`), or 0 when there is
+  /// none: a call into labels that carry it changes them row by row.
+  std::uint64_t serial = 0;
+  /// The rows of labels written again and kept as they were, over all
+  /// calls.
+  std::size_t rowsWritten = 0;
+  std::size_t rowsKept = 0;
 };
 
 /// The refused steps of `cache` brought from the gates of its last call to
@@ -159,6 +180,11 @@ chamberCacheUpdate(const std::vector<Bottleneck>& bottlenecks,
 /// call to call: a gate already seen is not traced again, and only the steps
 /// of the gates that came or went since the last call are changed. The
 /// chambers are those `chambersOf` gives, cell for cell, in the same order.
+///
+/// When `into` holds the labels of the last call with `cache`, as its
+/// `serial` says, only the rows whose labels change are written: the caller
+/// must not change the labels between two calls. Any other labels, and none,
+/// are written in full.
 ///
 /// @throws std::invalid_argument when the mask does not fit the grid.
 MQT_SCPD_GRID_EXPORT void

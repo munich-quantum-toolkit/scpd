@@ -416,5 +416,144 @@ TEST(Chambers, CachedLabellingMatchesAFreshOneCallForCall) {
   }
 }
 
+/// The cached labelling into labels that are not those of its last call:
+/// none, the labels of an older call, and labels of the right size that hold
+/// anything. Each call changes the walls of a few rows only, so most rows
+/// keep the labels of the call before. Each comes out as a labelling from
+/// scratch, and so does the call after it.
+TEST(Chambers, CachedLabellingWritesOtherLabelsInFull) {
+  constexpr std::uint32_t WIDE = 90;
+  constexpr std::uint32_t ROWS = 60;
+  const auto grid = GridMetrics::fit({.minX = 0.0,
+                                      .minY = 0.0,
+                                      .maxX = static_cast<double>(WIDE - 1),
+                                      .maxY = static_cast<double>(ROWS - 1)},
+                                     WIDE, ROWS);
+  std::mt19937 rng(7);
+  std::bernoulli_distribution wall(0.1);
+  std::uniform_int_distribution<std::uint32_t> column(0, WIDE - 1);
+  std::uniform_int_distribution<std::uint32_t> row(0, ROWS - 1);
+  BitGrid mask(WIDE, ROWS);
+  for (std::size_t cell = 0; cell < mask.size(); ++cell) {
+    if (wall(rng)) {
+      mask.set(cell);
+    }
+  }
+  std::vector<Bottleneck> gates;
+  for (int k = 0; k < 25; ++k) {
+    const auto first =
+        (static_cast<std::size_t>(row(rng)) * WIDE) + column(rng);
+    const auto second =
+        (static_cast<std::size_t>(row(rng)) * WIDE) + column(rng);
+    gates.push_back({.first = first, .second = second, .saddle = first});
+  }
+  ChamberCache cache;
+  Chambers older;
+  Chambers last;
+  Chambers other;
+  other.of.assign(grid.cells(), 7);
+  std::uint32_t band = 0;
+  const auto expectFresh = [&](Chambers& into, const char* what) {
+    // New walls on five rows, a band further down each call.
+    for (std::uint32_t y = band; y < band + 5; ++y) {
+      for (std::uint32_t x = 0; x < WIDE; ++x) {
+        mask.setCell(x, y, wall(rng));
+      }
+    }
+    band += 10;
+    for (const auto& gate : gates) {
+      mask.set(gate.first);
+      mask.set(gate.second);
+    }
+    chambersOfCached(mask, gates, grid, into, cache);
+    const auto fresh = chambersOf(mask, gates, grid);
+    EXPECT_EQ(into.of, fresh.of) << what;
+    EXPECT_EQ(into.count, fresh.count) << what;
+    EXPECT_EQ(into.beside, fresh.beside) << what;
+  };
+  expectFresh(older, "no labels");
+  expectFresh(last, "no labels after a call");
+  expectFresh(older, "the labels of an older call");
+  expectFresh(other, "labels of the right size");
+  expectFresh(other, "the labels of the last call");
+  expectFresh(last, "the labels of an older call again");
+}
+
+/// A random mask of `WIDTH` by `HEIGHT` cells, a tenth of them walls, with
+/// 25 gates whose ends are walls.
+std::pair<BitGrid, std::vector<Bottleneck>> randomGates(const unsigned seed) {
+  std::mt19937 rng(seed);
+  std::bernoulli_distribution wall(0.1);
+  std::uniform_int_distribution<std::uint32_t> column(0, WIDTH - 1);
+  std::uniform_int_distribution<std::uint32_t> row(0, HEIGHT - 1);
+  BitGrid mask(WIDTH, HEIGHT);
+  for (std::size_t cell = 0; cell < mask.size(); ++cell) {
+    if (wall(rng)) {
+      mask.set(cell);
+    }
+  }
+  std::vector<Bottleneck> gates;
+  for (int k = 0; k < 25; ++k) {
+    const auto first =
+        (static_cast<std::size_t>(row(rng)) * WIDTH) + column(rng);
+    const auto second =
+        (static_cast<std::size_t>(row(rng)) * WIDTH) + column(rng);
+    gates.push_back({.first = first, .second = second, .saddle = first});
+    mask.set(first);
+    mask.set(second);
+  }
+  return {std::move(mask), std::move(gates)};
+}
+
+/// The cached labelling into the labels of its last call, with the same
+/// walls and gates, writes no row, and a copy of those labels counts as
+/// them. Labels the cache wrote before its last call are written in full.
+TEST(Chambers, CachedLabellingWritesNoRowWhenNothingChanges) {
+  const auto grid = unitGrid();
+  const auto [mask, gates] = randomGates(11);
+  const auto fresh = chambersOf(mask, gates, grid);
+  ChamberCache cache;
+  Chambers into;
+  chambersOfCached(mask, gates, grid, into, cache);
+  ASSERT_EQ(into.of, fresh.of);
+
+  cache.rowsWritten = 0;
+  cache.rowsKept = 0;
+  chambersOfCached(mask, gates, grid, into, cache);
+  EXPECT_EQ(cache.rowsWritten, 0U);
+  EXPECT_EQ(cache.rowsKept, HEIGHT);
+  EXPECT_EQ(into.of, fresh.of);
+
+  auto copy = into;
+  cache.rowsWritten = 0;
+  chambersOfCached(mask, gates, grid, copy, cache);
+  EXPECT_EQ(cache.rowsWritten, 0U);
+  EXPECT_EQ(copy.of, fresh.of);
+
+  cache.rowsWritten = 0;
+  chambersOfCached(mask, gates, grid, into, cache);
+  EXPECT_EQ(cache.rowsWritten, HEIGHT);
+  EXPECT_EQ(into.of, fresh.of);
+}
+
+/// Labels another cache wrote last are written in full, though each cache
+/// has made as many calls as the other.
+TEST(Chambers, CachedLabellingWritesTheLabelsOfAnotherCacheInFull) {
+  const auto grid = unitGrid();
+  const auto [maskA, gatesA] = randomGates(3);
+  const auto [maskB, gatesB] = randomGates(4);
+  ChamberCache cacheA;
+  ChamberCache cacheB;
+  Chambers intoA;
+  Chambers intoB;
+  chambersOfCached(maskA, gatesA, grid, intoA, cacheA);
+  chambersOfCached(maskB, gatesB, grid, intoB, cacheB);
+  chambersOfCached(maskB, gatesB, grid, intoA, cacheB);
+  const auto fresh = chambersOf(maskB, gatesB, grid);
+  EXPECT_EQ(intoA.of, fresh.of);
+  EXPECT_EQ(intoA.count, fresh.count);
+  EXPECT_EQ(intoA.beside, fresh.beside);
+}
+
 } // namespace
 } // namespace mqt::scpd::grid

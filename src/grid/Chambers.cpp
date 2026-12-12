@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstddef>
@@ -163,12 +164,14 @@ namespace {
 
 /// The labelling of `chambersOf`, with the moves of every gate and the steps
 /// they refuse out of each cell, as a bit per direction and as a bit per
-/// cell, already there.
+/// cell, already there. With a cache whose labels `chambers` holds, only the
+/// rows whose labels change are written.
 void labelChambers(const BitGrid& blocked,
                    const std::vector<const std::vector<BlockedMove>*>& moves,
                    const std::vector<std::uint8_t>& refused,
                    const std::vector<std::uint64_t>& refusedBits,
-                   const GridMetrics& grid, Chambers& chambers) {
+                   const GridMetrics& grid, Chambers& chambers,
+                   ChamberCache* cache) {
   const auto width = static_cast<std::int64_t>(grid.width);
   const auto height = static_cast<std::int64_t>(grid.height);
   // A cell every one of whose steps is refused lies on a line.
@@ -349,6 +352,10 @@ void labelChambers(const BitGrid& blocked,
     }
   }
   chambers.count = 0;
+  const bool known = cache != nullptr && cache->serial != 0 &&
+                     chambers.serial == cache->serial &&
+                     chambers.of.size() == grid.cells() &&
+                     cache->spanRows.size() == rowStart.size();
   chambers.of.resize(grid.cells());
   chambers.beside.clear();
   thread_local std::vector<std::uint32_t> labelOf;
@@ -357,16 +364,61 @@ void labelChambers(const BitGrid& blocked,
     const auto root = find(static_cast<std::uint32_t>(index));
     labelOf[index] = root == index ? chambers.count++ : labelOf[root];
   }
+  // The labels as spans, a run that goes on where the one before it ended
+  // in the same chamber joined to it: two rows hold the same labels exactly
+  // when their spans are the same.
+  using Span = ChamberCache::Span;
+  thread_local std::vector<Span> spans;
+  thread_local std::vector<std::size_t> spanRows;
+  spans.clear();
+  spanRows.assign(rowStart.size(), 0);
   for (std::int64_t y = 0; y < height; ++y) {
-    auto* row = chambers.of.data() + (y * width);
-    std::int64_t x = 0;
+    spanRows[y] = spans.size();
     for (auto index = rowStart[y]; index < rowStart[y + 1]; ++index) {
       const auto& run = runs[index];
-      std::fill(row + x, row + run.from, NO_CHAMBER);
-      std::fill(row + run.from, row + run.to + 1, labelOf[index]);
-      x = run.to + 1;
+      const auto from = static_cast<std::uint32_t>(run.from);
+      const auto to = static_cast<std::uint32_t>(run.to);
+      if (spans.size() > spanRows[y] && spans.back().to + 1 == from &&
+          spans.back().chamber == labelOf[index]) {
+        spans.back().to = to;
+      } else {
+        spans.push_back({.from = from, .to = to, .chamber = labelOf[index]});
+      }
+    }
+  }
+  spanRows[height] = spans.size();
+  std::size_t written = 0;
+  for (std::int64_t y = 0; y < height; ++y) {
+    const auto first = spans.begin() + static_cast<std::ptrdiff_t>(spanRows[y]);
+    const auto last =
+        spans.begin() + static_cast<std::ptrdiff_t>(spanRows[y + 1]);
+    if (known &&
+        std::equal(first, last,
+                   cache->spans.begin() +
+                       static_cast<std::ptrdiff_t>(cache->spanRows[y]),
+                   cache->spans.begin() +
+                       static_cast<std::ptrdiff_t>(cache->spanRows[y + 1]))) {
+      continue;
+    }
+    ++written;
+    auto* row = chambers.of.data() + (y * width);
+    std::uint32_t x = 0;
+    for (auto span = first; span != last; ++span) {
+      std::fill(row + x, row + span->from, NO_CHAMBER);
+      std::fill(row + span->from, row + span->to + 1, span->chamber);
+      x = span->to + 1;
     }
     std::fill(row + x, row + width, NO_CHAMBER);
+  }
+  chambers.serial = 0;
+  if (cache != nullptr) {
+    std::swap(cache->spans, spans);
+    std::swap(cache->spanRows, spanRows);
+    static std::atomic<std::uint64_t> calls{0};
+    cache->serial = ++calls;
+    chambers.serial = cache->serial;
+    cache->rowsWritten += written;
+    cache->rowsKept += static_cast<std::size_t>(height) - written;
   }
 
   // The chambers beside each gate. A cell beside a gate's line that lies on
@@ -443,7 +495,7 @@ void chambersOf(const BitGrid& blocked,
   for (const auto& gate : moves) {
     of.push_back(&gate);
   }
-  labelChambers(blocked, of, refused, refusedBits, grid, chambers);
+  labelChambers(blocked, of, refused, refusedBits, grid, chambers, nullptr);
   for (const auto& gate : moves) {
     for (const auto& move : gate) {
       refused[move.cell] = 0;
@@ -460,6 +512,7 @@ void chamberCacheUpdate(const std::vector<Bottleneck>& bottlenecks,
       cache.refused.size() != cells) {
     cache.entries.clear();
     cache.applied.clear();
+    cache.serial = 0;
     cache.refused.assign(cells, 0);
     cache.refusedBits.assign((cells + 63) / 64, 0);
     cache.width = grid.width;
@@ -566,7 +619,7 @@ void chambersOfCached(const BitGrid& blocked,
   thread_local std::vector<const std::vector<BlockedMove>*> moves;
   chamberCacheUpdate(bottlenecks, grid, cache, moves);
   labelChambers(blocked, moves, cache.refused, cache.refusedBits, grid,
-                chambers);
+                chambers, &cache);
 }
 
 } // namespace mqt::scpd::grid

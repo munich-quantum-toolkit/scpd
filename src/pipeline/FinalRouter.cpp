@@ -11635,8 +11635,7 @@ public:
           const std::uint32_t regionChain = NO_OWNER) const {
     const auto width = static_cast<std::int64_t>(scene_.router.width);
     const auto height = static_cast<std::int64_t>(scene_.router.height);
-    Walls walls{.mask =
-                    grid::BitGrid(scene_.router.width, scene_.router.height),
+    Walls walls{.mask = std::move(spareWallMask_),
                 .of = std::move(spareWallOf_),
                 .list = {},
                 .strokes = {}};
@@ -11706,21 +11705,29 @@ public:
       // The labels a pass gave back differ from the base walls in the cells
       // it drew alone (`giveBack`), so only those are put back; anything
       // else takes the whole base.
-      if (spareWallClean_ && walls.of.size() == base.of.size()) {
+      // The cells drawn come back clear, so that the grid of them serves
+      // this pass.
+      if (spareWallClean_ && walls.of.size() == base.of.size() &&
+          spareWallDrawn_.size() == base.of.size()) {
         const auto& words = spareWallDrawn_.words();
         for (std::size_t word = 0; word < words.size(); ++word) {
-          for (auto bits = words[word]; bits != 0; bits &= bits - 1) {
+          const auto drawn = words[word];
+          for (auto bits = drawn; bits != 0; bits &= bits - 1) {
             const auto cell =
                 (word * 64U) + static_cast<std::size_t>(std::countr_zero(bits));
             walls.of[cell] = base.of[cell];
           }
+          if (drawn != 0) {
+            spareWallDrawn_.setBits(word * 64U, drawn, false);
+          }
         }
+        walls.drawn = std::move(spareWallDrawn_);
       } else {
         walls.of.assign(base.of.begin(), base.of.end());
+        walls.drawn = grid::BitGrid(scene_.router.width, scene_.router.height);
       }
       spareWallClean_ = false;
       walls.mask = base.mask;
-      walls.drawn = grid::BitGrid(scene_.router.width, scene_.router.height);
     }
 
     // A state names an option for every coupler; anything else leaves the
@@ -14940,7 +14947,7 @@ public:
       measured.push_back(std::move(one));
     }
     lap();
-    pass.chambers.of = std::move(spareChambers_);
+    pass.chambers = std::move(spareChambers_);
     grid::chambersOfCached(pass.walls.mask, pass.gates, scene_.router,
                            pass.chambers, chamberCache_);
     lap();
@@ -18444,11 +18451,14 @@ public:
         }
         say(std::format(
             "capacity check: chain {}: chambers: {} gates traced, {} taken "
-            "from the cache; {} laid on, {} taken off",
+            "from the cache; {} laid on, {} taken off; {} rows of labels "
+            "written, {} kept",
             chain, chamberCache_.computed, chamberCache_.reused,
-            chamberCache_.added, chamberCache_.removed));
+            chamberCache_.added, chamberCache_.removed,
+            chamberCache_.rowsWritten, chamberCache_.rowsKept));
         chamberCache_.computed = chamberCache_.reused = 0;
         chamberCache_.added = chamberCache_.removed = 0;
+        chamberCache_.rowsWritten = chamberCache_.rowsKept = 0;
         fastLaps_ = {};
         fastPasses_ = 0;
       }
@@ -22415,12 +22425,16 @@ public:
   /// labels are the base walls but for them.
   mutable grid::BitGrid spareWallDrawn_;
   mutable bool spareWallClean_ = false;
-  mutable std::vector<std::uint32_t> spareChambers_;
+  /// The wall mask of the pass that gave `spareWallOf_` back, whose memory
+  /// the next mask takes.
+  mutable grid::BitGrid spareWallMask_;
+  mutable grid::Chambers spareChambers_;
   void giveBack(CapacityPass& pass) const {
     spareWallClean_ = !pass.walls.of.empty();
     spareWallDrawn_ = std::move(pass.walls.drawn);
+    spareWallMask_ = std::move(pass.walls.mask);
     spareWallOf_ = std::move(pass.walls.of);
-    spareChambers_ = std::move(pass.chambers.of);
+    spareChambers_ = std::move(pass.chambers);
   }
 
   /// The graph every check of `capacityVerdictOf` fills (`fillSlotGraph`),
@@ -28298,6 +28312,28 @@ private:
            (1.5 * static_cast<double>(tuning_.clearance));
   }
 
+  /// The offsets within `couplerReach` of a cell, row by row, each row from
+  /// left to right. Worked out once per reach: a search in the feedline pass
+  /// reads them for every resonator it routes from its coupler.
+  [[nodiscard]] const std::vector<std::pair<std::int32_t, std::int32_t>>&
+  couplerDisc() {
+    const auto radius = couplerReach();
+    if (couplerDiscRadius_ != radius || couplerDisc_.empty()) {
+      couplerDisc_.clear();
+      couplerDiscRadius_ = radius;
+      const auto reach = static_cast<std::int32_t>(std::ceil(radius));
+      for (std::int32_t dy = -reach; dy <= reach; ++dy) {
+        for (std::int32_t dx = -reach; dx <= reach; ++dx) {
+          if (std::hypot(static_cast<double>(dx), static_cast<double>(dy)) <=
+              radius) {
+            couplerDisc_.emplace_back(dx, dy);
+          }
+        }
+      }
+    }
+    return couplerDisc_;
+  }
+
   /// The same for a way the wire does not have yet.
   ///
   /// The guard is only the first question. Unless `exact_wire_clearance` is
@@ -29056,19 +29092,15 @@ private:
     std::vector<std::uint32_t> exempt;
     if (feedlinePass_ && wire.couplerAtSource != NO_OWNER) {
       const auto& anchor = couplers_[wire.couplerAtSource].anchor;
-      const auto reach = static_cast<std::int64_t>(std::ceil(couplerReach()));
       const auto width = static_cast<std::int64_t>(scene_.router.width);
-      for (std::int64_t dy = -reach; dy <= reach; ++dy) {
-        for (std::int64_t dx = -reach; dx <= reach; ++dx) {
-          const auto x = static_cast<std::int64_t>(anchor.x) + dx;
-          const auto y = static_cast<std::int64_t>(anchor.y) + dy;
-          if (x < 0 || y < 0 || x >= width || y >= scene_.router.height ||
-              std::hypot(static_cast<double>(dx), static_cast<double>(dy)) >
-                  couplerReach()) {
-            continue;
-          }
-          exempt.push_back(static_cast<std::uint32_t>((y * width) + x));
+      const auto height = static_cast<std::int64_t>(scene_.router.height);
+      for (const auto& [dx, dy] : couplerDisc()) {
+        const auto x = static_cast<std::int64_t>(anchor.x) + dx;
+        const auto y = static_cast<std::int64_t>(anchor.y) + dy;
+        if (x < 0 || y < 0 || x >= width || y >= height) {
+          continue;
         }
+        exempt.push_back(static_cast<std::uint32_t>((y * width) + x));
       }
     }
     router_.setCrossingExemption(exempt);
@@ -31803,6 +31835,9 @@ private:
   Field field_;
   grid::BitGrid corridor_;
   grid::PriceGrid proximity_;
+  /// The offsets of `couplerDisc` and the reach they were worked out for.
+  std::vector<std::pair<std::int32_t, std::int32_t>> couplerDisc_;
+  double couplerDiscRadius_ = -1.0;
   /// The cells of the box of the corridor being built, a byte each, with a
   /// border of closed cells round them (`walkBand`).
   std::vector<std::uint8_t> band_;

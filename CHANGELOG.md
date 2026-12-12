@@ -415,10 +415,15 @@ releases may include breaking changes.
   the tiles of 32 by 32 cells written since the fill before, and a second buffer
   keeps a second fill value, so a fill with the other value swaps the two
   buffers; the fill of a lane polygon takes the edges each row crosses from a
-  table sorted by row. On one thread the Final stage of 9q goes from 39.7 s to
-  15 s, 17q from 44.1 s to 20.5 s, 21q from 148.8 s to 66 s, 33q from 187 s to
-  120 s, 45q from 419 s to 343 s, 57q from 473 s to 365 s and 69q from 1327 s
-  to 1093 s, with the same output byte for byte on every one of them ([#XXX])
+  table sorted by row. A capacity pass of the coupler insertion takes over the
+  memory of the walls and the chambers of the pass before it, and
+  `grid::chambersOfCached` writes only the rows of chamber labels that change
+  when the labels carry the number of its last call (`Chambers::serial`). The
+  crossing exemption around a coupler comes from a disc of offsets worked out
+  once per reach. On one thread the Final stage of 9q goes from 39.7 s to 15 s,
+  17q from 44.1 s to 20.5 s, 21q from 148.8 s to 66 s, 33q from 187 s to 120 s,
+  45q from 419 s to 343 s, 57q from 473 s to 365 s and 69q from 1327 s to 1093
+  s, with the same output byte for byte on every one of them ([#XXX])
   ([**@FeldmeierMichael**])
 - ⚡ Add `[stages.final] refinement_band_margin`, `1` by default: after a wire's
   first refinement search of a pass, a refinement round searches the wire within
