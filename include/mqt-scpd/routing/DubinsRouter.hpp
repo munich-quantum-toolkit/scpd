@@ -446,6 +446,17 @@ private:
     uint8_t exit = 0;
     uint8_t sweepsOrigin = 0;
     uint8_t endExtra = 0;
+    /// The eighth-turns from the heading of the primitive to its exit.
+    uint8_t turn = 0;
+    /// The end of the primitive and the state it reaches, as offsets from
+    /// the origin in the records and in the scratch of the search window:
+    /// see `relinkTables`.
+    int32_t endLinear = 0;
+    int32_t endState = 0;
+    /// The cells of the primitive in `pathLinear_`: the swept cells and the
+    /// end, without the origin, in the order of `triePaths_`.
+    uint16_t pathBegin = 0;
+    uint16_t pathLength = 0;
   };
   static constexpr uint8_t NO_PRIMITIVE = 0xFF;
   /// No upper bound on the cost of a search: see `setIncumbent`.
@@ -530,6 +541,10 @@ private:
   template <bool USE_PENALTY>
   void expandFree(const QueueEntry& current, const RoutingObjective& objective,
                   bool onlyStraight, bool useField);
+  /// Sets the offsets of the tables (`TrieNode::linear`,
+  /// `TriePrimitive::endLinear` and `endState`, `pathLinear_`) for rows of
+  /// `stride` cells.
+  void relinkTables(uint32_t stride);
   template <bool USE_PENALTY>
   Path searchOrthogonal(const RoutingObjective& objective,
                         const PathPoint& source, const PathPoint& target,
@@ -537,6 +552,20 @@ private:
   template <bool USE_PENALTY>
   void expandOrthogonal(const QueueEntry& current,
                         const RoutingObjective& objective, bool onlyStraight);
+  /// `expandFree` (`ORTHOGONAL` false) or `expandOrthogonal` for a state
+  /// whose moves stay inside the grid, in a search without a turn bound and,
+  /// in the free search, with the distance field as heuristic: the same
+  /// pushes in the same order, without the walk of the trie. A primitive
+  /// completes when every cell of its path passes, which is what the walk
+  /// tests, and the primitives complete in the order the walk completes
+  /// them. `turning` holds per heading what a state facing it still owes in
+  /// turning toward the target heading. False, with nothing done, when a
+  /// move of the state leaves the grid.
+  template <bool USE_PENALTY, bool ORTHOGONAL>
+  bool expandInterior(const QueueEntry& current, uint32_t currentLocal,
+                      const RoutingObjective& objective,
+                      const std::array<uint32_t, NUM_HEADINGS>& turning,
+                      bool onlyStraight);
 
   std::shared_ptr<const MovePrimitives> primitives_;
   SearchScratch& scratch_;
@@ -626,6 +655,19 @@ private:
   /// swept cells and the end, without the origin. Indexed like
   /// `triePrimitives_`.
   std::array<std::vector<std::vector<CellOffset>>, NUM_HEADINGS> triePaths_;
+  /// The cells of `triePaths_` as offsets in the records of the search
+  /// window, the paths of a heading one after another.
+  std::array<std::vector<int32_t>, NUM_HEADINGS> pathLinear_;
+  /// The primitives of each heading in the order the trie completes them.
+  std::array<std::array<uint8_t, MAX_PRIMITIVES_PER_HEADING>, NUM_HEADINGS>
+      completionOrder_{};
+  /// Per heading, the bit of every primitive, and of those that exit on an
+  /// axis (`onlyStraight`).
+  std::array<uint16_t, NUM_HEADINGS> allPrimitives_{};
+  std::array<uint16_t, NUM_HEADINGS> axisPrimitives_{};
+  /// Whether no two primitives of a heading reach the same state, which
+  /// `expandInterior` needs.
+  bool distinctEnds_ = false;
   std::array<uint32_t, NUM_HEADINGS> marginLeft_{};
   std::array<uint32_t, NUM_HEADINGS> marginRight_{};
   std::array<uint32_t, NUM_HEADINGS> marginUp_{};

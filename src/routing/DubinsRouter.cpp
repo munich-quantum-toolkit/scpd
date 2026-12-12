@@ -627,6 +627,7 @@ void DubinsRouter::buildTables() {
   for (auto& moves : reversed_) {
     moves.clear();
   }
+  bool distinct = true;
   for (uint32_t heading = 0; heading < NUM_HEADINGS; ++heading) {
     auto& tprims = triePrimitives_[heading];
     auto& tpaths = triePaths_[heading];
@@ -654,6 +655,8 @@ void DubinsRouter::buildTables() {
       tp.exit = p.exitHeading & 7U;
       tp.id = p.id;
       tp.sweptCount = static_cast<uint16_t>(p.swept.size());
+      tp.turn = static_cast<uint8_t>(
+          headingDistance(static_cast<Heading>(heading), tp.exit));
       // The move cost as the prototype tabulated it: rounded to float first.
       const auto moveCost = static_cast<uint32_t>(
           static_cast<double>(static_cast<float>(p.cost)) * 100.0);
@@ -773,9 +776,54 @@ void DubinsRouter::buildTables() {
     for (const uint32_t root : roots) {
       emit(emit, root, 0);
     }
+    uint32_t completed = 0;
+    for (const TrieNode& tn : tflat) {
+      if (tn.completes != NO_PRIMITIVE) {
+        completionOrder_[heading][completed++] = tn.completes;
+      }
+    }
+    allPrimitives_[heading] = 0;
+    axisPrimitives_[heading] = 0;
+    for (std::size_t li = 0; li < tprims.size(); ++li) {
+      allPrimitives_[heading] |= static_cast<uint16_t>(1U << li);
+      if ((tprims[li].exit & 1U) == 0U) {
+        axisPrimitives_[heading] |= static_cast<uint16_t>(1U << li);
+      }
+      for (std::size_t lj = 0; lj < li; ++lj) {
+        if (tprims[lj].endDx == tprims[li].endDx &&
+            tprims[lj].endDy == tprims[li].endDy &&
+            tprims[lj].exit == tprims[li].exit) {
+          distinct = false;
+        }
+      }
+    }
   }
-  trieStride_ = static_cast<uint32_t>(w);
+  distinctEnds_ = distinct;
+  relinkTables(static_cast<uint32_t>(w));
   tablesValid_ = true;
+}
+
+void DubinsRouter::relinkTables(const uint32_t stride) {
+  const auto s = static_cast<int32_t>(stride);
+  for (uint32_t heading = 0; heading < NUM_HEADINGS; ++heading) {
+    for (TrieNode& tn : trie_[heading]) {
+      tn.linear = (int32_t{tn.dy} * s) + tn.dx;
+    }
+    auto& linear = pathLinear_[heading];
+    linear.clear();
+    auto& tprims = triePrimitives_[heading];
+    for (std::size_t li = 0; li < tprims.size(); ++li) {
+      TriePrimitive& p = tprims[li];
+      p.endLinear = (int32_t{p.endDy} * s) + p.endDx;
+      p.endState = (p.endLinear * static_cast<int32_t>(NUM_HEADINGS)) + p.exit;
+      p.pathBegin = static_cast<uint16_t>(linear.size());
+      for (const CellOffset& c : triePaths_[heading][li]) {
+        linear.push_back((int32_t{c.dy} * s) + c.dx);
+      }
+      p.pathLength = static_cast<uint16_t>(triePaths_[heading][li].size());
+    }
+  }
+  trieStride_ = stride;
 }
 
 // --- Distance field
@@ -964,12 +1012,7 @@ void DubinsRouter::windowSearch(const PathPoint& source,
   boxH_ = y1 - boxY0_ + 1;
   scratch_.setWindow(boxX0_, boxY0_, boxW_, boxH_);
   if (trieStride_ != boxW_) {
-    for (auto& flat : trie_) {
-      for (TrieNode& tn : flat) {
-        tn.linear = (int32_t{tn.dy} * static_cast<int32_t>(boxW_)) + tn.dx;
-      }
-    }
-    trieStride_ = boxW_;
+    relinkTables(boxW_);
   }
 }
 
@@ -1399,6 +1442,10 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
     return {};
   }
   const bool useField = heuristic_ == Heuristic::DistanceField;
+  // Without a turn bound and with the field as heuristic, the states whose
+  // moves stay in the grid take the expansion without the trie walk.
+  const bool interior =
+      distinctEnds_ && useField && maxTurns_ < 0 && turnGoals_.empty();
   const uint32_t startIndex = stateIndex(objective.source.x, objective.source.y,
                                          objective.source.heading);
   bound_ = priceOfIncumbent<USE_PENALTY, false>(objective, onlyStraight);
@@ -1439,7 +1486,11 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
         lastCost_ = current.g;
         return assemble(reconstruct(currentIndex, startIndex), source, target);
       }
-      expandFree<USE_PENALTY>(current, objective, onlyStraight, useField);
+      if (!interior || !expandInterior<USE_PENALTY, false>(
+                           current, currentIndex / NUM_HEADINGS, objective,
+                           bendLb_, onlyStraight)) {
+        expandFree<USE_PENALTY>(current, objective, onlyStraight, useField);
+      }
     }
     if (bound_ == NO_BOUND) {
       return {};
@@ -1647,6 +1698,143 @@ void DubinsRouter::expandFree(const QueueEntry& current,
   }
 }
 
+template <bool USE_PENALTY, bool ORTHOGONAL>
+bool DubinsRouter::expandInterior(
+    const QueueEntry& current, const uint32_t currentLocal,
+    const RoutingObjective& objective,
+    const std::array<uint32_t, NUM_HEADINGS>& turning,
+    const bool onlyStraight) {
+  const uint32_t heading = current.heading & 7U;
+  const uint32_t cx = current.x;
+  const uint32_t cy = current.y;
+  if (cx < marginLeft_[heading] || cx + marginRight_[heading] >= width_ ||
+      cy < marginUp_[heading] || cy + marginDown_[heading] >= height_) {
+    return false;
+  }
+  const auto& tprims = triePrimitives_[heading];
+  const auto count = static_cast<uint32_t>(tprims.size());
+  // The records and the states as seen from the current cell: every move
+  // of the state ends inside the window, which pads the open cells by the
+  // reach of a move.
+  const CellRecord* here = records_.data() + currentLocal;
+  const uint32_t stamp = fieldStamp_;
+  const uint32_t g = current.g;
+  const uint32_t stateBase = currentLocal * NUM_HEADINGS;
+
+  // The candidates, as the expansion with the walk picks them.
+  uint32_t alive = 0;
+  uint32_t reachedEnds = 0;
+  std::array<uint32_t, MAX_PRIMITIVES_PER_HEADING> endCost{};
+  std::array<uint32_t, MAX_PRIMITIVES_PER_HEADING> endDistance{};
+  for (uint32_t i = 0; i < count; ++i) {
+    const TriePrimitive& p = tprims[i];
+    const CellRecord& r = here[p.endLinear];
+    const uint32_t index = stateBase + static_cast<uint32_t>(p.endState);
+    const bool reached = scratch_.reached(index);
+    const uint32_t cost = reached ? scratch_.cost(index) : 0U;
+    bool open = (r.field >> FIELD_DISTANCE_BITS) == stamp;
+    uint32_t distance = 0;
+    if constexpr (ORTHOGONAL) {
+      distance =
+          octile(static_cast<uint32_t>(static_cast<int32_t>(cx) + p.endDx),
+                 static_cast<uint32_t>(static_cast<int32_t>(cy) + p.endDy),
+                 objective.target.x, objective.target.y);
+      // The end cell is recorded with the heading the move leaves on, so
+      // under `exitCheck_` it has to pass the rule on that heading too.
+      open = open && ((r.allowed >> heading) & 1U) != 0U &&
+             (!exitCheck_ || ((r.allowed >> p.exit) & 1U) != 0U);
+    } else {
+      distance = r.field & FIELD_DISTANCE_MASK;
+    }
+    const bool under = g + p.costBend + distance + turning[p.exit] <= bound_;
+    const bool dominated = reached && ((cost & SearchScratch::CLOSED) != 0U ||
+                                       g + p.costBend >= cost);
+    endCost[i] = cost;
+    endDistance[i] = distance;
+    reachedEnds |= static_cast<uint32_t>(reached) << i;
+    alive |= static_cast<uint32_t>(open & under & !dominated) << i;
+  }
+  alive &= onlyStraight ? axisPrimitives_[heading] : allPrimitives_[heading];
+  if (alive == 0U) {
+    return true;
+  }
+
+  uint32_t penaltyCurrent = 0;
+  if constexpr (USE_PENALTY) {
+    // From the grid, not the record: the source of a search may lie on a
+    // closed cell, which has no record.
+    penaltyCurrent = static_[(static_cast<std::size_t>(cy) * width_) + cx];
+  }
+  const int32_t* paths = pathLinear_[heading].data();
+  const auto& order = completionOrder_[heading];
+  uint32_t passed = boundWindow_.passed;
+  uint32_t kept = boundWindow_.kept;
+  for (uint32_t k = 0; k < count; ++k) {
+    const uint32_t i = order[k];
+    if (((alive >> i) & 1U) == 0U) {
+      continue;
+    }
+    const TriePrimitive& p = tprims[i];
+    // The cells before the end; the end passed as a candidate. A cell has
+    // to be open and, in the orthogonal search, let the current heading
+    // cross it.
+    const int32_t* path = paths + p.pathBegin;
+    const uint32_t before = p.pathLength - 1U;
+    uint32_t closed = 0;
+    uint32_t sum = 0;
+    for (uint32_t j = 0; j < before; ++j) {
+      const CellRecord& swept = here[path[j]];
+      closed |= (swept.field >> FIELD_DISTANCE_BITS) ^ stamp;
+      if constexpr (ORTHOGONAL) {
+        closed |= ((swept.allowed >> heading) & 1U) ^ 1U;
+      }
+      if constexpr (USE_PENALTY) {
+        sum += swept.penalty;
+      }
+    }
+    if (closed != 0U) {
+      continue;
+    }
+    const uint32_t turns = uint32_t{current.turns} + p.turn;
+    passed = std::max(passed, turns);
+    uint32_t penaltyTerm = 0;
+    if constexpr (USE_PENALTY) {
+      const CellRecord& end = here[p.endLinear];
+      sum += uint32_t{end.penalty} * (1U + p.endExtra);
+      if (p.sweepsOrigin != 0U) {
+        sum += penaltyCurrent;
+      }
+      penaltyTerm =
+          PENALTY_SCALE * (sum + (uint32_t{end.wire} * (1U + p.sweptCount)));
+    }
+    const uint32_t tentative = g + p.costBend + penaltyTerm;
+    const uint32_t cost = endCost[i];
+    if (((reachedEnds >> i) & 1U) != 0U &&
+        ((cost & SearchScratch::CLOSED) != 0U || tentative >= cost)) {
+      continue;
+    }
+    kept = std::max(kept, turns);
+    scratch_.reach(stateBase + static_cast<uint32_t>(p.endState), tentative);
+    const uint32_t f = tentative + endDistance[i] + turning[p.exit];
+    if (f <= bound_) {
+      open_.push(
+          {.x = static_cast<uint16_t>(static_cast<int32_t>(cx) + p.endDx),
+           .y = static_cast<uint16_t>(static_cast<int32_t>(cy) + p.endDy),
+           .heading = p.exit,
+           .turns = static_cast<uint8_t>(std::min<uint32_t>(255U, turns)),
+           .move = SearchScratch::packMove(p.id, heading),
+           .f = f,
+           .g = tentative},
+          f);
+    }
+  }
+  if constexpr (!ORTHOGONAL) {
+    boundWindow_.passed = passed;
+    boundWindow_.kept = kept;
+  }
+  return true;
+}
+
 // --- The orthogonal search
 // ------------------------------------------------------
 
@@ -1794,6 +1982,15 @@ Path DubinsRouter::searchOrthogonal(const RoutingObjective& objective,
     ++reachRefused_;
     return {};
   }
+  // Without a turn bound, the states whose moves stay in the grid take the
+  // expansion without the trie walk.
+  const bool interior = distinctEnds_ && maxTurns_ < 0 && turnGoals_.empty();
+  std::array<uint32_t, NUM_HEADINGS> turning{};
+  for (uint32_t a = 0; a < NUM_HEADINGS; ++a) {
+    turning[a] =
+        headingDistance(static_cast<Heading>(a), objective.target.heading) *
+        params_.bendPenalty;
+  }
   const uint32_t startIndex = stateIndex(objective.source.x, objective.source.y,
                                          objective.source.heading);
   bound_ = priceOfIncumbent<USE_PENALTY, true>(objective, onlyStraight);
@@ -1830,7 +2027,11 @@ Path DubinsRouter::searchOrthogonal(const RoutingObjective& objective,
           current.heading == objective.target.heading) {
         return assemble(reconstruct(currentIndex, startIndex), source, target);
       }
-      expandOrthogonal<USE_PENALTY>(current, objective, onlyStraight);
+      if (!interior || !expandInterior<USE_PENALTY, true>(
+                           current, currentIndex / NUM_HEADINGS, objective,
+                           turning, onlyStraight)) {
+        expandOrthogonal<USE_PENALTY>(current, objective, onlyStraight);
+      }
     }
     if (bound_ == NO_BOUND) {
       return {};

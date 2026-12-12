@@ -382,27 +382,31 @@ releases may include breaking changes.
   so the memory a search touches lies close together; the way a wire already has
   prices an upper bound on its next search (`setIncumbent`), which drops every
   state that cannot beat it and finds the same way; and the state the next pop
-  needs is loaded ahead of it. The search scratch (`routing::SearchScratch`)
-  holds the cost of a state in four bytes, whose top bit marks the state closed,
-  and the move that reached it in two, written once when the state is closed;
-  one bit per state of the window says whether the search has reached it, so a
-  state the search has not reached costs no read of the arrays and no array is
-  cleared between searches: 48 bytes per cell where it was 64, and no stamp per
-  state. The scratch and the cell records are backed by huge pages where the
-  platform grants them on request (`grid::adviseHugePages`), which spares the
-  large chips most of their misses of the translation lookaside buffer. A search
-  whose target no move can end on, which used to cost the whole corridor at
-  every heading, ends at once: a walk of a few thousand states backward from the
-  target tells it before the search begins. The coupler insertion renders what
-  is left of a resonator once per place, builds each pad of a merged unit once
-  per move, hands out join candidates off a heap and clears its loop detector by
-  stamp; the corridor builder walks its band over a byte map of the box, prices
-  a room a row at a time and judges the meetings of its fences on squared
-  distances. On one thread the Final stage of 9q goes from 39.7 s to 15 s, 17q
-  from 44.1 s to 20.5 s, 21q from 148.8 s to 66 s, 33q from 187 s to 120 s, 45q
-  from 419 s to 343 s, 57q from 473 s to 365 s and 69q from 1327 s to 1093 s,
-  with the same output byte for byte on every one of them ([#XXX])
-  ([**@FeldmeierMichael**])
+  needs is loaded ahead of it. In a search without a turn bound, a state whose
+  moves stay inside the grid skips the walk of the cell trie: the expansion
+  reads the cells of every move at fixed offsets in the records, picks the moves
+  that can improve their end states without a branch, and pushes them in the
+  order the walk would, so the search expands the same states in the same order.
+  The search scratch (`routing::SearchScratch`) holds the cost of a state in
+  four bytes, whose top bit marks the state closed, and the move that reached it
+  in two, written once when the state is closed; one bit per state of the window
+  says whether the search has reached it, so a state the search has not reached
+  costs no read of the arrays and no array is cleared between searches: 48 bytes
+  per cell where it was 64, and no stamp per state. The scratch and the cell
+  records are backed by huge pages where the platform grants them on request
+  (`grid::adviseHugePages`), which spares the large chips most of their misses
+  of the translation lookaside buffer. A search whose target no move can end on,
+  which used to cost the whole corridor at every heading, ends at once: a walk
+  of a few thousand states backward from the target tells it before the search
+  begins. The coupler insertion renders what is left of a resonator once per
+  place, builds each pad of a merged unit once per move, hands out join
+  candidates off a heap and clears its loop detector by stamp; the corridor
+  builder walks its band over a byte map of the box, prices a room a row at a
+  time and judges the meetings of its fences on squared distances. On one thread
+  the Final stage of 9q goes from 39.7 s to 15 s, 17q from 44.1 s to 20.5 s, 21q
+  from 148.8 s to 66 s, 33q from 187 s to 120 s, 45q from 419 s to 343 s, 57q
+  from 473 s to 365 s and 69q from 1327 s to 1093 s, with the same output byte
+  for byte on every one of them ([#XXX]) ([**@FeldmeierMichael**])
 - ⚡ Add `[stages.final] refinement_band_margin`, `1` by default: after a wire's
   first refinement search of a pass, a refinement round searches the wire within
   twice its last move plus the margin, in wire spacings, and in the whole band

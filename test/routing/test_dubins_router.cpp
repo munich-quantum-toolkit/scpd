@@ -1045,4 +1045,144 @@ TEST(DubinsRouter, TheTurnBoundCutsOffWhatTheTurnLimitCutsOff) {
   }
 }
 
+/// What a search returns for one placement of a problem.
+struct Placed {
+  Path way;
+  uint32_t cost = 0;
+  uint64_t expansions = 0;
+};
+
+/// A room of 90 x 60 cells with its corner at (`ox`, `oy`), every cell
+/// outside it closed: a wall to go round, a wire price that varies across
+/// the room and, for the orthogonal search, a wire to cross. The search runs
+/// from the west side of the room to the east side.
+Placed solveInRoom(const uint32_t ox, const uint32_t oy,
+                   const bool orthogonal) {
+  constexpr uint32_t ROOM_WIDTH = 90;
+  constexpr uint32_t ROOM_HEIGHT = 60;
+  Fixture f;
+  for (uint32_t y = 0; y < HEIGHT; ++y) {
+    for (uint32_t x = 0; x < WIDTH; ++x) {
+      const bool inside =
+          x >= ox && x < ox + ROOM_WIDTH && y >= oy && y < oy + ROOM_HEIGHT;
+      if (!inside) {
+        f.corridor.setCell(x, y);
+        continue;
+      }
+      f.wire[(static_cast<std::size_t>(y) * WIDTH) + x] =
+          static_cast<uint16_t>((((x - ox) / 7) + ((y - oy) / 5)) % 6);
+    }
+  }
+  for (uint32_t y = oy + 15; y < oy + ROOM_HEIGHT; ++y) {
+    for (uint32_t x = ox + 40; x < ox + 45; ++x) {
+      f.corridor.setCell(x, y);
+    }
+  }
+  f.router.attachCorridor(&f.corridor);
+  const RoutingObjective objective{
+      {.x = ox + 2, .y = oy + 45, .heading = 6, .primitive = 0},
+      {.x = ox + 87, .y = oy + 40, .heading = 6, .primitive = 0}};
+  Placed placed;
+  if (orthogonal) {
+    Path wire;
+    for (uint32_t y = oy; y < oy + ROOM_HEIGHT; ++y) {
+      wire.push_back({.x = ox + 65,
+                      .y = y,
+                      .heading = 4,
+                      .primitive = f.primitives->straight(4)});
+    }
+    f.router.buildOrthogonalConstraints({wire}, {false}, 6);
+    placed.way = f.router.routeOrthogonal(objective, true);
+  } else {
+    placed.way = f.router.route(objective, true);
+    placed.cost = f.router.lastSearchCost();
+    placed.expansions = f.router.lastSearchExpansions();
+  }
+  for (PathPoint& point : placed.way) {
+    point.x -= ox;
+    point.y -= oy;
+  }
+  return placed;
+}
+
+TEST(DubinsRouter, TheWayDoesNotDependOnWhereTheProblemLies) {
+  // The same problem twice: in the corner of the grid, where the moves of
+  // many states leave the grid, and well inside it, where none do. Both
+  // searches find the same way, at the same cost after the same expansions.
+  for (const bool orthogonal : {false, true}) {
+    const Placed corner = solveInRoom(0, 0, orthogonal);
+    const Placed inside = solveInRoom(110, 70, orthogonal);
+    ASSERT_FALSE(corner.way.empty()) << orthogonal;
+    EXPECT_EQ(corner.way, inside.way) << orthogonal;
+    EXPECT_EQ(corner.cost, inside.cost) << orthogonal;
+    EXPECT_EQ(corner.expansions, inside.expansions) << orthogonal;
+    EXPECT_GT(countBends(corner.way), 0U) << orthogonal;
+  }
+}
+
+/// A turn limit that no way reaches changes nothing: the search finds the
+/// same way, and the free search at the same cost after the same
+/// expansions. The search without a limit takes its own expansion for the
+/// states whose moves stay in the grid; under a limit every state takes the
+/// expansion that counts the turns.
+TEST(DubinsRouter, ATurnLimitNoWayReachesChangesNothing) {
+  // More eighth-turns than a state can record.
+  constexpr int16_t LIMIT = 1000;
+  std::size_t compared = 0;
+  for (const TurnCase& one : turnCases()) {
+    for (const bool usePenalty : {false, true}) {
+      Fixture f;
+      for (const auto& wall : one.walls) {
+        f.block(wall[0], wall[1], wall[2], wall[3]);
+      }
+      const Path free = f.router.route(one.objective, usePenalty);
+      const auto cost = f.router.lastSearchCost();
+      const auto expansions = f.router.lastSearchExpansions();
+      f.router.setMaxTurns(LIMIT);
+      const Path limited = f.router.route(one.objective, usePenalty);
+      EXPECT_EQ(limited, free) << usePenalty;
+      EXPECT_EQ(f.router.lastSearchCost(), cost) << usePenalty;
+      EXPECT_EQ(f.router.lastSearchExpansions(), expansions) << usePenalty;
+      EXPECT_FALSE(f.router.lastSearchCutOff()) << usePenalty;
+      compared += free.empty() ? 0U : 1U;
+    }
+  }
+  EXPECT_GE(compared, 12U);
+
+  // The orthogonal search across a diagonal wire with a narrow halo, which
+  // an arc can sweep without ending on it, with and without the test of the
+  // exit heading.
+  Path wire;
+  for (uint32_t k = 0; k < 150; ++k) {
+    wire.push_back({.x = 80 + k, .y = 20 + k, .heading = 5, .primitive = 0});
+  }
+  std::size_t crossed = 0;
+  for (const bool exitCheck : {false, true}) {
+    for (const Heading sourceHeading : {Heading{5}, Heading{6}, Heading{7}}) {
+      for (const uint32_t targetX : {170U, 200U}) {
+        for (const uint32_t targetY : {60U, 120U, 170U}) {
+          for (const Heading heading : {Heading{0}, Heading{6}, Heading{7}}) {
+            const RoutingObjective objective{
+                {.x = 30, .y = 100, .heading = sourceHeading, .primitive = 0},
+                {.x = targetX,
+                 .y = targetY,
+                 .heading = heading,
+                 .primitive = 0}};
+            Fixture f;
+            f.router.buildOrthogonalConstraints({wire}, {false}, 2);
+            f.router.setOrthogonalExitCheck(exitCheck);
+            const Path free = f.router.routeOrthogonal(objective, true);
+            f.router.setMaxTurns(LIMIT);
+            EXPECT_EQ(f.router.routeOrthogonal(objective, true), free)
+                << exitCheck << " " << int{sourceHeading} << " " << targetX
+                << "," << targetY << " " << int{heading};
+            crossed += free.empty() ? 0U : 1U;
+          }
+        }
+      }
+    }
+  }
+  EXPECT_GE(crossed, 80U);
+}
+
 } // namespace
