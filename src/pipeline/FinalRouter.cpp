@@ -31,6 +31,7 @@
 #include "mqt-scpd/grid/RoutingBottlenecks.hpp"
 #include "mqt-scpd/grid/Stencil.hpp"
 #include "mqt-scpd/grid/Voronoi.hpp"
+#include "mqt-scpd/pipeline/BandWalk.hpp"
 #include "mqt-scpd/pipeline/CapacityFlow.hpp"
 #include "mqt-scpd/pipeline/CapacityPlanner.hpp"
 #include "mqt-scpd/pipeline/CombinationOrder.hpp"
@@ -29213,7 +29214,11 @@ private:
     // touch the rest of the grid. On the 21-qubit chip a short wire's box is
     // a fortieth of it.
     box_ = boxOf(wire, reach);
-    walkBand(wire.way, reach);
+    // A coupler body stands in the way of a wire that has to go around it,
+    // but not of a feedline: the feedline is what the coupler is there to
+    // meet, and it runs along the body on purpose.
+    openBox_ = band_.open(scene_.blocked, blockOnBodies_ ? &bodies_ : nullptr,
+                          box_, wire.way, reach, bandDepthWanted_, corridor_);
     // The guards in front of the other wires' target ports and behind their
     // source ports' stubs (`beginPass`).
     for (const auto& guard : targetGuards_) {
@@ -29256,173 +29261,6 @@ private:
     openFixedPlaces(wire);
   }
 
-  /// The band of `buildCorridor`: open every cell of `box_` that is not
-  /// artwork — nor a coupler body, under `blockOnBodies_` — and that a walk
-  /// of at most `reach` steps from a cell of `way` reaches, each step onto
-  /// one of the eight neighbours and over such cells only; and grow
-  /// `openBox_` over them.
-  ///
-  /// A breadth-first walk, level by level, over a byte map of the box with a
-  /// border of closed cells round it, so that no step needs a bounds check.
-  /// The walk enters every cell at the least number of steps, so a cell
-  /// entered from a neighbour is not offered the three cells that neighbour
-  /// touches: each is closed or was entered a level earlier at the latest.
-  /// On the 9-qubit chip the band opens a quarter of a million cells a
-  /// search, so the artwork goes into the byte map a word at a time and the
-  /// open cells come out of it the same way.
-  void walkBand(const Path& way, const std::uint32_t reach) {
-    constexpr std::uint8_t FREE = 0;
-    constexpr std::uint8_t OPEN = 1;
-    constexpr std::uint8_t CLOSED = 2;
-    const auto width = static_cast<std::int64_t>(scene_.router.width);
-    const auto columns = box_.maxX - box_.minX + 1;
-    const auto rows = box_.maxY - box_.minY + 1;
-    const auto stride = static_cast<std::size_t>(columns + 2);
-    band_.assign(stride * static_cast<std::size_t>(rows + 2), CLOSED);
-    bandDepth_.resize(band_.size());
-    if (bandDepthWanted_) {
-      std::ranges::fill(bandDepth_, std::uint16_t{0});
-    }
-    const auto rowOf = [&](const std::int64_t y) {
-      return band_.data() + ((static_cast<std::size_t>(y) + 1) * stride) + 1;
-    };
-    const auto cellOf = [&](const std::int64_t y) {
-      return static_cast<std::size_t>(((box_.minY + y) * width) + box_.minX);
-    };
-    // A coupler body stands in the way of a wire that has to go around it,
-    // but not of a feedline: the feedline is what the coupler is there to
-    // meet, and it runs along the body on purpose.
-    for (std::int64_t y = 0; y < rows; ++y) {
-      auto* const row = rowOf(y);
-      auto cell = cellOf(y);
-      for (std::int64_t x = 0; x < columns; x += 64, cell += 64) {
-        auto closed = scene_.blocked.bitsAt(cell);
-        if (blockOnBodies_) {
-          closed |= bodies_.bitsAt(cell);
-        }
-        std::array<std::uint8_t, 64> bytes{};
-        for (std::size_t k = 0; k < 8; ++k) {
-          const auto eight =
-              bytesOfBits(static_cast<std::uint8_t>(closed >> (8 * k))) << 1U;
-          std::memcpy(bytes.data() + (8 * k), &eight, 8);
-        }
-        std::memcpy(
-            row + x, bytes.data(),
-            static_cast<std::size_t>(std::min<std::int64_t>(64, columns - x)));
-      }
-    }
-
-    // The steps onto the eight neighbours, (-1, -1) first and (1, 1) last,
-    // so that step `k` and step `7 - k` are opposite; and, for a cell
-    // entered by the neighbour at step `came`, the steps still to offer,
-    // as a bit per step. A cell entered first, with no such neighbour, is
-    // offered all eight.
-    const auto across = static_cast<std::ptrdiff_t>(stride);
-    const std::array<std::ptrdiff_t, 8> steps{
-        -across - 1, -across,    -across + 1, -1,
-        1,           across - 1, across,      across + 1};
-    constexpr std::array<std::uint8_t, 9> OFFERED{0xF4, 0xF8, 0xE9, 0xD6, 0x6B,
-                                                  0x97, 0x1F, 0x2F, 0xFF};
-    const auto enter = [&](const std::size_t cell, const std::uint32_t came,
-                           const std::uint32_t depth) {
-      band_[cell] = OPEN;
-      bandDepth_[cell] =
-          static_cast<std::uint16_t>(std::min<std::uint32_t>(depth, 65535U));
-      bandQueue_.push_back((static_cast<std::uint32_t>(cell) << 4U) | came);
-    };
-    bandQueue_.clear();
-    for (const auto& point : way) {
-      if (point.x < box_.minX || point.x > box_.maxX || point.y < box_.minY ||
-          point.y > box_.maxY) {
-        continue;
-      }
-      const auto cell =
-          (static_cast<std::size_t>(point.y - box_.minY + 1) * stride) +
-          static_cast<std::size_t>(point.x - box_.minX + 1);
-      if (band_[cell] == FREE) {
-        enter(cell, 8, 0);
-      }
-    }
-    std::size_t head = 0;
-    bandLevelEnds_.assign(static_cast<std::size_t>(reach) + 1, 0);
-    bandLevelEnds_[0] = static_cast<std::uint32_t>(bandQueue_.size());
-    for (std::uint32_t depth = 0; depth < reach && head < bandQueue_.size();
-         ++depth) {
-      const auto level = bandQueue_.size();
-      for (; head < level; ++head) {
-        const auto entry = bandQueue_[head];
-        const auto cell = static_cast<std::ptrdiff_t>(entry >> 4U);
-        for (auto offered = OFFERED[entry & 15U]; offered != 0;
-             offered &= static_cast<std::uint8_t>(offered - 1U)) {
-          const auto k = static_cast<std::size_t>(std::countr_zero(offered));
-          const auto next = static_cast<std::size_t>(cell + steps[k]);
-          if (band_[next] == FREE) {
-            enter(next, static_cast<std::uint32_t>(7 - k), depth + 1);
-          }
-        }
-      }
-      bandLevelEnds_[depth + 1] = static_cast<std::uint32_t>(bandQueue_.size());
-    }
-    // A walk that ran out of cells before its reach: the levels it never
-    // reached end where it ended.
-    for (std::size_t d = 1; d < bandLevelEnds_.size(); ++d) {
-      bandLevelEnds_[d] = std::max(bandLevelEnds_[d], bandLevelEnds_[d - 1]);
-    }
-
-    for (std::int64_t y = 0; y < rows; ++y) {
-      const auto* const row = rowOf(y);
-      auto cell = cellOf(y);
-      auto first = columns;
-      std::int64_t last = -1;
-      for (std::int64_t x = 0; x < columns; x += 64, cell += 64) {
-        const auto count = std::min<std::int64_t>(64, columns - x);
-        std::uint64_t open = 0;
-        std::int64_t k = 0;
-        for (; k + 8 <= count; k += 8) {
-          std::uint64_t eight = 0;
-          std::memcpy(&eight, row + x + k, 8);
-          open |= static_cast<std::uint64_t>(bitsOfBytes(eight)) << k;
-        }
-        for (; k < count; ++k) {
-          open |= static_cast<std::uint64_t>(row[x + k] == OPEN) << k;
-        }
-        if (open == 0) {
-          continue;
-        }
-        corridor_.setBits(cell, open, false);
-        first = std::min(first, x + std::countr_zero(open));
-        last = x + 63 - std::countl_zero(open);
-      }
-      if (last >= 0) {
-        stretchOpenBox(box_.minX + first, box_.minY + y);
-        stretchOpenBox(box_.minX + last, box_.minY + y);
-      }
-    }
-  }
-
-  /// The index in `band_` of a cell of the grid inside `box_`, or none.
-  [[nodiscard]] std::optional<std::size_t>
-  bandIndexOf(const PathPoint& at) const {
-    const auto x = static_cast<std::int64_t>(at.x);
-    const auto y = static_cast<std::int64_t>(at.y);
-    if (x < box_.minX || x > box_.maxX || y < box_.minY || y > box_.maxY) {
-      return std::nullopt;
-    }
-    const auto stride = static_cast<std::size_t>(box_.maxX - box_.minX + 3);
-    return (static_cast<std::size_t>(y - box_.minY + 1) * stride) +
-           static_cast<std::size_t>(x - box_.minX + 1);
-  }
-
-  /// The cell of the grid at an index of `band_`.
-  [[nodiscard]] std::size_t gridCellOfBand(const std::size_t index) const {
-    const auto stride = static_cast<std::size_t>(box_.maxX - box_.minX + 3);
-    const auto row = static_cast<std::int64_t>(index / stride) - 1;
-    const auto column = static_cast<std::int64_t>(index % stride) - 1;
-    return static_cast<std::size_t>(
-        ((box_.minY + row) * static_cast<std::int64_t>(scene_.router.width)) +
-        box_.minX + column);
-  }
-
   /// The band a refinement searches a wire in: the band built, or, under
   /// `refinement_band_margin`, twice the move the wire's last
   /// search of the pass made plus the margin, at least twice the margin,
@@ -29441,18 +29279,12 @@ private:
   /// stands as the whole band priced it.
   void narrowBand(const std::uint32_t limit) {
     narrowed_.clear();
-    if (limit >= bandLevelEnds_.size()) {
-      return;
-    }
-    for (auto at = static_cast<std::size_t>(bandLevelEnds_[limit]);
-         at < bandQueue_.size(); ++at) {
-      const auto cell =
-          gridCellOfBand(static_cast<std::size_t>(bandQueue_[at] >> 4U));
+    band_.forEachBeyond(limit, [&](const std::size_t cell) {
       if (!corridor_.test(cell)) {
         corridor_.set(cell, true);
         narrowed_.push_back(cell);
       }
-    }
+    });
   }
 
   /// Open the cells `narrowBand` closed again.
@@ -29468,26 +29300,16 @@ private:
   [[nodiscard]] std::uint32_t moveOf(const Path& way) const {
     std::uint32_t most = 0;
     for (const auto& point : way) {
-      if (const auto index = bandIndexOf(point)) {
-        most = std::max<std::uint32_t>(most, bandDepth_[*index]);
+      const auto x = static_cast<std::int64_t>(point.x);
+      const auto y = static_cast<std::int64_t>(point.y);
+      if (x < box_.minX || x > box_.maxX || y < box_.minY || y > box_.maxY) {
+        continue;
+      }
+      if (const auto depth = band_.depthAt(point)) {
+        most = std::max(most, *depth);
       }
     }
     return most;
-  }
-
-  /// The eight bits of a byte as eight bytes of 0 or 1, bit `k` as byte `k`.
-  [[nodiscard]] static std::uint64_t bytesOfBits(const std::uint8_t bits) {
-    const auto copies =
-        static_cast<std::uint64_t>(bits) * 0x0101010101010101ULL;
-    return (((copies & 0x8040201008040201ULL) + 0x7F7F7F7F7F7F7F7FULL) >> 7U) &
-           0x0101010101010101ULL;
-  }
-
-  /// The lowest bit of each of eight bytes as eight bits, byte `k` as bit
-  /// `k`.
-  [[nodiscard]] static std::uint8_t bitsOfBytes(const std::uint64_t bytes) {
-    return static_cast<std::uint8_t>(
-        ((bytes & 0x0101010101010101ULL) * 0x0102040810204080ULL) >> 56U);
   }
 
   /// Fence a search in: the ways of these wires, inflated by the clearance,
@@ -30762,13 +30584,7 @@ private:
   }
 
   /// The box a band can reach, so that nothing sweeps the whole grid.
-  struct Box {
-    std::int64_t minX = 0;
-    std::int64_t minY = 0;
-    std::int64_t maxX = -1;
-    std::int64_t maxY = -1;
-    [[nodiscard]] bool empty() const { return maxX < minX || maxY < minY; }
-  };
+  using Box = BandWalk::Box;
 
   /// The cells of `box` that `test` holds for, as one string: a row of the
   /// box after the other, bottom up, split by `;`. A row is the columns at
@@ -31759,19 +31575,9 @@ private:
   /// The offsets of `couplerDisc` and the reach they were worked out for.
   std::vector<std::pair<std::int32_t, std::int32_t>> couplerDisc_;
   double couplerDiscRadius_ = -1.0;
-  /// The cells of the box of the corridor being built, a byte each, with a
-  /// border of closed cells round them (`walkBand`).
-  std::vector<std::uint8_t> band_;
-  /// The cells `walkBand` entered, in order, each with the step back onto
-  /// the neighbour it was entered from.
-  std::vector<std::uint32_t> bandQueue_;
-  /// How many cells `bandQueue_` holds at most `d` steps from the way, for
-  /// each `d` up to the reach of the walk.
-  std::vector<std::uint32_t> bandLevelEnds_;
-  /// The steps from the way at which `walkBand` entered each cell of the
-  /// box, indexed like `band_`; cleared only while `bandDepthWanted_`
-  /// holds, which a refinement that narrows its bands asks for.
-  std::vector<std::uint16_t> bandDepth_;
+  /// The band of the corridor being built (`buildCorridor`), and whether a
+  /// refinement that narrows its bands reads the steps of its cells.
+  BandWalk band_;
   bool bandDepthWanted_ = false;
   /// The cells `narrowBand` closed, to open again (`widenBand`).
   std::vector<std::size_t> narrowed_;
