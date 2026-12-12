@@ -702,6 +702,101 @@ TEST(DubinsRouter, AnIncumbentBoundsTheOrthogonalSearchToo) {
   EXPECT_EQ(f.router.route(ACROSS, true), free);
 }
 
+/// The price the search charges for a way, as its expansions price the
+/// moves: for every move from the end of the source stub to the start of
+/// the target stub, the length and the bend, and, with the penalties, the
+/// static penalty of every swept cell and of the end cell once more, and
+/// the wire price of the end cell once per swept cell and once more.
+uint64_t priceOfWay(const Fixture& f, const Path& way, const bool usePenalty) {
+  const SearchParams& params = f.router.params();
+  const std::vector<uint8_t>& statics = f.router.staticProximity();
+  const auto at = [](const int64_t x, const int64_t y) {
+    return static_cast<std::size_t>((y * WIDTH) + x);
+  };
+  // The head stub ends on the state the search starts from; the tail stub
+  // starts on the state it ends on.
+  std::size_t k = params.startStraightLength;
+  const std::size_t goal = way.size() - 1 - params.endStraightLength;
+  uint64_t price = 0;
+  while (k < goal) {
+    const PathPoint& state = way[k];
+    const Primitive* move = f.primitives->find(state.heading, state.primitive);
+    if (move == nullptr) {
+      ADD_FAILURE() << "no move " << state.primitive << " leaves heading "
+                    << static_cast<int>(state.heading) << " at " << k;
+      return 0;
+    }
+    const auto length = static_cast<uint32_t>(
+        static_cast<double>(static_cast<float>(move->cost)) * 100.0);
+    price += length + (headingDistance(state.heading, move->exitHeading) *
+                       params.bendPenalty);
+    const int64_t endX = static_cast<int64_t>(state.x) + move->dx;
+    const int64_t endY = static_cast<int64_t>(state.y) + move->dy;
+    if (usePenalty) {
+      uint64_t penalty = statics[at(endX, endY)];
+      for (const CellOffset& c : move->swept) {
+        penalty += statics[at(static_cast<int64_t>(state.x) + c.dx,
+                              static_cast<int64_t>(state.y) + c.dy)];
+      }
+      penalty += static_cast<uint64_t>(f.wire[at(endX, endY)]) *
+                 (1 + move->swept.size());
+      price += 100 * penalty;
+    }
+    // The state the move reaches: the way's next point on its end cell
+    // with its exit heading.
+    std::size_t next = k + 1;
+    while (next <= goal && !(way[next].x == endX && way[next].y == endY &&
+                             way[next].heading == move->exitHeading)) {
+      ++next;
+    }
+    if (next > goal) {
+      ADD_FAILURE() << "the move at " << k << " ends off the way";
+      return 0;
+    }
+    k = next;
+  }
+  return price;
+}
+
+TEST(DubinsRouter, TheCostOfASearchIsThePriceOfItsMoves) {
+  // The cost a search reports is the sum of the prices of the moves of the
+  // way it found: on an open grid and among obstacles, with and without the
+  // penalties.
+  const RoutingObjective slanted{
+      {.x = 30, .y = 60, .heading = 6, .primitive = 0},
+      {.x = 260, .y = 140, .heading = 6, .primitive = 0}};
+  for (const bool mixed : {false, true}) {
+    for (const bool usePenalty : {false, true}) {
+      for (const RoutingObjective& objective : {ACROSS, slanted}) {
+        Fixture f;
+        // A wire price that rises and falls across the grid, so that the
+        // way pays a different price on every cell it ends a move on.
+        for (uint32_t y = 0; y < HEIGHT; ++y) {
+          for (uint32_t x = 0; x < WIDTH; ++x) {
+            f.wire[(static_cast<std::size_t>(y) * WIDTH) + x] =
+                static_cast<uint16_t>(((x / 7) + (y / 5)) % 6);
+          }
+        }
+        if (mixed) {
+          f.block(120, 60, 180, 110);
+          f.block(200, 0, 210, 70);
+          f.obstacles.setCell(90, 130);
+          f.router.attachObstacles(&f.obstacles);
+          f.router.computeStaticProximity(12, 30);
+        }
+        const Path way = f.router.route(objective, usePenalty);
+        ASSERT_FALSE(way.empty()) << mixed << usePenalty;
+        EXPECT_TRUE(avoids(way, f.corridor));
+        EXPECT_EQ(priceOfWay(f, way, usePenalty), f.router.lastSearchCost())
+            << mixed << usePenalty;
+        if (mixed) {
+          EXPECT_GT(countBends(way), 0U);
+        }
+      }
+    }
+  }
+}
+
 TEST(DubinsRouter, ARouterOutlivesWhateverBuiltItsPrimitives) {
   // The prototype bound its primitives as a reference member to a caller's
   // stack local and worked around the dangling result in the callers. The
