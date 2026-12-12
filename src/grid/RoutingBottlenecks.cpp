@@ -10,6 +10,7 @@
 
 #include "mqt-scpd/grid/RoutingBottlenecks.hpp"
 
+#include "mqt-scpd/geometry/Hypot.hpp"
 #include "mqt-scpd/grid/BitGrid.hpp"
 #include "mqt-scpd/grid/GridMetrics.hpp"
 #include "mqt-scpd/grid/Rasterize.hpp"
@@ -712,13 +713,28 @@ uncrossedBottlenecks(const std::vector<Bottleneck>& bottlenecks,
     const double squared = (dx * dx) + (dy * dy);
     const double at = std::clamp(
         (((x - line.ax) * dx) + ((y - line.ay) * dy)) / squared, 0.0, 1.0);
-    const double away =
-        std::hypot(x - (line.ax + (at * dx)), y - (line.ay + (at * dy)));
-    return away < near && at > near / line.length &&
-           at < 1.0 - (near / line.length);
+    return geometry::hypotBelow(x - (line.ax + (at * dx)),
+                                y - (line.ay + (at * dy)), near) &&
+           at > near / line.length && at < 1.0 - (near / line.length);
   };
-  const auto meet = [near, &endsOn](const Line& a, const Line& b) {
-    if (a.length < 1.0 || b.length < 1.0) {
+  // Two lines meet only where their boxes, widened by `near` and a cell,
+  // overlap. Between cells less than 2^26 apart the products below are
+  // exact, so the crossing of two lines is exact up to one rounding, and the
+  // cell covers the rounding of the distances.
+  double extent = 0.0;
+  for (const auto& line : lines) {
+    extent = std::max({extent, line.ax, line.ay, line.bx, line.by});
+  }
+  const auto boxed = extent < 0x1p26;
+  const auto pad = std::abs(near) + 1.0;
+  const auto apart = [boxed, pad](const Line& a, const Line& b) {
+    return boxed && (std::max(a.ax, a.bx) + pad < std::min(b.ax, b.bx) ||
+                     std::max(b.ax, b.bx) + pad < std::min(a.ax, a.bx) ||
+                     std::max(a.ay, a.by) + pad < std::min(b.ay, b.by) ||
+                     std::max(b.ay, b.by) + pad < std::min(a.ay, a.by));
+  };
+  const auto meet = [near, &endsOn, &apart](const Line& a, const Line& b) {
+    if (a.length < 1.0 || b.length < 1.0 || apart(a, b)) {
       return false;
     }
     // Two lines whose ends lie within `near` of each other start at one
@@ -732,7 +748,7 @@ uncrossedBottlenecks(const std::vector<Bottleneck>& bottlenecks,
          {std::pair{a.ax, a.ay}, std::pair{a.bx, a.by}}) {
       for (const auto& [fx, fy] :
            {std::pair{b.ax, b.ay}, std::pair{b.bx, b.by}}) {
-        fan = fan || std::hypot(ex - fx, ey - fy) < near;
+        fan = fan || geometry::hypotBelow(ex - fx, ey - fy, near);
       }
     }
     const double rx = a.bx - a.ax;

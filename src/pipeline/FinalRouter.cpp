@@ -15,6 +15,7 @@
 #include "mqt-scpd/flatbuffers/artifacts.hpp"
 #include "mqt-scpd/flatbuffers/config.hpp"
 #include "mqt-scpd/flatbuffers/design.hpp"
+#include "mqt-scpd/geometry/Hypot.hpp"
 #include "mqt-scpd/grid/BitGrid.hpp"
 #include "mqt-scpd/grid/Bottlenecks.hpp"
 #include "mqt-scpd/grid/CdtGates.hpp"
@@ -12423,10 +12424,12 @@ public:
     const auto rankOf = [&](const std::size_t index) {
       return index >= counts[0] + counts[1] ? 2U : index >= counts[0] ? 1U : 0U;
     };
-    const auto lengthOf = [&](const grid::Bottleneck& gate) {
-      return std::hypot(xOf(gate.second) - xOf(gate.first),
-                        yOf(gate.second) - yOf(gate.first));
-    };
+    std::vector<double> length(gates.size());
+    for (std::size_t index = 0; index < gates.size(); ++index) {
+      const auto& gate = gates[index];
+      length[index] = std::hypot(xOf(gate.second) - xOf(gate.first),
+                                 yOf(gate.second) - yOf(gate.first));
+    }
     std::vector<std::size_t> order(gates.size());
     std::iota(order.begin(), order.end(), std::size_t{0});
     std::ranges::stable_sort(order,
@@ -12434,7 +12437,7 @@ public:
                                if (rankOf(i) != rankOf(j)) {
                                  return rankOf(i) > rankOf(j);
                                }
-                               return lengthOf(gates[i]) < lengthOf(gates[j]);
+                               return length[i] < length[j];
                              });
     // Whether the line between two cells crosses no wall between its ends,
     // walked either way: the grid walks a line from its two ends through
@@ -12458,24 +12461,44 @@ public:
     const auto free = [&](const std::size_t from, const std::size_t to) {
       return freeFrom(from, to) && freeFrom(to, from);
     };
-    constexpr double SHARED = 1.5;
+    // The ends within a cell and a half of an end are those on the eight
+    // cells around it. The ends so far, in the order they came, and where
+    // each cell's ends stand in that order.
     std::vector<std::size_t> ends;
+    std::unordered_map<std::size_t, std::vector<std::size_t>> endsOn;
+    std::vector<std::size_t> near;
     for (const auto index : order) {
       auto& gate = gates[index];
       for (auto* end : {&gate.first, &gate.second}) {
         const auto far = end == &gate.first ? gate.second : gate.first;
-        for (const auto other : ends) {
-          if (other != *end &&
-              std::hypot(xOf(other) - xOf(*end), yOf(other) - yOf(*end)) <
-                  SHARED &&
-              free(other, far)) {
-            *end = other;
+        const auto x = static_cast<std::int64_t>(*end) % width;
+        const auto y = static_cast<std::int64_t>(*end) / width;
+        near.clear();
+        for (auto ny = y - 1; ny <= y + 1; ++ny) {
+          for (auto nx = x - 1; nx <= x + 1; ++nx) {
+            if ((nx == x && ny == y) || nx < 0 || nx >= width || ny < 0) {
+              continue;
+            }
+            if (const auto found =
+                    endsOn.find(static_cast<std::size_t>((ny * width) + nx));
+                found != endsOn.end()) {
+              near.insert(near.end(), found->second.begin(),
+                          found->second.end());
+            }
+          }
+        }
+        std::ranges::sort(near);
+        for (const auto at : near) {
+          if (free(ends[at], far)) {
+            *end = ends[at];
             break;
           }
         }
       }
-      ends.push_back(gate.first);
-      ends.push_back(gate.second);
+      for (const auto cell : {gate.first, gate.second}) {
+        endsOn[cell].push_back(ends.size());
+        ends.push_back(cell);
+      }
     }
   }
 
@@ -27995,8 +28018,9 @@ private:
     std::int64_t dy = 0;
     /// In steps of (`dx`, `dy`).
     std::int64_t steps = 0;
-    /// The distance from a point to the run.
-    [[nodiscard]] double distanceTo(const double px, const double py) const {
+    /// Whether the distance from a point to the run is at most `reach`.
+    [[nodiscard]] bool reaches(const double px, const double py,
+                               const double reach) const {
       const auto ex = static_cast<double>(dx * steps);
       const auto ey = static_cast<double>(dy * steps);
       const auto squared = (ex * ex) + (ey * ey);
@@ -28005,7 +28029,8 @@ private:
               ? std::clamp((((px - x) * ex) + ((py - y) * ey)) / squared, 0.0,
                            1.0)
               : 0.0;
-      return std::hypot(px - (x + (t * ex)), py - (y + (t * ey)));
+      return geometry::hypotAtMost(px - (x + (t * ex)), py - (y + (t * ey)),
+                                   reach);
     }
   };
 
@@ -28058,7 +28083,7 @@ private:
         if (within(x - anchor->x, y - anchor->y, anchorReach)) {
           return true;
         }
-        if (run.has_value() && run->distanceTo(x, y) <= link) {
+        if (run.has_value() && run->reaches(x, y, link)) {
           return true;
         }
       }

@@ -13,6 +13,7 @@
 
 #include "mqt-scpd/pipeline/SlotCheck.hpp"
 
+#include "mqt-scpd/geometry/Hypot.hpp"
 #include "mqt-scpd/routing/CrossingConstraints.hpp"
 #include "mqt-scpd/routing/Heading.hpp"
 #include "mqt-scpd/routing/Path.hpp"
@@ -472,6 +473,18 @@ struct Group {
   return std::hypot(a.x - b.x, a.y - b.y);
 }
 
+/// Whether `distance(a, b) <= reach`.
+[[nodiscard]] bool distanceAtMost(const Point& a, const Point& b,
+                                  const double reach) {
+  return geometry::hypotAtMost(a.x - b.x, a.y - b.y, reach);
+}
+
+/// Whether `distance(a, b) < limit`.
+[[nodiscard]] bool distanceBelow(const Point& a, const Point& b,
+                                 const double limit) {
+  return geometry::hypotBelow(a.x - b.x, a.y - b.y, limit);
+}
+
 /// The length of the shortest line from `start` to `end` that touches every
 /// segment in turn. Each touch point moves, in turn, to the point of its
 /// segment nearest the line between its two neighbours, until the points
@@ -647,9 +660,10 @@ struct Settings {
 /// The router's bend radius in cells, as the Final stage's `BEND_RADIUS`.
 constexpr std::uint32_t ESCAPE_RADIUS = 5;
 
-/// The distance from a point to the segment from a to b.
-[[nodiscard]] double distanceToSegment(const Point& p, const Point& a,
-                                       const Point& b) {
+/// The offset of a point from the point of the segment from a to b nearest
+/// it.
+[[nodiscard]] Point offsetFromSegment(const Point& p, const Point& a,
+                                      const Point& b) {
   const auto dx = b.x - a.x;
   const auto dy = b.y - a.y;
   const auto length = (dx * dx) + (dy * dy);
@@ -658,7 +672,28 @@ constexpr std::uint32_t ESCAPE_RADIUS = 5;
           ? 0.0
           : std::clamp((((p.x - a.x) * dx) + ((p.y - a.y) * dy)) / length, 0.0,
                        1.0);
-  return std::hypot(p.x - (a.x + (t * dx)), p.y - (a.y + (t * dy)));
+  return {p.x - (a.x + (t * dx)), p.y - (a.y + (t * dy))};
+}
+
+/// The distance from a point to the segment from a to b.
+[[nodiscard]] double distanceToSegment(const Point& p, const Point& a,
+                                       const Point& b) {
+  const auto off = offsetFromSegment(p, a, b);
+  return std::hypot(off.x, off.y);
+}
+
+/// Whether `distanceToSegment(p, a, b) <= reach`.
+[[nodiscard]] bool distanceToSegmentAtMost(const Point& p, const Point& a,
+                                           const Point& b, const double reach) {
+  const auto off = offsetFromSegment(p, a, b);
+  return geometry::hypotAtMost(off.x, off.y, reach);
+}
+
+/// Whether `distanceToSegment(p, a, b) < limit`.
+[[nodiscard]] bool distanceToSegmentBelow(const Point& p, const Point& a,
+                                          const Point& b, const double limit) {
+  const auto off = offsetFromSegment(p, a, b);
+  return geometry::hypotBelow(off.x, off.y, limit);
 }
 
 /// How far apart the ports of one coupler may lie, in clearances: the run
@@ -809,7 +844,7 @@ public:
       // A short list is quicker read whole than by its squares.
       if (items_.size() <= SHORT) {
         for (const auto& taken : items_) {
-          if (distance(taken.end, end) <= near_) {
+          if (distanceAtMost(taken.end, end, near_)) {
             into.push_back(&taken.way);
           }
         }
@@ -824,7 +859,7 @@ public:
             continue;
           }
           for (const auto index : found->second) {
-            if (distance(items_[index].end, end) <= near_) {
+            if (distanceAtMost(items_[index].end, end, near_)) {
               into.push_back(&items_[index].way);
             }
           }
@@ -872,15 +907,32 @@ public:
     // launcher's straight run, as the wire of that launcher often does.
     const auto launcherLines = launcherStubLines(graph);
     const auto wallReach = graph.inflation + 1.5;
+    // The box of each line, a cell wider than the reach on every side: a
+    // cell outside the box lies further than the reach from the line,
+    // whatever the rounding.
+    std::vector<std::array<double, 4>> lineBoxes;
+    lineBoxes.reserve(launcherLines.size());
+    for (const auto& [a, b] : launcherLines) {
+      const auto pad = wallReach + 1.0;
+      lineBoxes.push_back({std::min(a.x, b.x) - pad, std::min(a.y, b.y) - pad,
+                           std::max(a.x, b.x) + pad, std::max(a.y, b.y) + pad});
+    }
     std::vector<std::size_t> kept;
     if (grid.stubCells != nullptr) {
       for (const auto cell : *grid.stubCells) {
         const Point at{
             static_cast<double>(static_cast<std::int64_t>(cell) % grid.width),
             static_cast<double>(static_cast<std::int64_t>(cell) / grid.width)};
-        if (std::ranges::any_of(launcherLines, [&](const auto& line) {
-              return distanceToSegment(at, line[0], line[1]) <= wallReach;
-            })) {
+        bool nearLauncher = false;
+        for (std::size_t i = 0; i < launcherLines.size() && !nearLauncher;
+             ++i) {
+          const auto& [minX, minY, maxX, maxY] = lineBoxes[i];
+          nearLauncher =
+              at.x >= minX && at.y >= minY && at.x <= maxX && at.y <= maxY &&
+              distanceToSegmentAtMost(at, launcherLines[i][0],
+                                      launcherLines[i][1], wallReach);
+        }
+        if (nearLauncher) {
           launcherCells_.insert(cell);
         } else {
           kept.push_back(cell);
@@ -2817,15 +2869,21 @@ selfBottlenecks(const SlotGraph& graph, const Grid& grid,
       for (auto j = i + 1; j < n; ++j) {
         // A pair whose places lie far apart along an axis, or near along
         // the edge, fails the test below: the distance is no shorter than
-        // the gap along an axis and at least one cell counts.
-        if (along[j] - along[i] < 1.5 ||
-            std::abs(pts[j].x - pts[i].x) - (2 * r) >= 6 * clear ||
-            std::abs(pts[j].y - pts[i].y) - (2 * r) >= 6 * clear) {
+        // the gap along an axis and at least one cell counts. The squares
+        // decide whether the way along the edge is shorter than one and a
+        // half times the distance wherever rounding cannot change the
+        // answer.
+        const auto walk = along[j] - along[i];
+        const auto gapX = pts[j].x - pts[i].x;
+        const auto gapY = pts[j].y - pts[i].y;
+        if (walk < 1.5 || std::abs(gapX) - (2 * r) >= 6 * clear ||
+            std::abs(gapY) - (2 * r) >= 6 * clear ||
+            walk * walk < 2.25 * ((gapX * gapX) + (gapY * gapY)) *
+                              (1.0 - geometry::HYPOT_MARGIN)) {
           continue;
         }
         const auto d = distance(pts[j], pts[i]);
-        if (!(along[j] - along[i] >= 1.5 * std::max(d, 1.0) &&
-              d - (2 * r) < 6 * clear)) {
+        if (!(walk >= 1.5 * std::max(d, 1.0) && d - (2 * r) < 6 * clear)) {
           continue;
         }
         // Only the slots between the two places can lie past the line.
@@ -2869,7 +2927,7 @@ selfBottlenecks(const SlotGraph& graph, const Grid& grid,
             bool ownWall = false;
             if (value == FEEDLINE && nearEnd) {
               ownWall = std::ranges::any_of(pts, [&](const Point& point) {
-                return distance(point, q) <= r + 1.5;
+                return distanceAtMost(point, q, r + 1.5);
               });
             }
             if (!ownWall) {
@@ -4708,7 +4766,7 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
     for (std::size_t s = 0; s < 2; ++s) {
       for (std::size_t t = 0; t < 2; ++t) {
         if (*g.end[s] == *h.end[t] && *g.end[1 - s] == *h.end[1 - t] &&
-            distance(g.at[s], h.at[t]) <= FAN_APEX_CELLS) {
+            distanceAtMost(g.at[s], h.at[t], FAN_APEX_CELLS)) {
           return std::array{s, t};
         }
       }
@@ -4721,8 +4779,8 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
       return true;
     }
     for (std::size_t m = 0; m < polygon.size(); ++m) {
-      if (distanceToSegment(p, polygon[m], polygon[(m + 1) % polygon.size()]) <=
-          reach) {
+      if (distanceToSegmentAtMost(p, polygon[m],
+                                  polygon[(m + 1) % polygon.size()], reach)) {
         return true;
       }
     }
@@ -4757,16 +4815,24 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
     const auto& d = h.at[1 - apex[1]];
     const std::vector<Point> room{a, c, d, b};
     const auto atApex = [&](const Point& p) {
-      return distance(p, a) <= FAN_APEX_SIDE_CELLS ||
-             distance(p, b) <= FAN_APEX_SIDE_CELLS;
+      return distanceAtMost(p, a, FAN_APEX_SIDE_CELLS) ||
+             distanceAtMost(p, b, FAN_APEX_SIDE_CELLS);
     };
     const auto atEnd = [&](const Point& p) {
-      return atApex(p) || distance(p, c) <= 1.5 || distance(p, d) <= 1.5;
+      return atApex(p) || distanceAtMost(p, c, 1.5) ||
+             distanceAtMost(p, d, 1.5);
     };
     const auto minX = std::min({a.x, b.x, c.x, d.x});
     const auto maxX = std::max({a.x, b.x, c.x, d.x});
     const auto minY = std::min({a.y, b.y, c.y, d.y});
     const auto maxY = std::max({a.y, b.y, c.y, d.y});
+    // Whether a point lies in the room's box widened by a reach and a cell:
+    // a point outside it lies further than the reach from the room and from
+    // the gates' ends, whatever the rounding.
+    const auto nearBox = [&](const Point& p, const double reach) {
+      return p.x >= minX - reach - 1.0 && p.x <= maxX + reach + 1.0 &&
+             p.y >= minY - reach - 1.0 && p.y <= maxY + reach + 1.0;
+    };
     // The cells inside the room between the two gates, a cell or more off
     // its sides: a wall there parts the room, and their chambers are the
     // ones between the gates.
@@ -4779,18 +4845,27 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
         if (!grid_.inside(x, y) || !inPolygon(p, room) || atApex(p)) {
           continue;
         }
-        double off = std::numeric_limits<double>::max();
-        for (std::size_t m = 0; m < room.size(); ++m) {
-          off = std::min(off, distanceToSegment(p, room[m],
-                                                room[(m + 1) % room.size()]));
-        }
         const auto value = grid_.at(x, y);
-        if (off > 2.0 && value != 0 && value < CHAMBER) {
+        if (value == 0) {
+          continue;
+        }
+        // A wall more than two cells off every side, or a chamber a cell or
+        // more off every side.
+        const auto wall = value < CHAMBER;
+        bool nearSide = false;
+        for (std::size_t m = 0; m < room.size() && !nearSide; ++m) {
+          const auto& from = room[m];
+          const auto& to = room[(m + 1) % room.size()];
+          nearSide = wall ? distanceToSegmentAtMost(p, from, to, 2.0)
+                          : distanceToSegmentBelow(p, from, to, 1.0);
+        }
+        if (nearSide) {
+          continue;
+        }
+        if (wall) {
           return false;
         }
-        if (off >= 1.0 && value >= CHAMBER) {
-          inner.insert(value - CHAMBER);
-        }
+        inner.insert(value - CHAMBER);
       }
     }
     // A crossing slot whose wire comes out between the gates.
@@ -4801,10 +4876,12 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
     }
     for (const auto& wire : wires_) {
       for (const auto* end : {&wire.source, &wire.target}) {
-        if (std::ranges::any_of(end->chambers, [&](const std::int64_t chamber) {
-              return inner.contains(chamber);
-            }) ||
-            (!atApex(end->cell) && nearPolygon(end->cell, room, 2.0))) {
+        if (std::ranges::any_of(end->chambers,
+                                [&](const std::int64_t chamber) {
+                                  return inner.contains(chamber);
+                                }) ||
+            (nearBox(end->cell, 2.0) && !atApex(end->cell) &&
+             nearPolygon(end->cell, room, 2.0))) {
           return false;
         }
       }
@@ -4817,12 +4894,16 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
       }
     }
     for (const auto& edge : graph_.edges) {
-      if (edge.stretch || edge.name == graph_.edges[g.index].name ||
+      const Point p{edge.from[0], edge.from[1]};
+      const Point q{edge.to[0], edge.to[1]};
+      // An edge with both ends outside the box neither ends at the gates'
+      // ends nor near the room.
+      constexpr auto edgeReach = std::max(FAN_APEX_SIDE_CELLS, 1.5);
+      if (edge.stretch || (!nearBox(p, edgeReach) && !nearBox(q, edgeReach)) ||
+          edge.name == graph_.edges[g.index].name ||
           edge.name == graph_.edges[h.index].name) {
         continue;
       }
-      const Point p{edge.from[0], edge.from[1]};
-      const Point q{edge.to[0], edge.to[1]};
       const auto pIn = !atEnd(p) && nearPolygon(p, room, 1.5);
       const auto qIn = !atEnd(q) && nearPolygon(q, room, 1.5);
       const auto pAt = atEnd(p) || nearPolygon(p, room, 1.5);
@@ -4990,10 +5071,11 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
           }
           const Point q{static_cast<double>(x), static_cast<double>(y)};
           const auto off = signedOff(q);
-          if (distance(q, tip) < FAN_APEX_SIDE_CELLS || std::abs(off) < 1.0 ||
+          if (distanceBelow(q, tip, FAN_APEX_SIDE_CELLS) ||
+              std::abs(off) < 1.0 ||
               std::ranges::any_of(foreign, [&](const auto& line) {
-                return distanceToSegment(q, line.first, line.second) <
-                       FAN_FOREIGN_CELLS;
+                return distanceToSegmentBelow(q, line.first, line.second,
+                                              FAN_FOREIGN_CELLS);
               })) {
             continue;
           }

@@ -75,6 +75,18 @@ SegmentedPath reconstructSegments(const MovePrimitives& primitives,
 
 namespace {
 
+/// The length of a step as `std::hypot` gives it: a step along an axis is as
+/// long as its other leg, which `std::hypot` returns exactly.
+[[nodiscard]] double stepLength(const double dx, const double dy) {
+  if (dy == 0.0) {
+    return std::abs(dx);
+  }
+  if (dx == 0.0) {
+    return std::abs(dy);
+  }
+  return std::hypot(dx, dy);
+}
+
 /// The rendering shared by both samplers.
 std::vector<Point> render(const MovePrimitives& primitives, const Path& path,
                           const PathPoint start,
@@ -144,7 +156,7 @@ std::vector<Point> render(const MovePrimitives& primitives, const Path& path,
       yCurrent = trueY;
       double increment = 0.0;
       for (std::size_t p = unitStart; p < points.size(); ++p) {
-        increment += std::hypot(points[p].x() - points[p - 1].x(),
+        increment += stepLength(points[p].x() - points[p - 1].x(),
                                 points[p].y() - points[p - 1].y());
       }
       accumulated += increment;
@@ -180,7 +192,7 @@ samplePathFromSecond(const MovePrimitives& primitives, Path path,
 double polylineLength(const std::span<const Point> points) {
   double total = 0.0;
   for (std::size_t i = 1; i < points.size(); ++i) {
-    total += std::hypot(points[i].x() - points[i - 1].x(),
+    total += stepLength(points[i].x() - points[i - 1].x(),
                         points[i].y() - points[i - 1].y());
   }
   return total;
@@ -242,7 +254,7 @@ double renderedLength(const MovePrimitives& primitives, const Path& path) {
     xCurrent = trueX;
     yCurrent = trueY;
     for (const Point& p : unit) {
-      total += std::hypot(p.x() - xBefore, p.y() - yBefore);
+      total += stepLength(p.x() - xBefore, p.y() - yBefore);
       xBefore = p.x();
       yBefore = p.y();
     }

@@ -22,10 +22,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
+#include <random>
 #include <stdexcept>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace mqt::scpd::grid {
@@ -546,6 +550,127 @@ TEST(Bottlenecks, DropsTheLowerOfTwoThatMeetInTheMiddleOfEither) {
   }
   EXPECT_THROW(std::ignore = uncrossedBottlenecks({line(0, 0, 1, 1)}, {}, W),
                std::invalid_argument);
+}
+
+/// The gates `uncrossedBottlenecks` keeps, found by a test of each gate
+/// against every gate kept before it.
+std::vector<bool> uncrossedByEveryPair(const std::vector<Bottleneck>& gates,
+                                       const std::vector<std::uint32_t>& rank,
+                                       const std::uint32_t width,
+                                       const double near) {
+  struct Line {
+    double ax;
+    double ay;
+    double bx;
+    double by;
+    double length;
+  };
+  std::vector<Line> lines;
+  for (const auto& gate : gates) {
+    const auto ax = static_cast<double>(gate.first % width);
+    const auto ay = static_cast<double>(gate.first / width);
+    const auto bx = static_cast<double>(gate.second % width);
+    const auto by = static_cast<double>(gate.second / width);
+    lines.push_back({.ax = ax,
+                     .ay = ay,
+                     .bx = bx,
+                     .by = by,
+                     .length = std::hypot(bx - ax, by - ay)});
+  }
+  // An end within `near` of the middle of a line.
+  const auto endsOn = [near](const Line& line, const double x, const double y) {
+    const double dx = line.bx - line.ax;
+    const double dy = line.by - line.ay;
+    const double at = std::clamp((((x - line.ax) * dx) + ((y - line.ay) * dy)) /
+                                     ((dx * dx) + (dy * dy)),
+                                 0.0, 1.0);
+    return std::hypot(x - (line.ax + (at * dx)), y - (line.ay + (at * dy))) <
+               near &&
+           at > near / line.length && at < 1.0 - (near / line.length);
+  };
+  const auto meet = [&](const Line& a, const Line& b) {
+    if (a.length < 1.0 || b.length < 1.0) {
+      return false;
+    }
+    bool fan = false;
+    for (const auto& [ex, ey] :
+         {std::pair{a.ax, a.ay}, std::pair{a.bx, a.by}}) {
+      for (const auto& [fx, fy] :
+           {std::pair{b.ax, b.ay}, std::pair{b.bx, b.by}}) {
+        fan = fan || std::hypot(ex - fx, ey - fy) < near;
+      }
+    }
+    const double rx = a.bx - a.ax;
+    const double ry = a.by - a.ay;
+    const double sx = b.bx - b.ax;
+    const double sy = b.by - b.ay;
+    const double den = (rx * sy) - (ry * sx);
+    if (!fan && std::abs(den) > 1e-9) {
+      const double t = (((b.ax - a.ax) * sy) - ((b.ay - a.ay) * sx)) / den;
+      const double u = (((b.ax - a.ax) * ry) - ((b.ay - a.ay) * rx)) / den;
+      if (t > near / a.length && t < 1.0 - (near / a.length) &&
+          u > near / b.length && u < 1.0 - (near / b.length)) {
+        return true;
+      }
+    }
+    return endsOn(b, a.ax, a.ay) || endsOn(b, a.bx, a.by) ||
+           endsOn(a, b.ax, b.ay) || endsOn(a, b.bx, b.by);
+  };
+  std::vector<std::size_t> order(gates.size());
+  std::iota(order.begin(), order.end(), std::size_t{0});
+  std::ranges::sort(order, [&](const std::size_t i, const std::size_t j) {
+    if (rank[i] != rank[j]) {
+      return rank[i] > rank[j];
+    }
+    if (lines[i].length != lines[j].length) {
+      return lines[i].length < lines[j].length;
+    }
+    return i < j;
+  });
+  std::vector<bool> stays(gates.size(), false);
+  std::vector<std::size_t> kept;
+  for (const auto i : order) {
+    if (std::ranges::none_of(kept, [&](const std::size_t k) {
+          return meet(lines[i], lines[k]);
+        })) {
+      stays[i] = true;
+      kept.push_back(i);
+    }
+  }
+  return stays;
+}
+
+TEST(Bottlenecks, KeepsTheGatesThatATestOfEveryPairKeeps) {
+  std::mt19937 random(11);
+  // A narrow grid, and a wide one whose gates lie more than 2^26 cells
+  // from its left edge.
+  for (const auto& [width, left] :
+       {std::pair{48U, 0U}, std::pair{1U << 28U, 1U << 27U}}) {
+    for (const double near : {1.5, 1.0, 2.5, 0.0, -1.0}) {
+      for (int round = 0; round < 200; ++round) {
+        // Gates over a wide area and gates packed close, where many ends
+        // lie a cell or two apart.
+        std::uniform_int_distribution<std::uint32_t> place(
+            0, round % 2 == 0 ? 40 : 8);
+        std::uniform_int_distribution<std::uint32_t> pick(0, 2);
+        const auto cell = [&] {
+          const auto x = left + place(random);
+          const auto y = place(random);
+          return (static_cast<std::size_t>(y) * width) + x;
+        };
+        std::vector<Bottleneck> gates;
+        std::vector<std::uint32_t> rank;
+        for (int k = 0; k < 24; ++k) {
+          const auto first = cell();
+          gates.push_back({.first = first, .second = cell(), .saddle = first});
+          rank.push_back(pick(random));
+        }
+        EXPECT_EQ(uncrossedBottlenecks(gates, rank, width, near),
+                  uncrossedByEveryPair(gates, rank, width, near))
+            << "width " << width << ", near " << near << ", round " << round;
+      }
+    }
+  }
 }
 
 } // namespace

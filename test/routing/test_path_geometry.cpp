@@ -113,6 +113,21 @@ TEST(PathGeometry, SamplingRendersTheStraightRunAtItsRealLength) {
   EXPECT_NEAR(segments.back().lengthAt.back(), 20.0, 1e-9);
 }
 
+TEST(PathGeometry, ThePolylineLengthAddsTheHypotOfEveryStep) {
+  // Steps along each axis, a repeated point, diagonal and oblique steps,
+  // and steps of very small and very large lengths.
+  const std::vector<Point> points{{0.0, 0.0},   {3.0, 0.0},     {3.0, -2.5},
+                                  {4.0, -1.5},  {4.0, -1.5},    {-1e-310, -1.5},
+                                  {0.3, 0.7},   {-2.0, 0.7},    {-2.0, 0.7},
+                                  {1e150, 0.7}, {1e150, 2e150}, {0.25, 0.125}};
+  double sum = 0.0;
+  for (std::size_t i = 1; i < points.size(); ++i) {
+    sum += std::hypot(points[i].x() - points[i - 1].x(),
+                      points[i].y() - points[i - 1].y());
+  }
+  EXPECT_EQ(polylineLength(points), sum);
+}
+
 TEST(PathGeometry, TheRenderedLengthIsThePolylineLengthOfTheSampling) {
   // Straight runs, a quarter turn, a cell re-emitted on a heading change, a
   // turn that ends the path, and a jump the taper refuses: the one-pass
