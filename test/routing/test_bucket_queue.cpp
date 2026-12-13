@@ -121,6 +121,27 @@ TEST(BucketQueue, EntriesOfOnePriorityComeOutLastPushedFirst) {
   EXPECT_TRUE(queue.empty());
 }
 
+TEST(BucketQueue, AnEntryPushedAfterItsBlockMovedInComesOutFirst) {
+  // A block moves from the coarse level into the fine level on the pop that
+  // needs it. The entries that moved in and the entries pushed into the block
+  // after that keep one order per priority, the last pushed first, and the
+  // look-ahead shows each of them before its pop.
+  BucketQueue<Entry> queue;
+  for (uint32_t k = 1; k <= 3; ++k) {
+    queue.push({.f = 2000, .payload = k}, 2000);
+  }
+  queue.push({.f = 2001, .payload = 4}, 2001);
+  EXPECT_EQ(queue.pop().payload, 3U);
+  queue.push({.f = 2000, .payload = 5}, 2000);
+  queue.push({.f = 2001, .payload = 6}, 2001);
+  for (const uint32_t expected : {5U, 2U, 1U, 6U, 4U}) {
+    ASSERT_NE(queue.peek(), nullptr);
+    EXPECT_EQ(queue.peek()->payload, expected);
+    EXPECT_EQ(queue.pop().payload, expected);
+  }
+  EXPECT_TRUE(queue.empty());
+}
+
 TEST(BucketQueue, ABucketKeepsTheOrderOfAnyNumberOfEntries) {
   // A search pushes thousands of states with one priority; the bucket grows
   // to hold them and still gives them back last pushed first, in the fine

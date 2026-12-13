@@ -410,59 +410,59 @@ releases may include breaking changes.
   as the order of its combinations needs them (`pipeline::tryPairRound`), and
   the search of one end option stops at the first run that the local check
   keeps. The open list of the search (`routing::BucketQueue`) moves a block of
-  priorities from its coarse level to its fine level with one counting sort into
-  one array, not a push onto one vector per priority, and an entry of the open
-  list packs the state, the move, the turns and the low bits of the priority
-  into eight bytes, where it took sixteen: an entry that is not stale finds its
-  cost in the record of its state; the expansion reads the static penalty of the
-  current cell from the cell's record; and `grid::nearestBlocked` goes down the
-  columns sixteen at a time, so the rows it reads and writes are whole cache
-  lines. A fill of the wire proximity prices (`grid::PriceGrid`) rewrites only
-  the tiles of 32 by 32 cells written since the fill before, and a second buffer
-  keeps a second fill value, so a fill with the other value swaps the two
-  buffers; the fill of a lane polygon takes the edges each row crosses from a
-  table sorted by row. A capacity pass of the coupler insertion takes over the
-  memory of the walls and the chambers of the pass before it, and
-  `grid::chambersOfCached` writes only the chamber labels that change when the
-  labels carry the number of its last call (`Chambers::serial`), and reads
-  whether a cell has a refused step from a bit per cell. The slot check
-  (`pipeline::slotCheck`) keeps its memory the size of the chip per thread, its
-  crossing rule included, and clears only what the check before set
-  (`routing::CrossingConstraints::build` clears only the blocks of 64 cells that
-  it wrote before); it measures a cell of a slot only against the four steps of
-  an edge around the cell where the step is whole, and looks into the room
-  between two gates of a fan only from the first to the last crossing of each
-  row. A wall of the capacity graph marks, at a cell one step from the cell
-  before it, only the part of its disc that the disc before does not hold; the
-  crossing stretches keep their crossing rule and their two grids from pass to
-  pass and clear only the words that the pass before set; and the world of gates
-  takes the cells of a wall in runs. The check of the wires in turn
-  (`pipeline::checkInTurn`) measures the step from one gate to the next once per
-  check and keeps the memory of its searches from wire to wire. The crossing
-  exemption around a coupler comes from a disc of offsets worked out once per
-  reach. The room price (`grid::priceRoom`) passes over each row of its box from
-  the first open cell to the last, not over the whole row. The slot check, the
-  gate filter (`grid::uncrossedBottlenecks`) and the corridor builder compare a
-  distance with a bound by the squares of its legs where rounding cannot change
-  the answer (`geometry::hypotAtMost`, `geometry::hypotBelow`) and pass over
-  pairs whose boxes lie apart; the snap of shared gate ends looks only at the
-  eight cells around an end, and the length of a polyline takes a step along an
-  axis without a call to `std::hypot`. The corridor builder opens the band of
-  its last walk again, without a walk, where the way, the reach and the closed
-  cells of the box are the same (`pipeline::BandWalk`); the relaxation levels of
-  a wire build its band up to nine times in a row. The feedline refinement
-  prices the room around the chain edges once per search, after the room price.
-  A wire closes the room of another wire only where the corridor is still open:
-  the way is judged in stretches of 64 cells, a stretch whose box, grown by the
-  reach of the disc, holds no open cell is left out (`grid::BitGrid::allSet`),
-  and a cell far from where the two wires may meet closes its whole disc by its
-  leading edges. Two ways are tested for a crossing only inside the box that
-  their boxes share, with sorted keys in place of hash sets
-  (`routing::pathsCross`). A meander is built cell by cell, and only up to the
-  first cell it may not enter. The coupler insertion writes the corridor of a
-  feedline edge inside the box of the edge only (`pipeline::writeEdgeBox`), and
-  its chain search checks every step on one copy of the chip's wires. Where the
-  build targets AVX-512 with VNNI, the expansion without the walk judges the
+  priorities from its coarse level to its fine level with one pass that links
+  the entries of each priority into a list where they lie, not a push onto one
+  vector per priority, and an entry of the open list packs the state, the move,
+  the turns and the low bits of the priority into eight bytes, where it took
+  sixteen: an entry that is not stale finds its cost in the record of its state;
+  the expansion reads the static penalty of the current cell from the cell's
+  record; and `grid::nearestBlocked` goes down the columns sixteen at a time, so
+  the rows it reads and writes are whole cache lines. A fill of the wire
+  proximity prices (`grid::PriceGrid`) rewrites only the tiles of 32 by 32 cells
+  written since the fill before, and a second buffer keeps a second fill value,
+  so a fill with the other value swaps the two buffers; the fill of a lane
+  polygon takes the edges each row crosses from a table sorted by row. A
+  capacity pass of the coupler insertion takes over the memory of the walls and
+  the chambers of the pass before it, and `grid::chambersOfCached` writes only
+  the chamber labels that change when the labels carry the number of its last
+  call (`Chambers::serial`), and reads whether a cell has a refused step from a
+  bit per cell. The slot check (`pipeline::slotCheck`) keeps its memory the size
+  of the chip per thread, its crossing rule included, and clears only what the
+  check before set (`routing::CrossingConstraints::build` clears only the blocks
+  of 64 cells that it wrote before); it measures a cell of a slot only against
+  the four steps of an edge around the cell where the step is whole, and looks
+  into the room between two gates of a fan only from the first to the last
+  crossing of each row. A wall of the capacity graph marks, at a cell one step
+  from the cell before it, only the part of its disc that the disc before does
+  not hold; the crossing stretches keep their crossing rule and their two grids
+  from pass to pass and clear only the words that the pass before set; and the
+  world of gates takes the cells of a wall in runs. The check of the wires in
+  turn (`pipeline::checkInTurn`) measures the step from one gate to the next
+  once per check and keeps the memory of its searches from wire to wire. The
+  crossing exemption around a coupler comes from a disc of offsets worked out
+  once per reach. The room price (`grid::priceRoom`) passes over each row of its
+  box from the first open cell to the last, not over the whole row. The slot
+  check, the gate filter (`grid::uncrossedBottlenecks`) and the corridor builder
+  compare a distance with a bound by the squares of its legs where rounding
+  cannot change the answer (`geometry::hypotAtMost`, `geometry::hypotBelow`) and
+  pass over pairs whose boxes lie apart; the snap of shared gate ends looks only
+  at the eight cells around an end, and the length of a polyline takes a step
+  along an axis without a call to `std::hypot`. The corridor builder opens the
+  band of its last walk again, without a walk, where the way, the reach and the
+  closed cells of the box are the same (`pipeline::BandWalk`); the relaxation
+  levels of a wire build its band up to nine times in a row. The feedline
+  refinement prices the room around the chain edges once per search, after the
+  room price. A wire closes the room of another wire only where the corridor is
+  still open: the way is judged in stretches of 64 cells, a stretch whose box,
+  grown by the reach of the disc, holds no open cell is left out
+  (`grid::BitGrid::allSet`), and a cell far from where the two wires may meet
+  closes its whole disc by its leading edges. Two ways are tested for a crossing
+  only inside the box that their boxes share, with sorted keys in place of hash
+  sets (`routing::pathsCross`). A meander is built cell by cell, and only up to
+  the first cell it may not enter. The coupler insertion writes the corridor of
+  a feedline edge inside the box of the edge only (`pipeline::writeEdgeBox`),
+  and its chain search checks every step on one copy of the chip's wires. Where
+  the build targets AVX-512 with VNNI, the expansion without the walk judges the
   moves of a state in the lanes of one vector, in the free search and in the
   orthogonal search: gathers read the records of the cells that the moves sweep
   and end on, and dot products of bytes add the static penalties of the swept

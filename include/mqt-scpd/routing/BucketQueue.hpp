@@ -40,21 +40,21 @@ namespace mqt::scpd::routing {
 /// Two levels of buckets: the fine level holds one aligned block of
 /// FINE_SIZE consecutive priorities, one bucket per priority, and the coarse
 /// level holds every block above it, one bucket per block. When the fine
-/// block is exhausted, the next non-empty coarse block moves into it: a
-/// counting sort puts its entries into one array in the order of their
-/// priorities, and each fine bucket takes its range of that array. An entry
-/// pushed into the fine block after that goes onto the stack of its bucket.
-/// A pop takes the last entry of the lowest non-empty fine bucket: the top of
-/// its stack, else the last entry of its range. Every level keeps a bitmask
-/// of its non-empty buckets, so the next bucket is found by counting trailing
-/// zeros rather than by scanning.
+/// block is exhausted, the next non-empty coarse block moves into it: its
+/// entries stay where they were pushed, and one pass over them links the
+/// entries of each priority into a list for its fine bucket, the last pushed
+/// first. An entry pushed into the fine block after that goes onto the stack
+/// of its bucket. A pop takes the last entry of the lowest non-empty fine
+/// bucket: the top of its stack, else the head of its list. Every level keeps
+/// a bitmask of its non-empty buckets, so the next bucket is found by
+/// counting trailing zeros rather than by scanning.
 ///
 /// Each fine bucket holds exactly one priority, so the pops come out in
 /// ascending order; within one priority, the last entry pushed comes out
 /// first. The span of the priorities held at one time must stay below
 /// FINE_SIZE times COARSE_SIZE. The entry type gives the low bits of the
 /// priority it is pushed with by a member function named fine: the priority
-/// modulo FINE_SIZE, for the counting sort of a block that moves in.
+/// modulo FINE_SIZE, for the lists of a block that moves in.
 template <typename Entry, uint32_t FINE_SIZE = 1024,
           uint32_t COARSE_SIZE = 1024>
 class BucketQueue {
@@ -85,8 +85,15 @@ class BucketQueue {
     [[nodiscard]] bool empty() const { return size_ == 0; }
     [[nodiscard]] std::size_t size() const { return size_; }
     void clear() { size_ = 0; }
-    [[nodiscard]] Entry* begin() { return slots_.data(); }
-    [[nodiscard]] Entry* end() { return slots_.data() + size_; }
+    /// Hands the entries over to `other`, which receives the slots, and
+    /// takes the storage of `other` as its own, empty. Returns how many
+    /// entries the stack held.
+    std::size_t handOver(std::vector<Entry>& other) {
+      std::swap(slots_, other);
+      const std::size_t held = size_;
+      size_ = 0;
+      return held;
+    }
 
   private:
     MQT_SCPD_QUEUE_OUTLINE void grow() {
@@ -98,7 +105,7 @@ class BucketQueue {
   };
 
 public:
-  BucketQueue() : stacks_(FINE_SIZE), coarse_(COARSE_SIZE) {}
+  BucketQueue() : stacks_(FINE_SIZE), coarse_(COARSE_SIZE) { head_.fill(NONE); }
 
   /// Remove every entry. The buckets keep their capacity.
   void clear() {
@@ -108,7 +115,7 @@ public:
         const auto index =
             (w << 6U) | static_cast<uint32_t>(std::countr_zero(bits));
         stacks_[index].clear();
-        rangeEnd_[index] = rangeBegin_[index];
+        head_[index] = NONE;
         bits &= bits - 1;
       }
       fineMask_[w] = 0;
@@ -170,7 +177,7 @@ public:
     if (!stack.empty()) {
       return &stack.top();
     }
-    return &sorted_[rangeEnd_[index] - 1];
+    return &block_[head_[index]];
   }
 
   [[nodiscard]] bool empty() const { return size_ == 0; }
@@ -186,15 +193,16 @@ private:
     auto& stack = stacks_[index];
     if (!stack.empty()) {
       entry = stack.pop();
-      if (stack.empty() && rangeEnd_[index] == rangeBegin_[index]) {
+      if (stack.empty() && head_[index] == NONE) {
         fineMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
       }
       --size_;
       return true;
     }
-    if (rangeEnd_[index] != rangeBegin_[index]) {
-      entry = std::move(sorted_[--rangeEnd_[index]]);
-      if (rangeEnd_[index] == rangeBegin_[index]) {
+    if (const uint32_t at = head_[index]; at != NONE) {
+      entry = std::move(block_[at]);
+      head_[index] = link_[at];
+      if (head_[index] == NONE) {
         fineMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
       }
       --size_;
@@ -259,36 +267,19 @@ private:
       }
       block = currentBlock + 1 + (COARSE_SIZE - start) + index;
     }
-    // A counting sort by priority, stable, so that the entries of one
-    // priority keep the order in which they were pushed.
-    auto& source = coarse_[index];
-    if (sorted_.size() < source.size()) {
-      sorted_.resize(source.size());
+    // The entries stay where they were pushed, and each fine bucket takes
+    // a list through those of its priority, the last pushed first. Every
+    // list is empty here, so the first entry of a priority ends its list.
+    const auto held = static_cast<uint32_t>(coarse_[index].handOver(block_));
+    if (link_.size() < held) {
+      link_.resize(held);
     }
-    uint32_t low = FINE_SIZE;
-    uint32_t high = 0;
-    for (const auto& entry : source) {
-      const uint32_t bucket = entry.fine() & FINE_MASK;
-      ++tally_[bucket];
-      low = std::min(low, bucket);
-      high = std::max(high, bucket);
+    for (uint32_t at = 0; at < held; ++at) {
+      const uint32_t bucket = block_[at].fine() & FINE_MASK;
+      link_[at] = head_[bucket];
+      head_[bucket] = at;
+      fineMask_[bucket >> 6U] |= (uint64_t{1} << (bucket & 63U));
     }
-    uint32_t at = 0;
-    for (uint32_t bucket = low; bucket <= high; ++bucket) {
-      const uint32_t count = tally_[bucket];
-      tally_[bucket] = 0;
-      rangeBegin_[bucket] = at;
-      rangeEnd_[bucket] = at;
-      if (count != 0) {
-        fineMask_[bucket >> 6U] |= (uint64_t{1} << (bucket & 63U));
-      }
-      at += count;
-    }
-    for (auto& entry : source) {
-      const uint32_t bucket = entry.fine() & FINE_MASK;
-      sorted_[rangeEnd_[bucket]++] = std::move(entry);
-    }
-    source.clear();
     coarseMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
     currentMin_ = block * FINE_SIZE;
     return true;
@@ -297,13 +288,12 @@ private:
   /// The entries pushed into the fine block, one stack per priority.
   std::vector<Stack> stacks_;
   std::vector<Stack> coarse_;
-  /// The entries of the coarse block that moved in last, sorted by priority;
-  /// a fine bucket's range is [rangeBegin_, rangeEnd_).
-  std::vector<Entry> sorted_;
-  std::array<uint32_t, FINE_SIZE> rangeBegin_{};
-  std::array<uint32_t, FINE_SIZE> rangeEnd_{};
-  /// The counts of the counting sort; all zero between two moves.
-  std::array<uint32_t, FINE_SIZE> tally_{};
+  /// The entries of the coarse block that moved in last, in the order they
+  /// were pushed. A fine bucket's list starts at `head_` and goes on at
+  /// `link_` of each entry; `NONE` ends it.
+  std::vector<Entry> block_;
+  std::vector<uint32_t> link_;
+  std::array<uint32_t, FINE_SIZE> head_{};
   std::array<uint64_t, FINE_WORDS> fineMask_{};
   std::array<uint64_t, COARSE_WORDS> coarseMask_{};
   uint32_t currentMin_ = 0;
