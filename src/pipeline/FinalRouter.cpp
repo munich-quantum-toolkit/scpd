@@ -38,6 +38,7 @@
 #include "mqt-scpd/pipeline/CouplerSession.hpp"
 #include "mqt-scpd/pipeline/EdgeBox.hpp"
 #include "mqt-scpd/pipeline/Forked.hpp"
+#include "mqt-scpd/pipeline/RisingHalo.hpp"
 #include "mqt-scpd/pipeline/SlotCheck.hpp"
 #include "mqt-scpd/pipeline/Stages.hpp"
 #include "mqt-scpd/routing/AnalyticDubins.hpp"
@@ -30862,118 +30863,71 @@ private:
   /// So a way pays only once it has crossed the released wire, and the more the
   /// farther it runs from it there; a cell past either end of the released way
   /// is no crossing and pays nothing. The side of a cell is the side of the way
-  /// at the way's nearest cell, from a feature transform over the box the halo
-  /// covers. Without a way before there is no own side, and nothing is priced.
+  /// at the way's nearest cell (`risingHaloOf`). Without a way before there is
+  /// no own side, and nothing is priced.
   void stampRisingHalo(const Path& way, const std::uint32_t reach,
                        const std::uint16_t peak, const Path& own,
                        const std::uint16_t base) {
     if (way.size() < 2 || own.empty()) {
       return;
     }
-    const auto width = static_cast<std::int64_t>(scene_.router.width);
-    const auto height = static_cast<std::int64_t>(scene_.router.height);
-    const auto r = static_cast<std::int64_t>(reach);
-    std::int64_t minX = width;
-    std::int64_t minY = height;
-    std::int64_t maxX = -1;
-    std::int64_t maxY = -1;
-    for (const auto& point : way) {
-      minX = std::min<std::int64_t>(minX, point.x);
-      minY = std::min<std::int64_t>(minY, point.y);
-      maxX = std::max<std::int64_t>(maxX, point.x);
-      maxY = std::max<std::int64_t>(maxY, point.y);
-    }
-    minX = std::max<std::int64_t>(0, minX - r);
-    minY = std::max<std::int64_t>(0, minY - r);
-    maxX = std::min<std::int64_t>(width - 1, maxX + r);
-    maxY = std::min<std::int64_t>(height - 1, maxY + r);
-    proximity_.mark(minX, minY, maxX, maxY);
-    const auto boxW = static_cast<std::uint32_t>(maxX - minX + 1);
-    const auto boxH = static_cast<std::uint32_t>(maxY - minY + 1);
-    const auto cells = static_cast<std::size_t>(boxW) * boxH;
-    grid::BitGrid on(boxW, boxH);
-    // The direction of the way at each of its cells, and its two end cells.
-    std::vector<std::pair<std::int8_t, std::int8_t>> heading(cells, {0, 0});
-    std::vector<bool> end(cells, false);
-    const auto local = [&](const PathPoint& point) {
-      return static_cast<std::size_t>(
-          ((static_cast<std::int64_t>(point.y) - minY) * boxW) +
-          (static_cast<std::int64_t>(point.x) - minX));
-    };
-    for (std::size_t at = 1; at < way.size(); ++at) {
-      const auto& from = way[at - 1];
-      const auto& to = way[at];
-      const auto dx = static_cast<std::int64_t>(to.x) - from.x;
-      const auto dy = static_cast<std::int64_t>(to.y) - from.y;
-      if (dx == 0 && dy == 0) {
-        continue;
-      }
-      const std::pair<std::int8_t, std::int8_t> step{
-          static_cast<std::int8_t>((dx > 0) - (dx < 0)),
-          static_cast<std::int8_t>((dy > 0) - (dy < 0))};
-      for (const auto cell : grid::lineCells(
-               static_cast<std::int64_t>(from.x) - minX,
-               static_cast<std::int64_t>(from.y) - minY,
-               static_cast<std::int64_t>(to.x) - minX,
-               static_cast<std::int64_t>(to.y) - minY, boxW, boxH)) {
-        on.set(cell);
-        heading[cell] = step;
-      }
-    }
-    end[local(way.front())] = true;
-    end[local(way.back())] = true;
-    const auto nearest = grid::nearestBlocked(on);
-    // The side of a cell of the box: +1 left of the way, -1 right, 0 on it,
-    // past an end of it or out of reach.
-    const auto sideOf = [&](const std::int64_t x, const std::int64_t y) {
-      const auto here = static_cast<std::size_t>((y * boxW) + x);
-      const auto q = nearest.cell[here];
-      if (q == grid::NO_NEAREST || end[q] ||
-          nearest.squared[here] > static_cast<std::uint32_t>(r * r) ||
-          nearest.squared[here] == 0) {
-        return 0;
-      }
-      const auto qx = static_cast<std::int64_t>(q % boxW);
-      const auto qy = static_cast<std::int64_t>(q / boxW);
-      const auto cross =
-          (heading[q].first * (y - qy)) - (heading[q].second * (x - qx));
-      return static_cast<int>((cross > 0) - (cross < 0));
-    };
+    const auto& halo = risingHaloFor(way, reach, peak, base);
     // The own side: where most of the wire's way before lies.
+    const auto width = static_cast<std::size_t>(scene_.router.width);
     int vote = 0;
     for (const auto& point : own) {
-      const auto x = static_cast<std::int64_t>(point.x) - minX;
-      const auto y = static_cast<std::int64_t>(point.y) - minY;
-      if (x >= 0 && y >= 0 && x < boxW && y < boxH) {
-        vote += sideOf(x, y);
+      if (point.x < scene_.router.width && point.y < scene_.router.height) {
+        vote += halo.sideOf(
+            static_cast<std::uint32_t>((point.y * width) + point.x));
       }
     }
     if (vote == 0) {
       return;
     }
-    const auto ownSide = vote > 0 ? 1 : -1;
-    const auto limit = static_cast<double>(reach);
-    for (std::int64_t y = 0; y < boxH; ++y) {
-      for (std::int64_t x = 0; x < boxW; ++x) {
-        const auto side = sideOf(x, y);
-        if (side == 0 || side == ownSide) {
-          continue;
-        }
-        const auto d = std::sqrt(static_cast<double>(
-            nearest.squared[static_cast<std::size_t>((y * boxW) + x)]));
-        const auto price = static_cast<std::int32_t>(std::lround(
-            static_cast<double>(base) +
-            (static_cast<double>(peak - std::min(peak, base)) * d / limit)));
-        if (price <= 0) {
-          continue;
-        }
-        auto& cell = proximity_[static_cast<std::size_t>(((y + minY) * width) +
-                                                         x + minX)];
-        const auto was = static_cast<std::int32_t>(cell);
-        cell = static_cast<std::uint16_t>(
-            std::clamp(was + price, 0, static_cast<std::int32_t>(CEILING)));
+    const auto far = vote > 0 ? RisingHalo::RIGHT : RisingHalo::LEFT;
+    const auto& box = halo.boxes[far];
+    if (box.empty()) {
+      return;
+    }
+    proximity_.mark(box.minX, box.minY, box.maxX, box.maxY);
+    const auto& cells = halo.cells[far];
+    const auto& prices = halo.prices[far];
+    for (std::size_t at = 0; at < cells.size(); ++at) {
+      if (prices[at] == 0) {
+        continue;
+      }
+      auto& cell = proximity_[cells[at]];
+      cell = static_cast<std::uint16_t>(std::min<std::uint32_t>(
+          CEILING, static_cast<std::uint32_t>(cell) + prices[at]));
+    }
+  }
+
+  /// The rising halo of a released way (`risingHaloOf`), worked out once and
+  /// kept: the relaxation of a wire lets go of the same wires level after
+  /// level, and the wires drawn after it let go of most of them again.
+  const RisingHalo& risingHaloFor(const Path& way, const std::uint32_t reach,
+                                  const std::uint16_t peak,
+                                  const std::uint16_t base) {
+    ++haloClock_;
+    for (auto& kept : keptHalos_) {
+      if (kept.reach == reach && kept.peak == peak && kept.base == base &&
+          kept.way == way) {
+        kept.used = haloClock_;
+        return kept.halo;
       }
     }
+    auto& kept =
+        keptHalos_.size() < KEPT_HALOS
+            ? keptHalos_.emplace_back()
+            : *std::ranges::min_element(keptHalos_, {}, &KeptHalo::used);
+    kept.way = way;
+    kept.reach = reach;
+    kept.peak = peak;
+    kept.base = base;
+    kept.used = haloClock_;
+    kept.halo = risingHaloOf(way, scene_.router.width, scene_.router.height,
+                             reach, base, peak);
+    return kept.halo;
   }
 
   [[nodiscard]] const Stencil& stencilFor(const std::uint32_t radius) {
@@ -32008,6 +31962,22 @@ private:
   /// The memory of `priceRoom`.
   grid::RoomFields roomFields_;
   std::unordered_map<std::uint32_t, Stencil> stencils_;
+  /// A rising halo kept by `risingHaloFor`, with what it was worked out for
+  /// and when it was last asked for.
+  struct KeptHalo {
+    Path way;
+    std::uint32_t reach = 0;
+    std::uint16_t peak = 0;
+    std::uint16_t base = 0;
+    std::uint64_t used = 0;
+    RisingHalo halo;
+  };
+  /// How many rising halos `risingHaloFor` keeps: the wires one relaxation
+  /// lets go of and those the next wires let go of again. The halo asked for
+  /// the longest time ago makes room for a new one.
+  static constexpr std::size_t KEPT_HALOS = 32;
+  std::vector<KeptHalo> keptHalos_;
+  std::uint64_t haloClock_ = 0;
   /// The disc of the design rule (`clearanceStencilOf`).
   Stencil clearanceStencil_ = clearanceStencilOf(tuning_);
   /// How far `clearanceStencil_` reaches along either axis, in cells.
