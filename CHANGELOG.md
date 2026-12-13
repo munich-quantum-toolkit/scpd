@@ -468,11 +468,14 @@ releases may include breaking changes.
   and end on, and dot products of bytes add the static penalties of the swept
   cells; the orthogonal search tests the crossing rule on the same records. The
   push and the pop of the open list are inline, except for the scan to the next
-  bucket that holds an entry and the refill from the coarse level. On one thread
-  the Final stage of 9q goes from 39.7 s to 9.8 s, 17q from 44.1 s to 13.0 s,
-  21q from 148.8 s to 39.5 s, 33q from 187 s to 71.3 s, 45q from 419 s to 158 s,
-  57q from 473 s to 190 s and 69q from 1327 s to 588 s, with the same output
-  byte for byte on every one of them ([#XXX]) ([**@FeldmeierMichael**])
+  bucket that holds an entry and the refill from the coarse level. The look-ahead
+  of the open list (`routing::BucketQueue::peek`) finds the next pop in any
+  bucket of the fine level, so the search loads the data of the next state ahead
+  also where the bucket of the current state runs empty. On one thread the Final
+  stage of 9q goes from 39.7 s to 9.8 s, 17q from 44.1 s to 13.0 s, 21q from
+  148.8 s to 39.5 s, 33q from 187 s to 71.3 s, 45q from 419 s to 158 s, 57q from
+  473 s to 190 s and 69q from 1327 s to 588 s, with the same output byte for
+  byte on every one of them ([#XXX]) ([**@FeldmeierMichael**])
 - ⚡ Add `[stages.final] refinement_band_margin`, `1` by default: after a wire's
   first refinement search of a pass, a refinement round searches the wire within
   twice its last move plus the margin, in wire spacings, and in the whole band

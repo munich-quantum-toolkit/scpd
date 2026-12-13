@@ -151,20 +151,28 @@ TEST(BucketQueue, AnEntryNeedsOnlyItsPriorityModuloTheFineSize) {
   EXPECT_TRUE(queue.empty());
 }
 
-TEST(BucketQueue, PeekLooksAheadOnceTheScanPositionIsOnTheBucket) {
+TEST(BucketQueue, PeekShowsTheNextPopWhileTheFineLevelHoldsIt) {
   BucketQueue<Entry> queue;
   queue.push({.f = 300, .payload = 3}, 300);
   queue.push({.f = 100, .payload = 1}, 100);
   queue.push({.f = 100, .payload = 9}, 100);
-  // The scan position is still at zero, so there is nothing to look at yet:
-  // the look-ahead is a hint for the prefetch, never the queue's answer.
-  EXPECT_EQ(queue.peek(), nullptr);
+  queue.push({.f = 5000, .payload = 5}, 5000);
+  // The scan position is at zero, below every entry: the look-ahead finds
+  // the lowest fine bucket that holds an entry.
+  ASSERT_NE(queue.peek(), nullptr);
+  EXPECT_EQ(queue.peek()->payload, 9U);
   EXPECT_EQ(queue.pop().payload, 9U);
-  // Now the position is on the bucket of the two entries at 100.
   ASSERT_NE(queue.peek(), nullptr);
   EXPECT_EQ(queue.peek()->payload, 1U);
   EXPECT_EQ(queue.pop().payload, 1U);
+  ASSERT_NE(queue.peek(), nullptr);
+  EXPECT_EQ(queue.peek()->payload, 3U);
   EXPECT_EQ(queue.pop().payload, 3U);
+  // The entry left lies in the coarse level: the look-ahead is a hint for
+  // the prefetch and shows nothing before its block moves in.
+  EXPECT_EQ(queue.peek(), nullptr);
+  EXPECT_EQ(queue.pop().payload, 5U);
+  EXPECT_EQ(queue.peek(), nullptr);
 }
 
 /// Pushes and pops at random and checks every pop against a model: the
@@ -182,6 +190,7 @@ void expectTheModelOrder(const std::uint32_t seed, const uint32_t reach) {
   uint32_t last = 0;
   uint32_t payload = 0;
   std::size_t held = 0;
+  std::size_t shown = 0;
   const auto popOne = [&] {
     const auto lowest = model.begin();
     const uint32_t expected = lowest->second.back();
@@ -191,6 +200,11 @@ void expectTheModelOrder(const std::uint32_t seed, const uint32_t reach) {
       model.erase(lowest);
     }
     --held;
+    // What the look-ahead shows is what the pop returns.
+    if (const Entry* next = queue.peek()) {
+      EXPECT_EQ(next->payload, expected);
+      ++shown;
+    }
     EXPECT_EQ(queue.pop().payload, expected);
   };
   for (int round = 0; round < 3; ++round) {
@@ -221,6 +235,8 @@ void expectTheModelOrder(const std::uint32_t seed, const uint32_t reach) {
     }
     EXPECT_TRUE(queue.empty());
   }
+  // Most pops come from the fine level, where the look-ahead sees them.
+  EXPECT_GT(shown, 50'000U);
 }
 
 TEST(BucketQueue, InterleavedPushesAndPopsFollowTheModel) {

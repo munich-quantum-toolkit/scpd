@@ -126,17 +126,23 @@ public:
     return popAhead();
   }
 
-  /// The entry the next pop returns, when it lies in the fine bucket at the
-  /// scan position; otherwise nothing. Lets a search prefetch its node data.
+  /// The entry the next pop returns, when the fine level holds it: the last
+  /// entry of the lowest fine bucket that holds one. Nothing when the next
+  /// pop moves a block in from the coarse level. Lets a search prefetch the
+  /// data of the next state.
   [[nodiscard]] const Entry* peek() const {
-    const uint32_t index = currentMin_ & FINE_MASK;
+    // The mask has the bit of a fine bucket set exactly while the bucket
+    // holds an entry.
+    const uint32_t index =
+        nextSet(fineMask_.data(), FINE_WORDS, currentMin_ & FINE_MASK);
+    if (index == NONE) {
+      return nullptr;
+    }
     const auto& stack = stacks_[index];
     if (!stack.empty()) {
       return &stack.back();
     }
-    return rangeEnd_[index] != rangeBegin_[index]
-               ? &sorted_[rangeEnd_[index] - 1]
-               : nullptr;
+    return &sorted_[rangeEnd_[index] - 1];
   }
 
   [[nodiscard]] bool empty() const { return size_ == 0; }
