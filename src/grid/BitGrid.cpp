@@ -61,6 +61,24 @@ void BitGrid::setRange(const std::size_t first, const std::size_t last) {
   packedWords[to] |= high;
 }
 
+bool BitGrid::allSet(const std::size_t first, const std::size_t last) const {
+  if (first >= last) {
+    return true;
+  }
+  const auto from = first >> 6U;
+  const auto to = (last - 1) >> 6U;
+  const auto low = ~uint64_t{0} << (first & 63U);
+  const auto high = ~uint64_t{0} >> (63U - ((last - 1) & 63U));
+  if (from == to) {
+    return (packedWords[from] & low & high) == (low & high);
+  }
+  return (packedWords[from] & low) == low && (packedWords[to] & high) == high &&
+         std::all_of(packedWords.begin() +
+                         static_cast<std::ptrdiff_t>(from + 1),
+                     packedWords.begin() + static_cast<std::ptrdiff_t>(to),
+                     [](const uint64_t word) { return word == ~uint64_t{0}; });
+}
+
 uint64_t BitGrid::bitsAt(const std::size_t first) const {
   const auto word = first >> 6U;
   const auto shift = first & 63U;

@@ -24273,17 +24273,12 @@ public:
     // one cell to each side so that two diagonal steps cannot cross at a
     // cell corner either, is closed. The terminal edges stay open to it.
     if (wire.resonator) {
-      const auto width = static_cast<std::int64_t>(scene_.router.width);
       for (const auto& edge : edges_) {
         if (edge.terminal || edge.wire >= wires.size() ||
             !wires[edge.wire].drawn) {
           continue;
         }
-        alongDisc(wires[edge.wire].way, stencilFor(1),
-                  [&](const std::int64_t x, const std::int64_t y) {
-                    corridor_.set(static_cast<std::size_t>((y * width) + x),
-                                  true);
-                  });
+        closeAlong(wires[edge.wire].way, stencilFor(1), 1);
       }
     }
     for (const auto& edge : edges_) {
@@ -24330,7 +24325,6 @@ public:
     // cell to each side so that two diagonal steps cannot cross at a cell
     // corner either, is closed, as `routeEdge` closes it in the insertion.
     if (wire.feedline && wire.edge < edges_.size()) {
-      const auto width = static_cast<std::int64_t>(scene_.router.width);
       const auto chain = edges_[wire.edge].chain;
       for (const auto& edge : edges_) {
         if (edge.chain != chain || edge.wire >= wires.size()) {
@@ -24340,11 +24334,7 @@ public:
         if (other.key == wire.key || !other.drawn) {
           continue;
         }
-        alongDisc(other.way, stencilFor(1),
-                  [&](const std::int64_t x, const std::int64_t y) {
-                    corridor_.set(static_cast<std::size_t>((y * width) + x),
-                                  true);
-                  });
+        closeAlong(other.way, stencilFor(1), 1);
       }
     }
     // A feedline edge keeps the clearance from every resonator; the meeting
@@ -28362,16 +28352,24 @@ private:
 
     /// Whether a place belongs to the meeting.
     [[nodiscard]] bool holds(const double x, const double y) const {
+      return near(x, y, 0.0);
+    }
+
+    /// Whether a place within `slack` of (`x`, `y`) may belong to the
+    /// meeting: every part of the meeting grown by `slack`. When not, no
+    /// place that close to it does.
+    [[nodiscard]] bool near(const double x, const double y,
+                            const double slack) const {
       if (anchor.has_value()) {
-        if (within(x - anchor->x, y - anchor->y, anchorReach)) {
+        if (within(x - anchor->x, y - anchor->y, anchorReach + slack)) {
           return true;
         }
-        if (run.has_value() && run->reaches(x, y, link)) {
+        if (run.has_value() && run->reaches(x, y, link + slack)) {
           return true;
         }
       }
       for (std::size_t at = 0; at < endCount; ++at) {
-        if (within(x - ends[at].x, y - ends[at].y, endReach)) {
+        if (within(x - ends[at].x, y - ends[at].y, endReach + slack)) {
           return true;
         }
       }
@@ -29701,10 +29699,7 @@ private:
     const auto width = static_cast<std::int64_t>(scene_.router.width);
     const auto height = static_cast<std::int64_t>(scene_.router.height);
     if (!couldMeet(wire, other)) {
-      alongDisc(
-          cells, stencil, [&](const std::int64_t x, const std::int64_t y) {
-            corridor_.set(static_cast<std::size_t>((y * width) + x), true);
-          });
+      closeAlong(cells, stencil, tuning_.clearance);
       return;
     }
     // Where the two may meet, a cell stays open only when every pair it
@@ -29713,22 +29708,120 @@ private:
     // search may then draw no way the count holds against it. What the
     // search draws of a resonator starts where its lead ends.
     const auto meeting = meetingOf(wire, other, !wire.resonator);
-    for (const auto& point : cells) {
-      for (const auto& [dx, dy] : stencil.full) {
-        const auto x = static_cast<std::int64_t>(point.x) + dx;
-        const auto y = static_cast<std::int64_t>(point.y) + dy;
-        if (x < 0 || y < 0 || x >= width || y >= height) {
-          continue;
+    const auto close = [&](const std::int64_t x, const std::int64_t y) {
+      corridor_.set(static_cast<std::size_t>((y * width) + x), true);
+    };
+    // The middle of a pair lies within half the disc's reach of the cell of
+    // the other wire. A cell of the other wire whose disc grown by that
+    // much stays clear of the meeting closes its whole disc, and a run of
+    // such cells is closed by the leading edges of their discs. The cell of
+    // slack keeps the test clear of rounding.
+    const auto slack = (0.5 * static_cast<double>(tuning_.clearance)) + 1.0;
+    forEachOpenStretch(
+        cells, tuning_.clearance,
+        [&](const std::span<const PathPoint> stretch) {
+          std::size_t from = 0;
+          for (std::size_t at = 0; at < stretch.size(); ++at) {
+            const auto& point = stretch[at];
+            if (!meeting.near(static_cast<double>(point.x),
+                              static_cast<double>(point.y), slack)) {
+              continue;
+            }
+            alongDisc(stretch.subspan(from, at - from), stencil, close);
+            from = at + 1;
+            for (const auto& [dx, dy] : stencil.full) {
+              const auto x = static_cast<std::int64_t>(point.x) + dx;
+              const auto y = static_cast<std::int64_t>(point.y) + dy;
+              if (x < 0 || y < 0 || x >= width || y >= height) {
+                continue;
+              }
+              const auto cell = static_cast<std::size_t>((y * width) + x);
+              if (field_.owner(cell) != other.key &&
+                  meeting.holds(static_cast<double>(point.x) + (0.5 * dx),
+                                static_cast<double>(point.y) + (0.5 * dy))) {
+                continue;
+              }
+              corridor_.set(cell, true);
+            }
+          }
+          alongDisc(stretch.subspan(from), stencil, close);
+        });
+  }
+
+  /// How many cells of a way `forEachOpenStretch` judges at a time.
+  static constexpr std::size_t CLOSE_STRETCH = 64;
+
+  /// Hand `visit` the parts of a way whose discs of `reach` cells may hold
+  /// an open cell of the corridor, for closing them. The way is judged in
+  /// stretches of `CLOSE_STRETCH` cells: a stretch whose box, grown by the
+  /// reach, holds no open cell is left out, since closing its discs changes
+  /// nothing. The stretches in a row that are not left out go to `visit` as
+  /// one part, so that `alongDisc` closes them by their leading edges.
+  template <typename Visit>
+  void forEachOpenStretch(const std::span<const PathPoint> way,
+                          const std::uint32_t reach, Visit&& visit) const {
+    const auto grow = static_cast<std::int64_t>(reach);
+    std::size_t from = 0;
+    for (std::size_t at = 0; at < way.size(); at += CLOSE_STRETCH) {
+      const auto to = std::min(way.size(), at + CLOSE_STRETCH);
+      auto minX = std::numeric_limits<std::int64_t>::max();
+      auto minY = std::numeric_limits<std::int64_t>::max();
+      auto maxX = std::numeric_limits<std::int64_t>::min();
+      auto maxY = std::numeric_limits<std::int64_t>::min();
+      for (std::size_t k = at; k < to; ++k) {
+        minX = std::min<std::int64_t>(minX, way[k].x);
+        minY = std::min<std::int64_t>(minY, way[k].y);
+        maxX = std::max<std::int64_t>(maxX, way[k].x);
+        maxY = std::max<std::int64_t>(maxY, way[k].y);
+      }
+      if (closedThroughout(minX - grow, minY - grow, maxX + grow,
+                           maxY + grow)) {
+        if (from < at) {
+          visit(way.subspan(from, at - from));
         }
-        const auto cell = static_cast<std::size_t>((y * width) + x);
-        if (field_.owner(cell) != other.key &&
-            meeting.holds(static_cast<double>(point.x) + (0.5 * dx),
-                          static_cast<double>(point.y) + (0.5 * dy))) {
-          continue;
-        }
-        corridor_.set(cell, true);
+        from = to;
       }
     }
+    if (from < way.size()) {
+      visit(way.subspan(from));
+    }
+  }
+
+  /// Whether every cell of the corridor in the box with x in [minX, maxX]
+  /// and y in [minY, maxY] is closed. The box is cut to the grid.
+  [[nodiscard]] bool closedThroughout(std::int64_t minX, std::int64_t minY,
+                                      std::int64_t maxX,
+                                      std::int64_t maxY) const {
+    const auto width = static_cast<std::int64_t>(scene_.router.width);
+    const auto height = static_cast<std::int64_t>(scene_.router.height);
+    minX = std::max<std::int64_t>(minX, 0);
+    minY = std::max<std::int64_t>(minY, 0);
+    maxX = std::min(maxX, width - 1);
+    maxY = std::min(maxY, height - 1);
+    for (auto y = minY; y <= maxY && minX <= maxX; ++y) {
+      const auto row = y * width;
+      if (!corridor_.allSet(static_cast<std::size_t>(row + minX),
+                            static_cast<std::size_t>(row + maxX + 1))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Close the disc of `stencil`, which reaches `reach` cells, around every
+  /// cell of a way, leaving out the stretches that would close nothing
+  /// (`forEachOpenStretch`).
+  void closeAlong(const Path& way, const Stencil& stencil,
+                  const std::uint32_t reach) {
+    const auto width = static_cast<std::int64_t>(scene_.router.width);
+    forEachOpenStretch(
+        way, reach, [&](const std::span<const PathPoint> stretch) {
+          alongDisc(stretch, stencil,
+                    [&](const std::int64_t x, const std::int64_t y) {
+                      corridor_.set(static_cast<std::size_t>((y * width) + x),
+                                    true);
+                    });
+        });
   }
 
   /// The cells of a length-point band that hold a search of `wire` off: the
@@ -30122,8 +30215,8 @@ private:
   /// disc at each step after it, as the clearance field charges its own.
   /// Cells off the grid are skipped.
   template <typename Apply>
-  void alongDisc(const Path& way, const Stencil& stencil, Apply&& apply,
-                 const std::size_t from = 0) const {
+  void alongDisc(const std::span<const PathPoint> way, const Stencil& stencil,
+                 Apply&& apply, const std::size_t from = 0) const {
     const auto width = static_cast<std::int64_t>(scene_.router.width);
     const auto height = static_cast<std::int64_t>(scene_.router.height);
     const auto stamp = [&](const Stencil::Offsets& offsets,

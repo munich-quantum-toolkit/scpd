@@ -159,6 +159,15 @@ public:
   void setRange(std::size_t first, std::size_t last);
 
   /**
+   * @brief Checks whether every cell of a range of row-major indices is set.
+   * @param first The first index of the range.
+   * @param last The index after the last one; an empty range holds no clear
+   * cell.
+   * @return @c true when no cell of the range is clear.
+   */
+  [[nodiscard]] bool allSet(std::size_t first, std::size_t last) const;
+
+  /**
    * @brief Reads 64 cells in a row by their row-major indices.
    * @param first The row-major index of the first cell.
    * @pre @p first is less than size().

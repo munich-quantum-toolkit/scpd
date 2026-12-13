@@ -70,6 +70,27 @@ TEST(BitGrid, ReadsAndWritesWordsAcrossWordBoundaries) {
   EXPECT_EQ(grid.bitsAt(62), std::uint64_t{1} << 63U);
 }
 
+TEST(BitGrid, AllSetSeesEveryCellOfARange) {
+  BitGrid grid(200, 2);
+  grid.setRange(10, 330);
+  EXPECT_TRUE(grid.allSet(10, 330));
+  EXPECT_TRUE(grid.allSet(64, 128));
+  EXPECT_TRUE(grid.allSet(70, 75));
+  EXPECT_FALSE(grid.allSet(9, 330));
+  EXPECT_FALSE(grid.allSet(10, 331));
+  // An empty range holds no clear cell.
+  EXPECT_TRUE(grid.allSet(5, 5));
+
+  grid.set(200, false);
+  EXPECT_FALSE(grid.allSet(10, 330));
+  EXPECT_FALSE(grid.allSet(200, 201));
+  EXPECT_TRUE(grid.allSet(10, 200));
+  EXPECT_TRUE(grid.allSet(201, 330));
+  grid.set(127, false);
+  EXPECT_FALSE(grid.allSet(64, 128));
+  EXPECT_TRUE(grid.allSet(64, 127));
+}
+
 TEST(BitGrid, WordsPastTheLastCellReadClear) {
   BitGrid grid(70, 1, true);
   EXPECT_EQ(grid.bitsAt(10), ~std::uint64_t{0} >> 4U);
