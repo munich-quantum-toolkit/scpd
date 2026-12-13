@@ -476,11 +476,19 @@ releases may include breaking changes.
   expands read. The orthogonal search reads no distance, so it writes the record
   of every cell the field reaches in any order. The crossing rule of a cell
   comes from a table of 256 entries, one per mask of straight runs
-  (`routing::CrossingConstraints::allowedHeadings`). On one thread the Final
-  stage of 9q goes from 39.7 s to 9.8 s, 17q from 44.1 s to 13.0 s, 21q from
-  148.8 s to 39.5 s, 33q from 187 s to 71.3 s, 45q from 419 s to 158 s, 57q from
-  473 s to 190 s and 69q from 1327 s to 588 s, with the same output byte for
-  byte on every one of them ([#XXX]) ([**@FeldmeierMichael**])
+  (`routing::CrossingConstraints::allowedHeadings`). The feedline phases keep
+  the rising halo of a way they let go of (`pipeline::risingHaloOf`), so the
+  next searches that let go of the same way use it again; one feature transform
+  over the box of the halo gives its cells. The prices of a feedline edge go on
+  only along the runs of the edge that come within reach of the box a search
+  reads (`grid::forEachRunNear`). The room price runs its passes a row at a time
+  and keeps its distances over the box alone, in 16 bits where they fit. The
+  room of a wire is charged along runs of cells (`grid::DiscCover`), each cell
+  once, without a stamp per cell. On one thread the Final stage of 9q goes from
+  39.7 s to 9.8 s, 17q from 44.1 s to 13.0 s, 21q from 148.8 s to 39.5 s, 33q
+  from 187 s to 71.3 s, 45q from 419 s to 158 s, 57q from 473 s to 190 s and 69q
+  from 1327 s to 588 s, with the same output byte for byte on every one of them
+  ([#XXX]) ([**@FeldmeierMichael**])
 - ⚡ Add `[stages.final] refinement_band_margin`, `1` by default: after a wire's
   first refinement search of a pass, a refinement round searches the wire within
   twice its last move plus the margin, in wire spacings, and in the whole band
