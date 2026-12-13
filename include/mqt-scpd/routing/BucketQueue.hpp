@@ -39,8 +39,9 @@ namespace mqt::scpd::routing {
 /// Each fine bucket holds exactly one priority, so the pops come out in
 /// ascending order; within one priority, the last entry pushed comes out
 /// first. The span of the priorities held at one time must stay below
-/// FINE_SIZE times COARSE_SIZE. The entry type carries its own priority in a
-/// member named f.
+/// FINE_SIZE times COARSE_SIZE. The entry type gives the low bits of the
+/// priority it is pushed with by a member function named fine: the priority
+/// modulo FINE_SIZE, for the counting sort of a block that moves in.
 template <typename Entry, uint32_t FINE_SIZE = 1024,
           uint32_t COARSE_SIZE = 1024>
 class BucketQueue {
@@ -115,9 +116,6 @@ public:
           fineMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
         }
         --size_;
-        if (entry.f > currentMin_) {
-          currentMin_ = entry.f;
-        }
         return entry;
       }
       if (rangeEnd_[index] != rangeBegin_[index]) {
@@ -126,9 +124,6 @@ public:
           fineMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
         }
         --size_;
-        if (entry.f > currentMin_) {
-          currentMin_ = entry.f;
-        }
         return entry;
       }
       const uint32_t next = nextSet(fineMask_.data(), FINE_WORDS, index);
@@ -208,7 +203,7 @@ private:
     uint32_t low = FINE_SIZE;
     uint32_t high = 0;
     for (const auto& entry : source) {
-      const uint32_t bucket = entry.f & FINE_MASK;
+      const uint32_t bucket = entry.fine() & FINE_MASK;
       ++tally_[bucket];
       low = std::min(low, bucket);
       high = std::max(high, bucket);
@@ -225,7 +220,7 @@ private:
       at += count;
     }
     for (auto& entry : source) {
-      const uint32_t bucket = entry.f & FINE_MASK;
+      const uint32_t bucket = entry.fine() & FINE_MASK;
       sorted_[rangeEnd_[bucket]++] = std::move(entry);
     }
     source.clear();

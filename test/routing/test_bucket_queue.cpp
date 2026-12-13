@@ -26,6 +26,8 @@ using namespace mqt::scpd::routing;
 struct Entry {
   uint32_t f = 0;
   uint32_t payload = 0;
+
+  [[nodiscard]] uint32_t fine() const { return f; }
 };
 
 TEST(BucketQueue, PopsInAscendingOrder) {
@@ -116,6 +118,36 @@ TEST(BucketQueue, EntriesOfOnePriorityComeOutLastPushedFirst) {
   EXPECT_EQ(queue.pop().payload, 6U);
   EXPECT_EQ(queue.pop().payload, 5U);
   EXPECT_EQ(queue.pop().payload, 4U);
+  EXPECT_TRUE(queue.empty());
+}
+
+TEST(BucketQueue, AnEntryNeedsOnlyItsPriorityModuloTheFineSize) {
+  // The search packs an entry into eight bytes and keeps only the low bits
+  // of its priority: the queue sorts a block that moves into the fine level
+  // by them, and the block gives the rest.
+  struct LowBitsEntry {
+    uint32_t low = 0;
+    uint32_t payload = 0;
+
+    [[nodiscard]] uint32_t fine() const { return low; }
+  };
+  constexpr uint32_t FINE_SIZE = 128;
+  BucketQueue<LowBitsEntry, FINE_SIZE> queue;
+  std::map<uint32_t, std::vector<uint32_t>> model;
+  std::mt19937 rng(5);
+  std::uniform_int_distribution<uint32_t> priorities(0, 300 * FINE_SIZE);
+  for (uint32_t k = 0; k < 20'000; ++k) {
+    const uint32_t f = priorities(rng);
+    queue.push({.low = f % FINE_SIZE, .payload = k}, f);
+    model[f].push_back(k);
+  }
+  for (auto& [f, payloads] : model) {
+    SCOPED_TRACE(f);
+    while (!payloads.empty()) {
+      ASSERT_EQ(queue.pop().payload, payloads.back());
+      payloads.pop_back();
+    }
+  }
   EXPECT_TRUE(queue.empty());
 }
 

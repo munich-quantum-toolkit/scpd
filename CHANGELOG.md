@@ -411,34 +411,36 @@ releases may include breaking changes.
   the search of one end option stops at the first run that the local check
   keeps. The open list of the search (`routing::BucketQueue`) moves a block of
   priorities from its coarse level to its fine level with one counting sort into
-  one array, not a push onto one vector per priority; the expansion reads the
-  static penalty of the current cell from the cell's record; and
-  `grid::nearestBlocked` goes down the columns sixteen at a time, so the rows it
-  reads and writes are whole cache lines. A fill of the wire proximity prices
-  (`grid::PriceGrid`) rewrites only the tiles of 32 by 32 cells written since
-  the fill before, and a second buffer keeps a second fill value, so a fill with
-  the other value swaps the two buffers; the fill of a lane polygon takes the
-  edges each row crosses from a table sorted by row. A capacity pass of the
-  coupler insertion takes over the memory of the walls and the chambers of the
-  pass before it, and `grid::chambersOfCached` writes only the rows of chamber
-  labels that change when the labels carry the number of its last call
-  (`Chambers::serial`). The crossing exemption around a coupler comes from a
-  disc of offsets worked out once per reach. The room price (`grid::priceRoom`)
-  passes over each row of its box from the first open cell to the last, not over
-  the whole row. The slot check, the gate filter (`grid::uncrossedBottlenecks`)
-  and the corridor builder compare a distance with a bound by the squares of its
-  legs where rounding cannot change the answer (`geometry::hypotAtMost`,
-  `geometry::hypotBelow`) and pass over pairs whose boxes lie apart; the snap of
-  shared gate ends looks only at the eight cells around an end, and the length
-  of a polyline takes a step along an axis without a call to `std::hypot`. The
-  corridor builder opens the band of its last walk again, without a walk, where
-  the way, the reach and the closed cells of the box are the same
-  (`pipeline::BandWalk`); the relaxation levels of a wire build its band up to
-  nine times in a row. On one thread the Final stage of 9q goes from 39.7 s to
-  15 s, 17q from 44.1 s to 20.5 s, 21q from 148.8 s to 66 s, 33q from 187 s to
-  120 s, 45q from 419 s to 343 s, 57q from 473 s to 365 s and 69q from 1327 s to
-  1093 s, with the same output byte for byte on every one of them ([#XXX])
-  ([**@FeldmeierMichael**])
+  one array, not a push onto one vector per priority, and an entry of the open
+  list packs the state, the move, the turns and the low bits of the priority
+  into eight bytes, where it took sixteen: an entry that is not stale finds its
+  cost in the record of its state; the expansion reads the static penalty of the
+  current cell from the cell's record; and `grid::nearestBlocked` goes down the
+  columns sixteen at a time, so the rows it reads and writes are whole cache
+  lines. A fill of the wire proximity prices (`grid::PriceGrid`) rewrites only
+  the tiles of 32 by 32 cells written since the fill before, and a second buffer
+  keeps a second fill value, so a fill with the other value swaps the two
+  buffers; the fill of a lane polygon takes the edges each row crosses from a
+  table sorted by row. A capacity pass of the coupler insertion takes over the
+  memory of the walls and the chambers of the pass before it, and
+  `grid::chambersOfCached` writes only the rows of chamber labels that change
+  when the labels carry the number of its last call (`Chambers::serial`). The
+  crossing exemption around a coupler comes from a disc of offsets worked out
+  once per reach. The room price (`grid::priceRoom`) passes over each row of its
+  box from the first open cell to the last, not over the whole row. The slot
+  check, the gate filter (`grid::uncrossedBottlenecks`) and the corridor builder
+  compare a distance with a bound by the squares of its legs where rounding
+  cannot change the answer (`geometry::hypotAtMost`, `geometry::hypotBelow`) and
+  pass over pairs whose boxes lie apart; the snap of shared gate ends looks only
+  at the eight cells around an end, and the length of a polyline takes a step
+  along an axis without a call to `std::hypot`. The corridor builder opens the
+  band of its last walk again, without a walk, where the way, the reach and the
+  closed cells of the box are the same (`pipeline::BandWalk`); the relaxation
+  levels of a wire build its band up to nine times in a row. On one thread the
+  Final stage of 9q goes from 39.7 s to 15 s, 17q from 44.1 s to 20.5 s, 21q
+  from 148.8 s to 66 s, 33q from 187 s to 120 s, 45q from 419 s to 343 s, 57q
+  from 473 s to 365 s and 69q from 1327 s to 1093 s, with the same output byte
+  for byte on every one of them ([#XXX]) ([**@FeldmeierMichael**])
 - ⚡ Add `[stages.final] refinement_band_margin`, `1` by default: after a wire's
   first refinement search of a pass, a refinement round searches the wire within
   twice its last move plus the margin, in wire spacings, and in the whole band

@@ -21,7 +21,9 @@
 #include "mqt-scpd/routing/SelfIntersection.hpp"
 #include "mqt-scpd/routing/mqt_scpd_routing_export.hpp"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -411,16 +413,68 @@ public:
                                        FreeStripMemo& memo) const;
 
 private:
+  /// An entry of the open list in eight bytes: the state, the move that
+  /// reached it as `SearchScratch::packMove` packs it, the eighth-turns made
+  /// on the way to it (for `setMaxTurns`), and its priority modulo
+  /// `FINE_SIZE` (for `BucketQueue`).
+  ///
+  /// The entry carries no cost. When an entry leaves the queue and its state
+  /// is not closed, the entry is the last one pushed for the state, so the
+  /// record of the state holds its cost. A search lowers the cost of a state
+  /// without a push only when the queue holds no entry of the state: the new
+  /// priority is the new cost plus a heuristic of the state alone, so it
+  /// lies below the priority of every older entry of the state, which passed
+  /// the bound. The queue gives out the lowest priority first and, within
+  /// one priority, the last entry pushed; a priority clamped to the scan
+  /// position lies at or before the priority of an older entry. So the last
+  /// entry pushed for a state leaves the queue before the older ones and
+  /// closes the state.
   struct QueueEntry {
-    uint16_t x = 0;
-    uint16_t y = 0;
-    uint8_t heading = 0;
+    /// The priorities modulo this size fill the top bits of an entry.
+    static constexpr uint32_t FINE_SIZE = 1024;
+    static constexpr uint32_t MOVE_SHIFT = 32;
+    static constexpr uint32_t MOVE_BITS =
+        SearchScratch::MOVE_PRIMITIVE_BITS + 3;
+    static constexpr uint32_t TURNS_SHIFT = MOVE_SHIFT + MOVE_BITS;
+    static constexpr uint32_t TURNS_BITS = 8;
+    static constexpr uint32_t MAX_TURNS = (1U << TURNS_BITS) - 1U;
+    static constexpr uint32_t FINE_SHIFT = TURNS_SHIFT + TURNS_BITS;
+    static_assert(FINE_SHIFT + std::bit_width(FINE_SIZE - 1U) <= 64,
+                  "an entry fits in eight bytes");
+
+    uint64_t bits = 0;
+
+    /// An entry of a state reached by a move with a number of eighth-turns,
+    /// at most `MAX_TURNS` counted, at a priority.
+    [[nodiscard]] static QueueEntry of(const uint32_t state,
+                                       const uint16_t move,
+                                       const uint32_t turns,
+                                       const uint32_t priority) {
+      return {.bits = uint64_t{state} | (uint64_t{move} << MOVE_SHIFT) |
+                      (uint64_t{std::min(turns, MAX_TURNS)} << TURNS_SHIFT) |
+                      (uint64_t{priority & (FINE_SIZE - 1U)} << FINE_SHIFT)};
+    }
+    [[nodiscard]] uint32_t state() const { return static_cast<uint32_t>(bits); }
+    [[nodiscard]] uint16_t move() const {
+      return static_cast<uint16_t>((bits >> MOVE_SHIFT) &
+                                   ((uint64_t{1} << MOVE_BITS) - 1U));
+    }
+    [[nodiscard]] uint32_t turns() const {
+      return static_cast<uint32_t>((bits >> TURNS_SHIFT) & MAX_TURNS);
+    }
+    [[nodiscard]] uint32_t fine() const {
+      return static_cast<uint32_t>(bits >> FINE_SHIFT);
+    }
+  };
+
+  /// A state taken from the open list for its expansion.
+  struct OpenState {
+    uint32_t x = 0;
+    uint32_t y = 0;
+    uint32_t heading = 0;
     /// Eighth-turns made so far on the way to this state, for `setMaxTurns`.
-    uint8_t turns = 0;
-    /// The move that reached the state, as `SearchScratch::packMove` packs
-    /// it.
-    uint16_t move = 0;
-    uint32_t f = 0;
+    uint32_t turns = 0;
+    /// The cost of the way to the state.
     uint32_t g = 0;
   };
 
@@ -539,7 +593,7 @@ private:
   Path searchFree(const RoutingObjective& objective, const PathPoint& source,
                   const PathPoint& target, bool onlyStraight);
   template <bool USE_PENALTY>
-  void expandFree(const QueueEntry& current, const RoutingObjective& objective,
+  void expandFree(const OpenState& current, const RoutingObjective& objective,
                   bool onlyStraight, bool useField);
   /// Loads ahead the records of the cells the moves of state `index` end on
   /// and the states they reach, which its expansion reads first.
@@ -553,7 +607,7 @@ private:
                         const PathPoint& source, const PathPoint& target,
                         bool onlyStraight);
   template <bool USE_PENALTY>
-  void expandOrthogonal(const QueueEntry& current,
+  void expandOrthogonal(const OpenState& current,
                         const RoutingObjective& objective, bool onlyStraight);
   /// `expandFree` (`ORTHOGONAL` false) or `expandOrthogonal` for a state
   /// whose moves stay inside the grid, in a search without a turn bound and,
@@ -565,7 +619,7 @@ private:
   /// turning toward the target heading. False, with nothing done, when a
   /// move of the state leaves the grid.
   template <bool USE_PENALTY, bool ORTHOGONAL>
-  bool expandInterior(const QueueEntry& current, uint32_t currentLocal,
+  bool expandInterior(const OpenState& current, uint32_t currentLocal,
                       const RoutingObjective& objective,
                       const std::array<uint32_t, NUM_HEADINGS>& turning,
                       bool onlyStraight);
@@ -705,7 +759,7 @@ private:
   bool fieldValid_ = false;
   std::array<std::vector<uint32_t>, FIELD_BUCKETS> fieldBuckets_;
 
-  BucketQueue<QueueEntry> open_;
+  BucketQueue<QueueEntry, QueueEntry::FINE_SIZE> open_;
   PathLoopScratch loopScratch_;
   uint64_t loopGuardRejections_ = 0;
   std::vector<uint8_t> proximityVisited_;
