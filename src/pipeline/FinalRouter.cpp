@@ -10433,6 +10433,43 @@ public:
     return offsets;
   }
 
+  /// Per step (dx, dy) from a cell to itself or to one of its eight
+  /// neighbours, at index (dy + 1) * 3 + dx + 1: the offsets of a stencil
+  /// that the stencil around the cell before the step does not hold. The
+  /// cells of a line in turn, each a step from the one before, cover with
+  /// these fronts what they cover with their whole stencils.
+  [[nodiscard]] static std::array<
+      std::vector<std::pair<std::int64_t, std::int64_t>>, 9>
+  stencilFronts(
+      const std::vector<std::pair<std::int64_t, std::int64_t>>& stencil) {
+    std::int64_t reach = 0;
+    for (const auto& [dx, dy] : stencil) {
+      reach = std::max({reach, std::abs(dx), std::abs(dy)});
+    }
+    // The stencil in a square one cell wider than it to every side.
+    const auto side = (2 * reach) + 3;
+    const auto at = [&](const std::int64_t dx, const std::int64_t dy) {
+      return static_cast<std::size_t>(((dy + reach + 1) * side) + dx + reach +
+                                      1);
+    };
+    std::vector<bool> held(static_cast<std::size_t>(side * side), false);
+    for (const auto& [dx, dy] : stencil) {
+      held[at(dx, dy)] = true;
+    }
+    std::array<std::vector<std::pair<std::int64_t, std::int64_t>>, 9> fronts;
+    for (std::int64_t sy = -1; sy <= 1; ++sy) {
+      for (std::int64_t sx = -1; sx <= 1; ++sx) {
+        auto& front = fronts[static_cast<std::size_t>(((sy + 1) * 3) + sx + 1)];
+        for (const auto& [dx, dy] : stencil) {
+          if (!held[at(dx + sx, dy + sy)]) {
+            front.emplace_back(dx, dy);
+          }
+        }
+      }
+    }
+    return fronts;
+  }
+
   /// What the room rules did in one insertion, for the summary line.
   struct RoomStats {
     std::uint32_t r1Asked = 0;
@@ -11667,6 +11704,8 @@ public:
     // lays it again, so it closes the chain's pocket but keeps no room.
     const std::vector<std::pair<std::int64_t, std::int64_t>> thin{
         {0, 0}, {-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+    const auto discFronts = stencilFronts(disc);
+    const auto thinFronts = stencilFronts(thin);
     const auto markThick = [&](const std::vector<Cell>& points,
                                const std::uint32_t wall,
                                const bool terminal = false) {
@@ -11679,10 +11718,23 @@ public:
           line.push_back(cell);
         }
       }
+      // A cell a step from the cell before it marks only the front of its
+      // stencil (`stencilFronts`): the rest lies in the stencil before,
+      // whose free cells this wall took.
+      const auto& stencil = terminal ? thin : disc;
+      const auto& fronts = terminal ? thinFronts : discFronts;
+      std::optional<std::pair<std::int64_t, std::int64_t>> before;
       for (const auto cell : line) {
         const auto cx = static_cast<std::int64_t>(cell) % width;
         const auto cy = static_cast<std::int64_t>(cell) / width;
-        for (const auto& [dx, dy] : terminal ? thin : disc) {
+        const auto* offsets = &stencil;
+        if (before.has_value() && std::abs(cx - before->first) <= 1 &&
+            std::abs(cy - before->second) <= 1) {
+          offsets = &fronts[static_cast<std::size_t>(
+              ((cy - before->second + 1) * 3) + cx - before->first + 1)];
+        }
+        before = std::pair{cx, cy};
+        for (const auto& [dx, dy] : *offsets) {
           const auto x = cx + dx;
           const auto y = cy + dy;
           if (x >= 0 && y >= 0 && x < width && y < height &&
@@ -12982,7 +13034,7 @@ public:
         crossable.push_back(wire.way);
       }
     }
-    routing::CrossingConstraints rule;
+    auto& rule = stretchRule_;
     rule.build(scene_.router.width, scene_.router.height, crossable, {},
                tuning_.crossingReach);
     // The obstacle every drawn edge is, to let a crossing line run over its
@@ -12994,11 +13046,31 @@ public:
       }
     }
     const auto reach = static_cast<std::int64_t>(tuning_.crossingReach) + 1;
+    // The two grids of the pass before, cleared where it set them.
+    auto& onRun = stretchOnRun_;
+    auto& nearLead = stretchNearLead_;
+    if (onRun.width() != scene_.router.width ||
+        onRun.height() != scene_.router.height) {
+      onRun = grid::BitGrid(scene_.router.width, scene_.router.height);
+      nearLead = grid::BitGrid(scene_.router.width, scene_.router.height);
+      stretchWords_.clear();
+    }
+    for (const auto word : stretchWords_) {
+      const auto first = word * 64U;
+      onRun.setBits(first, onRun.bitsAt(first), false);
+      nearLead.setBits(first, nearLead.bitsAt(first), false);
+    }
+    stretchWords_.clear();
+    const auto setCell = [this](grid::BitGrid& cells, const std::size_t cell) {
+      if (cells.words()[cell / 64U] == 0) {
+        stretchWords_.push_back(cell / 64U);
+      }
+      cells.set(cell, true);
+    };
     // No wire crosses a feedline edge on a port run, its own included (user,
     // 2026-10-13): a place whose crossing line runs through a slot is none.
-    grid::BitGrid onRun(scene_.router.width, scene_.router.height);
     for (const auto cell : walls.runSlots) {
-      onRun.set(cell, true);
+      setCell(onRun, cell);
     }
     // Every cell within the wire clearance of a resonator's lead, the run
     // off its coupler, or of the run a terminal edge keeps at either end
@@ -13006,7 +13078,6 @@ public:
     // 2026-10-14). The feedline routing keeps the clearance from the
     // resonators and from the terminal edges' straights, so a wire crosses
     // an edge no nearer to them than that.
-    grid::BitGrid nearLead(scene_.router.width, scene_.router.height);
     {
       const auto r = static_cast<std::int64_t>(tuning_.clearance);
       std::vector<std::pair<std::int64_t, std::int64_t>> disc;
@@ -13017,6 +13088,9 @@ public:
           }
         }
       }
+      // A point a step from the point before it sets only the front of its
+      // disc (`stencilFronts`): the rest lies in the disc before.
+      const auto fronts = stencilFronts(disc);
       for (const auto& [wall, line] : walls.strokes) {
         if (wall >= walls.list.size()) {
           continue;
@@ -13028,12 +13102,22 @@ public:
         if (!named.lead && !terminalRun) {
           continue;
         }
-        for (const auto& [cx, cy] : line) {
-          for (const auto& [dx, dy] : disc) {
+        for (std::size_t at = 0; at < line.size(); ++at) {
+          const auto [cx, cy] = line[at];
+          const auto* offsets = &disc;
+          if (at > 0) {
+            const auto stepX = cx - line[at - 1].first;
+            const auto stepY = cy - line[at - 1].second;
+            if (std::abs(stepX) <= 1 && std::abs(stepY) <= 1) {
+              offsets = &fronts[static_cast<std::size_t>(((stepY + 1) * 3) +
+                                                         stepX + 1)];
+            }
+          }
+          for (const auto& [dx, dy] : *offsets) {
             const auto x = cx + dx;
             const auto y = cy + dy;
             if (x >= 0 && y >= 0 && x < width && y < height) {
-              nearLead.set(static_cast<std::size_t>((y * width) + x), true);
+              setCell(nearLead, static_cast<std::size_t>((y * width) + x));
             }
           }
         }
@@ -14665,15 +14749,24 @@ public:
     std::vector<grid::CdtObject> objects;
     std::vector<std::vector<std::uint32_t>> labelsOf;
     const auto& words = walls.drawn.words();
+    const auto& wallWords = walls.mask.words();
+    // The label of the last cell taken, its object and its wall within the
+    // object: the cells of a wall come in runs along a row.
+    std::uint32_t lastLabel = NO_OWNER;
+    std::size_t lastObject = 0;
+    std::uint32_t lastSlot = 0;
     for (std::size_t word = 0; word < words.size(); ++word) {
-      for (auto bits = words[word]; bits != 0; bits &= bits - 1) {
+      for (auto bits = words[word] & wallWords[word]; bits != 0;
+           bits &= bits - 1) {
         const auto cell =
             (word * 64U) + static_cast<std::size_t>(std::countr_zero(bits));
-        if (!walls.mask.test(cell)) {
-          continue;
-        }
         const auto label = walls.of[cell];
         if (label < 2 || label >= walls.list.size()) {
+          continue;
+        }
+        if (label == lastLabel) {
+          objects[lastObject].cells.push_back(cell);
+          objects[lastObject].wallOf.push_back(lastSlot);
           continue;
         }
         const auto group = groupOf(label);
@@ -14696,6 +14789,9 @@ public:
                .splits = splitsOfWall(wires, wall)});
           object.cuts.push_back(counts(wall) ? 1 : 0);
         }
+        lastLabel = label;
+        lastObject = index;
+        lastSlot = slot;
         object.cells.push_back(cell);
         object.wallOf.push_back(slot);
       }
@@ -14862,6 +14958,14 @@ public:
   /// The moves of the gates of the last passes and the steps they refuse,
   /// for the chambers of the next (`grid::chambersOfCached`).
   mutable grid::ChamberCache chamberCache_;
+  /// The crossing rule of `crossingStretches`, the slots of the port runs
+  /// and the cells near a lead, kept between passes, and the words of the
+  /// two grids the last pass set: fresh grids the size of the chip cost a
+  /// pass more than the cells it sets.
+  mutable routing::CrossingConstraints stretchRule_;
+  mutable grid::BitGrid stretchOnRun_;
+  mutable grid::BitGrid stretchNearLead_;
+  mutable std::vector<std::size_t> stretchWords_;
   /// The chain whose window `rerouteWindow` reroutes under
   /// `local_rip_own_chain_only`, for its length; `NO_OWNER` otherwise. The
   /// corridors then leave out what belongs to the other chains and to the

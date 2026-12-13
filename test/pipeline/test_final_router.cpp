@@ -2566,6 +2566,112 @@ TEST(CouplerSession, KeepsARectangleClearAroundEveryCrossing) {
   EXPECT_GT(points, 0U);
 }
 
+/// A feedline edge between couplers is a wall over every cell within half a
+/// clearance (the graph's `inflation`) of the cells of its line, the line
+/// from each of its points to the next: a cell another wall holds is a
+/// wall all the same.
+TEST(CouplerSession, WallsOffTheCellsNearAnEdgeBetweenCouplers) {
+  const auto benchmark = fourQubit();
+  const auto planned = plan(benchmark);
+  CouplerSession session(benchmark.chip, planned.global, planned.assignment,
+                         planned.detail, benchmark.config);
+
+  const auto check = stretchCheck(session);
+  const auto& graph = check.at("graph");
+  const auto width = graph.at("width").get<std::int64_t>();
+  const auto height = graph.at("height").get<std::int64_t>();
+  const auto inflation = graph.at("inflation").get<double>();
+  // The raster, run-length coded: a code from 1 to 5 is a wall.
+  std::vector<std::uint8_t> code;
+  code.reserve(static_cast<std::size_t>(width * height));
+  const auto& raster = graph.at("raster");
+  for (std::size_t at = 0; at + 1 < raster.size(); at += 2) {
+    const auto value = static_cast<std::uint8_t>(
+        std::min<std::size_t>(raster[at].get<std::size_t>(), 255));
+    code.insert(code.end(), raster[at + 1].get<std::size_t>(), value);
+  }
+  ASSERT_EQ(code.size(), static_cast<std::size_t>(width * height));
+  // The edges between couplers: those with stretches.
+  std::set<std::string> between;
+  for (const auto& edge : graph.at("edges")) {
+    if (edge.at("kind") == "stretch") {
+      between.insert(edge.at("feedline").get<std::string>());
+    }
+  }
+  const auto reach = static_cast<std::int64_t>(std::floor(inflation));
+  std::size_t lines = 0;
+  for (const auto& stroke : graph.at("strokes")) {
+    if (stroke.at("kind") != "feedline" ||
+        !between.contains(stroke.at("name").get<std::string>())) {
+      continue;
+    }
+    ++lines;
+    const auto& points = stroke.at("points");
+    for (std::size_t at = 0; at < points.size(); ++at) {
+      const auto& from = points[at == 0 ? 0 : at - 1];
+      const auto& to = points[at];
+      for (const auto cell : grid::lineCells(
+               from[0].get<std::int64_t>(), from[1].get<std::int64_t>(),
+               to[0].get<std::int64_t>(), to[1].get<std::int64_t>(),
+               static_cast<std::uint32_t>(width),
+               static_cast<std::uint32_t>(height))) {
+        const auto cx = static_cast<std::int64_t>(cell) % width;
+        const auto cy = static_cast<std::int64_t>(cell) / width;
+        for (std::int64_t dy = -reach; dy <= reach; ++dy) {
+          for (std::int64_t dx = -reach; dx <= reach; ++dx) {
+            const auto x = cx + dx;
+            const auto y = cy + dy;
+            if (static_cast<double>((dx * dx) + (dy * dy)) >
+                    inflation * inflation ||
+                x < 0 || y < 0 || x >= width || y >= height) {
+              continue;
+            }
+            const auto value = code[static_cast<std::size_t>((y * width) + x)];
+            ASSERT_TRUE(value >= 1 && value <= 5)
+                << stroke.at("name") << " at " << cx << "," << cy << ": cell "
+                << x << "," << y << " has code " << static_cast<int>(value);
+          }
+        }
+      }
+    }
+  }
+  EXPECT_GT(lines, 0U);
+}
+
+/// The capacity check of the coupler insertion keeps nothing of the checks
+/// before it in the session: after a check of the chip as the insertion
+/// left it, the check of the chip with one coupler moved is the check of a
+/// session that moved the coupler and made no check before. The insertion
+/// runs without its own check (`capacity_check` off), which would check
+/// most options of every coupler before the first check of either session.
+TEST(CouplerSession, ACheckKeepsNothingOfTheChecksBefore) {
+  auto benchmark = fourQubit();
+  finalParamsOf(benchmark).capacity_check = false;
+  const auto planned = plan(benchmark);
+  CouplerSession checked(benchmark.chip, planned.global, planned.assignment,
+                         planned.detail, benchmark.config);
+  CouplerSession unchecked(benchmark.chip, planned.global, planned.assignment,
+                           planned.detail, benchmark.config);
+  const auto listed = nlohmann::json::parse(checked.couplers()).at("couplers");
+  const nlohmann::json* picked = nullptr;
+  for (const auto& coupler : listed) {
+    if (coupler.at("options").size() > 1) {
+      picked = &coupler;
+      break;
+    }
+  }
+  ASSERT_NE(picked, nullptr);
+  const auto index = picked->at("index").get<std::uint32_t>();
+  const auto option = picked->at("chosen").get<std::uint32_t>() == 0 ? 1U : 0U;
+
+  static_cast<void>(checked.insertionCheck());
+  static_cast<void>(checked.setOption(index, option));
+  static_cast<void>(unchecked.setOption(index, option));
+
+  EXPECT_EQ(nlohmann::json::parse(checked.insertionCheck()),
+            nlohmann::json::parse(unchecked.insertionCheck()));
+}
+
 /// The slot of a terminal edge's run is closed at its mouth, at both ends
 /// of the edge (user, 2026-10-14): a gate from the tip of one flank to the
 /// tip of the other, for one wire, the edge's own. A wire that passed in
