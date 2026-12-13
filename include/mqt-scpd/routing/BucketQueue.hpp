@@ -19,6 +19,19 @@
 #include <utility>
 #include <vector>
 
+// The push and the pop of the queue run once or twice per state a search
+// expands; left to the compiler, they become calls.
+#if defined(__GNUC__) || defined(__clang__)
+#define MQT_SCPD_QUEUE_INLINE [[gnu::always_inline]] inline
+#define MQT_SCPD_QUEUE_OUTLINE [[gnu::noinline]]
+#elif defined(_MSC_VER)
+#define MQT_SCPD_QUEUE_INLINE __forceinline
+#define MQT_SCPD_QUEUE_OUTLINE __declspec(noinline)
+#else
+#define MQT_SCPD_QUEUE_INLINE inline
+#define MQT_SCPD_QUEUE_OUTLINE
+#endif
+
 namespace mqt::scpd::routing {
 
 /// A priority queue over integer priorities with constant-time push and
@@ -85,7 +98,7 @@ public:
     currentMin_ = 0;
   }
 
-  void push(Entry entry, uint32_t priority) {
+  MQT_SCPD_QUEUE_INLINE void push(Entry entry, uint32_t priority) {
     // A slightly inconsistent heuristic can produce a priority just below
     // the current minimum. Clamp it, so that it is not lost behind the scan
     // position.
@@ -105,40 +118,12 @@ public:
   }
 
   /// The entry with the lowest priority. The queue must not be empty.
-  Entry pop() {
-    while (true) {
-      const uint32_t index = currentMin_ & FINE_MASK;
-      auto& stack = stacks_[index];
-      if (!stack.empty()) {
-        Entry entry = std::move(stack.back());
-        stack.pop_back();
-        if (stack.empty() && rangeEnd_[index] == rangeBegin_[index]) {
-          fineMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
-        }
-        --size_;
-        return entry;
-      }
-      if (rangeEnd_[index] != rangeBegin_[index]) {
-        Entry entry = std::move(sorted_[--rangeEnd_[index]]);
-        if (rangeEnd_[index] == rangeBegin_[index]) {
-          fineMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
-        }
-        --size_;
-        return entry;
-      }
-      const uint32_t next = nextSet(fineMask_.data(), FINE_WORDS, index);
-      if (next != NONE) {
-        currentMin_ = (currentMin_ - index) + next;
-        continue;
-      }
-      if (!refillFine()) {
-        // Unreachable when size_ is kept exactly; never loop forever.
-        if (size_ > 0) {
-          --size_;
-        }
-        return Entry{};
-      }
+  MQT_SCPD_QUEUE_INLINE Entry pop() {
+    Entry entry{};
+    if (takeAtMinimum(entry)) {
+      return entry;
     }
+    return popAhead();
   }
 
   /// The entry the next pop returns, when it lies in the fine bucket at the
@@ -159,6 +144,53 @@ public:
 
 private:
   static constexpr uint32_t NONE = std::numeric_limits<uint32_t>::max();
+
+  /// Takes the last entry of the bucket of the current minimum into
+  /// `entry`; false when the bucket holds none.
+  MQT_SCPD_QUEUE_INLINE bool takeAtMinimum(Entry& entry) {
+    const uint32_t index = currentMin_ & FINE_MASK;
+    auto& stack = stacks_[index];
+    if (!stack.empty()) {
+      entry = std::move(stack.back());
+      stack.pop_back();
+      if (stack.empty() && rangeEnd_[index] == rangeBegin_[index]) {
+        fineMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
+      }
+      --size_;
+      return true;
+    }
+    if (rangeEnd_[index] != rangeBegin_[index]) {
+      entry = std::move(sorted_[--rangeEnd_[index]]);
+      if (rangeEnd_[index] == rangeBegin_[index]) {
+        fineMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
+      }
+      --size_;
+      return true;
+    }
+    return false;
+  }
+
+  /// `pop` when the bucket of the current minimum is empty: the scan to the
+  /// next bucket that holds an entry, and the refill from the coarse level.
+  MQT_SCPD_QUEUE_OUTLINE Entry popAhead() {
+    while (true) {
+      const uint32_t index = currentMin_ & FINE_MASK;
+      const uint32_t next = nextSet(fineMask_.data(), FINE_WORDS, index);
+      if (next != NONE) {
+        currentMin_ = (currentMin_ - index) + next;
+      } else if (!refillFine()) {
+        // Unreachable when size_ is kept exactly; never loop forever.
+        if (size_ > 0) {
+          --size_;
+        }
+        return Entry{};
+      }
+      Entry entry{};
+      if (takeAtMinimum(entry)) {
+        return entry;
+      }
+    }
+  }
 
   /// The first set bit at or after from, or NONE.
   static uint32_t nextSet(const uint64_t* mask, const uint32_t words,
@@ -246,3 +278,6 @@ private:
 };
 
 } // namespace mqt::scpd::routing
+
+#undef MQT_SCPD_QUEUE_INLINE
+#undef MQT_SCPD_QUEUE_OUTLINE
