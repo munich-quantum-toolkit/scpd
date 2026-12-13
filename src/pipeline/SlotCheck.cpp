@@ -266,6 +266,10 @@ struct Grid {
   /// nothing when `view` gives them (`SlotGraph::raster`).
   const std::uint16_t* code = nullptr;
   const SlotGraph::RasterView* view = nullptr;
+  /// Whether every chamber of `view` has a code of its own: the graph has
+  /// no more chambers than the codes from `CHAMBER` up to the largest
+  /// 16-bit code hold, so no chamber's code wraps round onto a wall's.
+  bool chamberCodesFit = false;
   std::size_t size = 0;
   /// The cells of the stubs' walls, row by row (`SlotGraph::stubCells`).
   const std::vector<std::size_t>* stubCells = nullptr;
@@ -311,6 +315,10 @@ struct Grid {
             .height = graph.height,
             .code = nullptr,
             .view = &*graph.raster,
+            .chamberCodesFit =
+                graph.chambers <=
+                std::size_t{std::numeric_limits<std::uint16_t>::max()} + 1 -
+                    CHAMBER,
             .size = static_cast<std::size_t>(graph.width * graph.height),
             .stubCells = &graph.stubCells};
   }
@@ -1547,13 +1555,36 @@ public:
       const auto count = static_cast<unsigned>(
           std::min<std::int64_t>(64, grid_.width - first));
       const auto base = grid_.cell(first, y);
-      for (unsigned b = 0; b < count; ++b) {
+      const auto judge = [&](const unsigned b) {
         const auto value = static_cast<int>(grid_.codeAt(base + b));
         word.open |= static_cast<std::uint64_t>(value >= CHAMBER || value == 0)
                      << b;
         word.stub |= static_cast<std::uint64_t>(value == stubCode_) << b;
         word.feedline |= static_cast<std::uint64_t>(value == feedlineCode_)
                          << b;
+      };
+      if (grid_.view != nullptr && grid_.chamberCodesFit) {
+        // The walls of the 64 cells from the view's wall mask. Every other
+        // cell is a chamber, whose code is `CHAMBER` or more, or a cut line,
+        // whose code is 0: open and no wall. So only the walls are read
+        // cell by cell.
+        const auto* const mask = grid_.view->wallMask;
+        const auto shift = static_cast<unsigned>(base % 64);
+        auto walls = mask[base / 64] >> shift;
+        if (shift != 0 && count > 64 - shift) {
+          walls |= mask[(base / 64) + 1] << (64 - shift);
+        }
+        const auto cells =
+            count == 64 ? ~std::uint64_t{0} : (std::uint64_t{1} << count) - 1;
+        walls &= cells;
+        word.open = cells & ~walls;
+        for (auto bits = walls; bits != 0; bits &= bits - 1) {
+          judge(static_cast<unsigned>(std::countr_zero(bits)));
+        }
+      } else {
+        for (unsigned b = 0; b < count; ++b) {
+          judge(b);
+        }
       }
       // A free cell is neither wall, whatever the codes of the walls.
       word.stub &= ~word.open;

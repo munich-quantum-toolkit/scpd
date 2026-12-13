@@ -1088,6 +1088,56 @@ TEST(SlotCheck, ARasterViewIsJudgedAsTheCodes) {
   }
 }
 
+/// A raster view of more chambers than the codes hold is judged as its
+/// codes as well. The code of chamber c is 6 + c in 16 bits, so the code of
+/// chamber 65531 is 1, a wall's. A view that holds no wall and gives every
+/// wall cell of the chip the chamber whose code is the wall's gives the
+/// chip's codes, and the check judges it as it judges them.
+TEST(SlotCheck, ARasterViewWhoseChamberCodesWrapIsJudgedAsTheCodes) {
+  auto chip = feedlineChip();
+  chip.wire("1", {200, 60}, 0, {200, 220}, 1, {"f1"});
+  addStub(chip, "9", 145);
+  chip.wire("7", {60, 152}, 0, {200, 50}, 0, {});
+  const auto coded = slotGraphOf(chip.text());
+
+  const std::vector<std::uint16_t> wallCodes{1, 2, 3, 4, 5};
+  constexpr std::uint32_t NONE = 0xFFFFFFFFU;
+  constexpr std::uint32_t WRAPS = 65536U - 6U;
+  const std::vector<std::uint64_t> mask((coded.codes.size() + 63) / 64, 0);
+  const std::vector<std::uint32_t> wallOf(coded.codes.size(), 0);
+  std::vector<std::uint32_t> chamberOf(coded.codes.size(), NONE);
+  std::size_t walls = 0;
+  for (std::size_t cell = 0; cell < coded.codes.size(); ++cell) {
+    const auto code = coded.codes[cell];
+    if (code >= 1 && code <= 5) {
+      chamberOf[cell] = WRAPS + code;
+      ++walls;
+    } else if (code >= 6) {
+      chamberOf[cell] = code - 6U;
+    }
+  }
+  ASSERT_GT(walls, 0U);
+  auto viewed = coded;
+  viewed.codes.clear();
+  viewed.chambers = WRAPS + 6;
+  viewed.raster = SlotGraph::RasterView{.wallMask = mask.data(),
+                                        .wallOf = wallOf.data(),
+                                        .wallCodes = wallCodes.data(),
+                                        .walls = wallCodes.size(),
+                                        .otherWall = 2,
+                                        .chamberOf = chamberOf.data(),
+                                        .noChamber = NONE};
+  for (std::size_t cell = 0; cell < coded.codes.size(); ++cell) {
+    ASSERT_EQ(viewed.raster->code(cell), coded.codes[cell]) << cell;
+  }
+  const auto quickCoded = slotCheck(coded);
+  const auto quickViewed = slotCheck(viewed);
+  EXPECT_EQ(quickViewed.verdict, quickCoded.verdict);
+  EXPECT_EQ(quickViewed.lost, quickCoded.lost);
+  EXPECT_EQ(quickViewed.over, quickCoded.over);
+  EXPECT_EQ(quickViewed.crowded, quickCoded.crowded);
+}
+
 /// A check keeps nothing of the check before it on the same thread. A
 /// chip with a slot on f1 and a stub's room round the slot's upper exit is
 /// judged after a check of the same chip whose upper exit lies in a stub's
