@@ -450,11 +450,22 @@ releases may include breaking changes.
   axis without a call to `std::hypot`. The corridor builder opens the band of
   its last walk again, without a walk, where the way, the reach and the closed
   cells of the box are the same (`pipeline::BandWalk`); the relaxation levels of
-  a wire build its band up to nine times in a row. On one thread the Final stage
-  of 9q goes from 39.7 s to 15 s, 17q from 44.1 s to 20.5 s, 21q from 148.8 s to
-  66 s, 33q from 187 s to 120 s, 45q from 419 s to 343 s, 57q from 473 s to 365
-  s and 69q from 1327 s to 1093 s, with the same output byte for byte on every
-  one of them ([#XXX]) ([**@FeldmeierMichael**])
+  a wire build its band up to nine times in a row. The feedline refinement
+  prices the room around the chain edges once per search, after the room price.
+  A wire closes the room of another wire only where the corridor is still open:
+  the way is judged in stretches of 64 cells, a stretch whose box, grown by the
+  reach of the disc, holds no open cell is left out (`grid::BitGrid::allSet`),
+  and a cell far from where the two wires may meet closes its whole disc by its
+  leading edges. Two ways are tested for a crossing only inside the box that
+  their boxes share, with sorted keys in place of hash sets
+  (`routing::pathsCross`). A meander is built cell by cell, and only up to the
+  first cell it may not enter. The coupler insertion writes the corridor of a
+  feedline edge inside the box of the edge only (`pipeline::writeEdgeBox`), and
+  its chain search checks every step on one copy of the chip's wires. On one
+  thread the Final stage of 9q goes from 39.7 s to 9.8 s, 17q from 44.1 s to
+  13.0 s, 21q from 148.8 s to 39.5 s, 33q from 187 s to 71.3 s, 45q from 419 s
+  to 158 s, 57q from 473 s to 190 s and 69q from 1327 s to 588 s, with the same
+  output byte for byte on every one of them ([#XXX]) ([**@FeldmeierMichael**])
 - ⚡ Add `[stages.final] refinement_band_margin`, `1` by default: after a wire's
   first refinement search of a pass, a refinement round searches the wire within
   twice its last move plus the margin, in wire spacings, and in the whole band

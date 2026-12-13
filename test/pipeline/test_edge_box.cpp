@@ -80,16 +80,18 @@ void expectTheRule(const grid::BitGrid& corridor, const Box& box,
 }
 
 /// Boxes that begin and end inside words, span a word boundary, touch the
-/// sides of the grid and hold one column; held boxes that cut them, hold them
-/// and miss them; each over grids that are not empty, with every cell of the
-/// corridor set at random before.
+/// sides of the grid, reach its last word and hold one column; held boxes
+/// that cut them, hold them and miss them; each over grids that are not
+/// empty, with every cell of the corridor set at random before.
 TEST(EdgeBox, ClosesWhatTheRuleClosesAndOpensTheRest) {
   std::mt19937 random(7);
   const std::array boxes{Box{.minX = 3, .minY = 2, .maxX = 140, .maxY = 30},
                          Box{.minX = 60, .minY = 0, .maxX = 70, .maxY = 39},
                          Box{.minX = 0, .minY = 5, .maxX = 149, .maxY = 5},
                          Box{.minX = 127, .minY = 10, .maxX = 128, .maxY = 20},
-                         Box{.minX = 64, .minY = 1, .maxX = 64, .maxY = 38}};
+                         Box{.minX = 64, .minY = 1, .maxX = 64, .maxY = 38},
+                         Box{.minX = 110, .minY = 30, .maxX = 149, .maxY = 39},
+                         Box{.minX = 0, .minY = 0, .maxX = 149, .maxY = 39}};
   const std::array<std::optional<Box>, 4> heldBoxes{
       std::nullopt, Box{.minX = 10, .minY = 8, .maxX = 100, .maxY = 25},
       Box{.minX = 0, .minY = 0, .maxX = 149, .maxY = 39},
