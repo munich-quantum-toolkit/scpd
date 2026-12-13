@@ -303,5 +303,132 @@ TEST(PairRound, KeepsWhatTheBaseMoves) {
   }
 }
 
+/// A chain end whose search finds `states` in steps: each step of the
+/// search finds the number of states `steps` names, the steps in order,
+/// and the search is done after the last step.
+struct SteppedEnd {
+  std::vector<std::size_t> states;
+  std::vector<std::size_t> steps;
+  std::vector<std::size_t> shown;
+  std::size_t taken = 0;
+  /// How often the round asked for the states, and searched on.
+  std::size_t asked = 0;
+  std::size_t searched = 0;
+
+  [[nodiscard]] EndStateSearch search() {
+    return {.found = [this]() -> const std::vector<std::size_t>& {
+              ++asked;
+              return shown;
+            },
+            .done = [this]() { return taken == steps.size(); },
+            .next =
+                [this]() {
+                  ++searched;
+                  const auto more =
+                      std::min(steps[taken++], states.size() - shown.size());
+                  shown.insert(shown.end(),
+                               states.begin() +
+                                   static_cast<std::ptrdiff_t>(shown.size()),
+                               states.begin() + static_cast<std::ptrdiff_t>(
+                                                    shown.size() + more));
+                }};
+  }
+};
+
+/// The combinations `tryPairRound` hands out, in order, when the one at
+/// `sat` (counted from 0) is SAT; none is SAT past the end.
+std::vector<Combination> handedOut(const Combination& base, SteppedEnd* a,
+                                   SteppedEnd* b,
+                                   const std::set<Combination>& tried,
+                                   const std::size_t sat,
+                                   bool* ended = nullptr) {
+  std::vector<Combination> handed;
+  const auto searchA = a == nullptr ? EndStateSearch{} : a->search();
+  const auto searchB = b == nullptr ? EndStateSearch{} : b->search();
+  const bool stopped = tryPairRound(base, 0, a == nullptr ? nullptr : &searchA,
+                                    2, b == nullptr ? nullptr : &searchB, tried,
+                                    [&](const std::vector<Combination>& picks) {
+                                      for (const auto& pick : picks) {
+                                        handed.push_back(pick);
+                                        if (handed.size() == sat + 1) {
+                                          return true;
+                                        }
+                                      }
+                                      return false;
+                                    });
+  if (ended != nullptr) {
+    *ended = stopped;
+  }
+  return handed;
+}
+
+/// A round that finds no SAT combination tries every combination of
+/// `pairRoundPicks` on the whole lists, in its order, however the searches
+/// of the two ends find their states, and leaves both ends searched whole.
+TEST(PairRound, TriesTheCombinationsOfTheWholeListsInTheirOrder) {
+  const Combination base{0, 4, 0};
+  const std::vector<std::size_t> statesA{3, 5, 6, 9};
+  const std::vector<std::size_t> statesB{2, 4, 7};
+  const std::set<Combination> tried{{5, 4, 0}, {3, 4, 4}};
+  const auto expected = pairRoundPicks(base, 0, statesA, 2, statesB, tried);
+  for (const auto& steps : std::vector<std::vector<std::size_t>>{
+           {4}, {1, 1, 1, 1}, {0, 2, 0, 0, 2}, {0, 0, 0, 1, 3}}) {
+    SteppedEnd a{.states = statesA, .steps = steps};
+    SteppedEnd b{.states = statesB, .steps = {0, 1, 2}};
+    bool ended = true;
+    EXPECT_EQ(handedOut(base, &a, &b, tried, expected.size(), &ended),
+              expected);
+    EXPECT_FALSE(ended);
+    EXPECT_EQ(a.shown, statesA);
+    EXPECT_EQ(b.shown, statesB);
+  }
+}
+
+/// A SAT combination ends the round where it stands in the order: the
+/// combinations before it were tried, none after it, and the ends were
+/// searched only as far as the combinations tried needed. A combination of
+/// chain a alone needs a's states up to its own and nothing of b.
+TEST(PairRound, SearchesTheEndsOnlyAsFarAsTheCombinationsTriedNeed) {
+  const Combination base{0, 0, 0};
+  const std::vector<std::size_t> statesA{3, 5, 6};
+  const std::vector<std::size_t> statesB{2, 4};
+  const auto expected = pairRoundPicks(base, 0, statesA, 2, statesB, {});
+  for (std::size_t sat = 0; sat < expected.size(); ++sat) {
+    SteppedEnd a{.states = statesA, .steps = {1, 1, 1}};
+    SteppedEnd b{.states = statesB, .steps = {1, 1}};
+    bool ended = false;
+    const auto handed = handedOut(base, &a, &b, {}, sat, &ended);
+    EXPECT_TRUE(ended);
+    EXPECT_EQ(handed,
+              std::vector<Combination>(
+                  expected.begin(),
+                  expected.begin() + static_cast<std::ptrdiff_t>(sat + 1)))
+        << "SAT at " << sat;
+    // The state the SAT combination stands on is the last one found.
+    const auto& pick = expected[sat];
+    if (pick[2] == 0) {
+      EXPECT_EQ(a.shown.back(), pick[0]) << "SAT at " << sat;
+      EXPECT_EQ(b.asked + b.searched, 0U) << "SAT at " << sat;
+    } else if (pick[0] == 0) {
+      EXPECT_EQ(a.shown, statesA) << "SAT at " << sat;
+      EXPECT_EQ(b.shown.back(), pick[2]) << "SAT at " << sat;
+    } else {
+      EXPECT_EQ(a.shown, statesA) << "SAT at " << sat;
+      EXPECT_EQ(b.shown, statesB) << "SAT at " << sat;
+    }
+  }
+}
+
+/// An end that the base already moves has no states in the round: the round
+/// tries the other chain alone and asks nothing of a missing end.
+TEST(PairRound, AMissingEndHasNoStates) {
+  SteppedEnd a{.states = {3, 5}, .steps = {2}};
+  EXPECT_EQ(handedOut({0, 0, 7}, &a, nullptr, {}, 100),
+            pairRoundPicks({0, 0, 7}, 0, {3, 5}, 2, {}, {}));
+  SteppedEnd b{.states = {1, 6}, .steps = {1, 0, 1}};
+  EXPECT_EQ(handedOut({7, 0, 0}, nullptr, &b, {}, 100),
+            pairRoundPicks({7, 0, 0}, 0, {}, 2, {1, 6}, {}));
+}
+
 } // namespace
 } // namespace mqt::scpd::pipeline

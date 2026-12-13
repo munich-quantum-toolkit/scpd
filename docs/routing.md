@@ -671,10 +671,13 @@ first, as a make jobserver does.
   leads, resonator copper, terminal runs or, under the option guard, edges is
   solved again in the stage against the chains before it as they answered. The
   insertion therefore comes to what the chains one after the other come to.
-- **The global SAT search.** The end options of a chain end, the segments whose
-  runs give a chain's states, and the combinations of one call are searched at
-  once; the runs and states are taken in the order the search would have reached
-  them, and the first SAT combination in its order wins.
+- **The global SAT search.** The segments whose runs give a chain's states and
+  the combinations of one call are searched at once, the end options of a chain
+  end as many at a time as run at once; the runs and states are taken in the
+  order the search would have reached them, and the first SAT combination in its
+  order wins. A pair round tries each of its combinations once the end states it
+  stands on are found, so a SAT combination early in its order leaves the other
+  end options and the other chain unsearched.
 - **The rip-up and reroute** (`ripup_schedule`). Under `levels` the ring is
   swept wire by wire, and a wire whose phase-1 search took long searches its
   relaxation levels at once; the lowest level that finds a way is taken, as the

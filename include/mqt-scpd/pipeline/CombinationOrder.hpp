@@ -188,4 +188,39 @@ pairRoundPicks(const Combination& base, std::uint32_t a,
                const std::vector<std::size_t>& statesB,
                const std::set<Combination>& tried);
 
+/// The states of one chain end as a search finds them, for `tryPairRound`.
+/// The search only appends to the list of state numbers it has found, best
+/// first, and once it is done the list holds every state of the end.
+struct EndStateSearch {
+  /// The state numbers found so far, best first.
+  std::function<const std::vector<std::size_t>&()> found;
+  /// Whether the search is done.
+  std::function<bool()> done;
+  /// Searches on, while the search is not done: finds more states, or comes
+  /// closer to its end.
+  std::function<void()> next;
+};
+
+/// Tries the combinations of one pair round of the global SAT search in the
+/// order of `pairRoundPicks`, and searches the states of the two chain ends
+/// only as far as that order needs them. A combination of chain `a` alone
+/// needs the states of `endA` up to its own; one of chain `b` alone needs
+/// every state of `endA` and those of `endB` up to its own; one of both
+/// chains needs both ends done. So `endA` searches on only while no
+/// combination is left to try on the states it has found, and `endB` only
+/// once `endA` is done. A null end has no states.
+///
+/// `tryPicks` gets the combinations in that order, a few at a time, each
+/// once. It tries them and returns true to end the round: when one is SAT,
+/// or when the round's checks run out. While it returns false, the
+/// combinations it got are exactly those of `pairRoundPicks(base, a,
+/// statesA, b, statesB, tried)` on the lists the two ends have when done.
+///
+/// @param tried The combinations tried before the round.
+/// @returns Whether `tryPicks` ended the round.
+[[nodiscard]] MQT_SCPD_PIPELINE_EXPORT bool tryPairRound(
+    const Combination& base, std::uint32_t a, const EndStateSearch* endA,
+    std::uint32_t b, const EndStateSearch* endB, std::set<Combination> tried,
+    const std::function<bool(const std::vector<Combination>&)>& tryPicks);
+
 } // namespace mqt::scpd::pipeline

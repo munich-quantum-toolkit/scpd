@@ -261,4 +261,57 @@ std::vector<Combination> pairRoundPicks(const Combination& base, const std::uint
   return picks;
 }
 
+bool tryPairRound(
+    const Combination& base, const std::uint32_t a, const EndStateSearch* endA,
+    const std::uint32_t b, const EndStateSearch* endB,
+    std::set<Combination> tried,
+    const std::function<bool(const std::vector<Combination>&)>& tryPicks) {
+  static const std::vector<std::size_t> none;
+  const auto statesOf =
+      [](const EndStateSearch* end) -> const std::vector<std::size_t>& {
+    return end == nullptr ? none : end->found();
+  };
+  // Hands `tryPicks` the combinations of `pairRoundPicks` on these lists
+  // that it has not had yet, in their order. The calls follow that order:
+  // chain a alone on the states endA has found so far, then chain b alone,
+  // then both; and a list only grows at its end. So the combinations not
+  // handed yet are the next ones of the round.
+  std::set<Combination> handed;
+  const auto hand = [&](const std::vector<std::size_t>& statesA,
+                        const std::vector<std::size_t>& statesB) {
+    std::vector<Combination> fresh;
+    for (auto& pick : pairRoundPicks(base, a, statesA, b, statesB, tried)) {
+      if (handed.insert(pick).second) {
+        fresh.push_back(std::move(pick));
+      }
+    }
+    return !fresh.empty() && tryPicks(fresh);
+  };
+  // Chain a alone on the states of endA as they are found, then chain b
+  // alone on those of endB, then both.
+  if (endA != nullptr) {
+    while (true) {
+      if (hand(endA->found(), none)) {
+        return true;
+      }
+      if (endA->done()) {
+        break;
+      }
+      endA->next();
+    }
+  }
+  if (endB != nullptr) {
+    while (true) {
+      if (hand(none, endB->found())) {
+        return true;
+      }
+      if (endB->done()) {
+        break;
+      }
+      endB->next();
+    }
+  }
+  return hand(statesOf(endA), statesOf(endB));
+}
+
 } // namespace mqt::scpd::pipeline

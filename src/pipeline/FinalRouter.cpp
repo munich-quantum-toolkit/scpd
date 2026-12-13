@@ -19428,17 +19428,56 @@ public:
     std::vector<EndState> states;
   };
 
+  /// A search of the states of a chain end (`collectEndStates`) that searches
+  /// its end options a batch at a time (`searchEndOptions`), so that the pair
+  /// rounds search only as many options as their combinations need.
+  struct EndSearch {
+    /// The waypoint of the end coupler, the options searched so far in their
+    /// order, and the states found: those SAT with the other chains standing
+    /// as they come, and once every option is searched (`finished`) those SAT
+    /// with the chain alone after them.
+    EndStates found;
+    ChainEnd end;
+    /// The end segment, the options the chain stands on, and the end options
+    /// to search, in their order.
+    std::size_t lo = 0;
+    std::size_t hi = 0;
+    std::vector<std::size_t> current;
+    std::vector<std::size_t> candidates;
+    /// What the local checks read (`checkChainLocally`).
+    std::vector<Wire> before;
+    std::set<std::string> own;
+    /// The states SAT with the chain alone, until every option is searched.
+    std::vector<EndState> alone;
+    /// The seconds the search took, for the report alone.
+    std::chrono::duration<double> seconds{0};
+    bool finished = false;
+  };
+
   /// **The states of a chain end** for the pair rounds of the global SAT
   /// search: the end coupler (the first or last coupler of the chain) pinned
   /// to every other option the guard leaves open, the farthest pad centre
   /// from `middle` first, at most `globalSatEndOptions` of them; for each,
   /// the end segment (span 3, as `collectChainStates` takes it) searched
-  /// with the pin, its first run checked locally, and kept when SAT with the
-  /// other chains standing or with the chain alone; those standing first.
-  /// The chip stays as it was.
+  /// with the pin until the local check finds a run of it SAT with the other
+  /// chains standing or with the chain alone, and that run kept; those
+  /// standing first. `startEndSearch` sets the search up and
+  /// `searchEndOptions` searches the options. The chip stays as it was.
   EndStates collectEndStates(std::vector<Wire>& wires, const ChainEnd end,
                              const std::array<double, 2> middle) {
-    EndStates out;
+    auto search = startEndSearch(wires, end, middle);
+    searchEndOptions(wires, search, search.candidates.size());
+    return std::move(search.found);
+  }
+
+  /// Sets up the search of the states of a chain end (`collectEndStates`):
+  /// the end segment and the end options in their order. A chain with no
+  /// end segment to search has a finished search without states.
+  EndSearch startEndSearch(const std::vector<Wire>& wires, const ChainEnd end,
+                           const std::array<double, 2> middle) {
+    const auto began = std::chrono::steady_clock::now();
+    EndSearch out;
+    out.end = end;
     const auto chain = end.chain;
     const auto& points = chains_[chain];
     std::size_t first = points.size();
@@ -19450,10 +19489,11 @@ public:
       }
     }
     if (first > last || points.size() < 3) {
+      out.finished = true;
       return out;
     }
     const auto waypoint = end.side == ChainSide::Start ? first : last;
-    out.waypoint = waypoint;
+    out.found.waypoint = waypoint;
     auto span = std::min<std::size_t>(3, points.size() - 1);
     auto lo = end.side == ChainSide::Start ? std::size_t{0} : points.size() - 1 - span;
     auto hi = lo + span;
@@ -19479,20 +19519,22 @@ public:
       tell(std::format("global SAT: chain {} {}: its end coupler is no interior "
                        "waypoint of the end segment {}..{}; no states",
                        chain, sideName, lo, hi));
+      out.finished = true;
       return out;
     }
-    std::vector<std::size_t> current(points.size(), 0);
+    out.lo = lo;
+    out.hi = hi;
+    out.current.assign(points.size(), 0);
     for (std::size_t at = 0; at < points.size(); ++at) {
       if (!points[at].fixed) {
-        current[at] = couplers_[points[at].coupler].chosen;
+        out.current[at] = couplers_[points[at].coupler].chosen;
       }
     }
     const auto& coupler = couplers_[points[waypoint].coupler];
     const auto standing = standingCellsBut(wires, chain, lo, hi);
-    std::vector<std::size_t> candidates;
     for (const auto option : openOptionsOf(chain, waypoint, &standing)) {
-      if (option != current[waypoint]) {
-        candidates.push_back(option);
+      if (option != out.current[waypoint]) {
+        out.candidates.push_back(option);
       }
     }
     const auto distance = [&](const std::size_t option) {
@@ -19500,21 +19542,40 @@ public:
       return std::hypot(static_cast<double>(centre.x) - middle[0],
                         static_cast<double>(centre.y) - middle[1]);
     };
-    std::ranges::stable_sort(candidates, [&](const std::size_t a, const std::size_t b) {
-      const auto da = distance(a);
-      const auto db = distance(b);
-      return da != db ? da > db : a < b;
-    });
-    if (candidates.size() > tuning_.globalSatEndOptions) {
-      candidates.resize(tuning_.globalSatEndOptions);
+    std::ranges::stable_sort(out.candidates,
+                             [&](const std::size_t a, const std::size_t b) {
+                               const auto da = distance(a);
+                               const auto db = distance(b);
+                               return da != db ? da > db : a < b;
+                             });
+    if (out.candidates.size() > tuning_.globalSatEndOptions) {
+      out.candidates.resize(tuning_.globalSatEndOptions);
+    }
+    out.before = wiresBeforeTheEdges(wires);
+    out.own = localCheckWires(out.before, chain);
+    out.seconds = std::chrono::steady_clock::now() - began;
+    return out;
+  }
+
+  /// Searches the next `count` end options of `search` and takes their
+  /// states in the order of the options. Once every option is searched, the
+  /// states SAT with the chain alone join after those SAT with the other
+  /// chains standing, and the search is finished. The chip stays as it was.
+  void searchEndOptions(std::vector<Wire>& wires, EndSearch& search,
+                        const std::size_t count) {
+    if (search.finished) {
+      return;
     }
     const auto began = std::chrono::steady_clock::now();
-    const auto before = wiresBeforeTheEdges(wires);
-    const auto own = localCheckWires(before, chain);
-    std::vector<EndState> alone;
+    const auto chain = search.end.chain;
+    const auto& points = chains_[chain];
+    const auto waypoint = search.found.waypoint;
+    const auto lo = search.lo;
+    const auto from = search.found.tried.size();
+    const auto to = std::min(search.candidates.size(), from + count);
     // One end option: the segment searched with it pinned, until a run of
     // options the local check finds SAT, with the other chains standing or
-    // with the chain alone.
+    // with the chain alone; that run ends the search.
     const auto tryOption = [&](const std::size_t option,
                                std::vector<EndState>& standingStates,
                                std::vector<EndState>& aloneStates) {
@@ -19522,9 +19583,9 @@ public:
       const RunCollector collect = [&](const std::vector<std::size_t>& layer,
                                        const std::vector<Path>& ways) {
         if (taken) {
-          return false;
+          return true;
         }
-        auto options = current;
+        auto options = search.current;
         for (std::size_t k = 0; k < layer.size(); ++k) {
           if (!points[lo + k].fixed) {
             options[lo + k] = layer[k];
@@ -19539,7 +19600,8 @@ public:
             std::ranges::any_of(paths, [](const Path* way) { return way->empty(); })) {
           return false;
         }
-        const auto judged = checkChainLocally(before, chain, own, options, paths);
+        const auto judged =
+            checkChainLocally(search.before, chain, search.own, options, paths);
         if (judged.standing()) {
           standingStates.push_back(
               {.option = option, .options = options, .standing = true});
@@ -19549,42 +19611,42 @@ public:
               {.option = option, .options = options, .standing = false});
           taken = true;
         }
-        return false;
+        return taken;
       };
       segmentCollect_ = &collect;
       std::uint32_t badNow = 0;
       static_cast<void>(researchSegment(wires, {}, {}, Pass{},
                                         {.chain = chain,
                                          .lo = lo,
-                                         .hi = hi,
+                                         .hi = search.hi,
                                          .fails = {},
                                          .because = {},
                                          .pinned = {{waypoint, option}}},
                                         tuning_.globalSatRuns, badNow));
       segmentCollect_ = nullptr;
     };
-    // The options are searched at once, each in a task forked off the state
-    // here, and taken in their order: no option's search reads what another
-    // left behind.
-    const auto answers =
-        forkTasks(candidates.size(), [&](const std::size_t at) {
-          std::vector<EndState> standingStates;
-          std::vector<EndState> aloneStates;
-          tryOption(candidates[at], standingStates, aloneStates);
-          forked::Writer task;
-          for (const auto* states : {&standingStates, &aloneStates}) {
-            task.put(static_cast<std::uint64_t>(states->size()));
-            for (const auto& state : *states) {
-              task.put(static_cast<std::uint64_t>(state.option));
-              std::vector<std::uint64_t> options(state.options.begin(),
-                                                 state.options.end());
-              task.put(options);
-            }
-          }
-          return task.take();
-        });
-    for (std::size_t at = 0; at < candidates.size(); ++at) {
-      out.tried.push_back(candidates[at]);
+    // The options of the batch are searched at once, each in a task forked
+    // off the state here, and taken in their order: no option's search reads
+    // what another left behind, so a batch finds what one search of every
+    // option finds.
+    const auto answers = forkTasks(to - from, [&](const std::size_t at) {
+      std::vector<EndState> standingStates;
+      std::vector<EndState> aloneStates;
+      tryOption(search.candidates[from + at], standingStates, aloneStates);
+      forked::Writer task;
+      for (const auto* states : {&standingStates, &aloneStates}) {
+        task.put(static_cast<std::uint64_t>(states->size()));
+        for (const auto& state : *states) {
+          task.put(static_cast<std::uint64_t>(state.option));
+          std::vector<std::uint64_t> options(state.options.begin(),
+                                             state.options.end());
+          task.put(options);
+        }
+      }
+      return task.take();
+    });
+    for (std::size_t at = 0; at < to - from; ++at) {
+      search.found.tried.push_back(search.candidates[from + at]);
       forked::Reader task(answers[at].bytes);
       for (const bool standing : {true, false}) {
         const auto count = task.get<std::uint64_t>();
@@ -19595,20 +19657,41 @@ public:
           for (const auto option : task.vector<std::uint64_t>()) {
             state.options.push_back(static_cast<std::size_t>(option));
           }
-          (standing ? out.states : alone).push_back(std::move(state));
+          (standing ? search.found.states : search.alone)
+              .push_back(std::move(state));
         }
       }
       sayAgain(answers[at].said);
     }
-    const auto standingCount = out.states.size();
-    out.states.insert(out.states.end(), std::make_move_iterator(alone.begin()),
-                      std::make_move_iterator(alone.end()));
-    say(std::format("global SAT: chain {} {}: {} options tried, {} locally SAT "
-                    "({} with the other chains standing); {:.1f}s",
-                    chain, sideName, out.tried.size(), out.states.size(), standingCount,
-                    std::chrono::duration<double>(std::chrono::steady_clock::now() - began)
-                        .count()));
-    return out;
+    search.seconds += std::chrono::steady_clock::now() - began;
+    if (to < search.candidates.size()) {
+      return;
+    }
+    search.finished = true;
+    sayEndSearch(search);
+    search.found.states.insert(search.found.states.end(),
+                               std::make_move_iterator(search.alone.begin()),
+                               std::make_move_iterator(search.alone.end()));
+    search.alone.clear();
+  }
+
+  /// Says how far the search of the states of a chain end came: the options
+  /// it searched (of those it has, when it is not finished) and the states
+  /// it found.
+  void sayEndSearch(const EndSearch& search) const {
+    const auto& found = search.found;
+    const auto tried = found.tried.size();
+    say(std::format(
+        "global SAT: chain {} {}: {} options tried, {} locally SAT ({} with "
+        "the other chains standing); {:.1f}s",
+        search.end.chain, search.end.side == ChainSide::Start ? "start" : "end",
+        search.finished
+            ? std::to_string(tried)
+            : std::format("{} of {}", tried, search.candidates.size()),
+        found.states.size() + search.alone.size(),
+        std::ranges::count_if(
+            found.states, [](const EndState& state) { return state.standing; }),
+        search.seconds.count()));
   }
 
   /// `collectEndStates` for the coupler session (`CouplerSession::endStates`):
@@ -19669,8 +19752,10 @@ public:
   /// combinations is fixed and nothing in it depends on time or chance;
   /// `globalSatTries` bounds how many are checked. The first SAT state
   /// stays; when there is none, every coupler goes back to its option.
-  /// Under `globalSatLazy` a chain is collected only when a stage first
-  /// needs its states. Whether the search moved a coupler.
+  /// A chain is collected only when a stage first needs its states, and a
+  /// pair round searches the states of its chain ends only as far as the
+  /// order of its combinations needs them (`tryPairRound`). Whether the
+  /// search moved a coupler.
   bool searchGlobalSat(std::vector<Wire>& wires) {
     const auto chains = static_cast<std::uint32_t>(chains_.size());
     const auto recordNoSearch = [this](const std::string_view why) {
@@ -20191,36 +20276,79 @@ public:
     // both together (`pairRoundPicks`). A round starts from the commit, the
     // next from its failed combination with the fewest against it, on the
     // pairs that check names and that are new. They replace stage 1.
-    std::map<ChainEnd, std::vector<std::size_t>> endStateNumbers;
-    const auto endStatesOf = [&](const ChainEnd end, const std::array<double, 2> middle)
-        -> const std::vector<std::size_t>& {
-      if (const auto found = endStateNumbers.find(end); found != endStateNumbers.end()) {
+    //
+    // The states of a chain end, numbered on its chain's list as the search
+    // of the end finds them (`EndSearch`); the list keeps the search while
+    // it has options left. An end keeps the middle of the first pair that
+    // names it.
+    struct EndList {
+      std::vector<std::size_t> numbers;
+      std::optional<EndSearch> search;
+    };
+    std::map<ChainEnd, EndList> endLists;
+    // Numbers the states the search of `end` found since the last call: a
+    // state the chain's list holds keeps its number there, and a new state
+    // goes at its end. A finished search is dropped.
+    const auto numberEndStates = [&](const ChainEnd end, EndList& list) {
+      auto& kept = chainStates_[end.chain];
+      const auto& states = list.search->found.states;
+      const auto numbered = list.numbers.size();
+      for (std::size_t k = numbered; k < states.size(); ++k) {
+        const auto known = std::ranges::find(kept, states[k].options);
+        if (known != kept.end()) {
+          list.numbers.push_back(
+              static_cast<std::size_t>(known - kept.begin()));
+        } else {
+          kept.push_back(states[k].options);
+          list.numbers.push_back(kept.size() - 1);
+        }
+      }
+      if (list.numbers.size() > numbered || list.search->finished) {
+        record("global-sat", {{"event", "states"},
+                              {"chain", end.chain},
+                              {"states", kept.size()},
+                              {"options", kept}});
+      }
+      if (list.search->finished) {
+        list.search.reset();
+      }
+    };
+    // The list of an end, set up the first time a pair needs it: the chain
+    // collected and the search of the end started.
+    const auto endListOf =
+        [&](const ChainEnd end,
+            const std::array<double, 2>& middle) -> EndList& {
+      if (const auto found = endLists.find(end); found != endLists.end()) {
         return found->second;
       }
       collect(end.chain);
       if (onRestored) {
         backToCommit();
       }
-      auto& numbers = endStateNumbers[end];
-      if (chainStates_[end.chain].empty()) {
-        return numbers;
+      auto& list = endLists[end];
+      if (!chainStates_[end.chain].empty()) {
+        list.search = startEndSearch(wires, end, middle);
+        numberEndStates(end, list);
       }
-      const auto found = collectEndStates(wires, end, middle);
-      auto& kept = chainStates_[end.chain];
-      for (const auto& state : found.states) {
-        const auto known = std::ranges::find(kept, state.options);
-        if (known != kept.end()) {
-          numbers.push_back(static_cast<std::size_t>(known - kept.begin()));
-        } else {
-          kept.push_back(state.options);
-          numbers.push_back(kept.size() - 1);
+      return list;
+    };
+    // Searches the next batch of options of an end, as many as run at once.
+    const auto searchOn = [&](const ChainEnd end) {
+      auto& list = endLists.at(end);
+      if (onRestored) {
+        backToCommit();
+      }
+      searchEndOptions(wires, *list.search, forked::Budget::threads());
+      numberEndStates(end, list);
+    };
+    // The ends whose search a SAT combination or the end of the checks cut
+    // short: how far each came.
+    const auto sayUnfinished = [&]() {
+      for (const auto& [end, list] : endLists) {
+        if (list.search.has_value()) {
+          sayEndSearch(*list.search);
         }
       }
-      record("global-sat", {{"event", "states"},
-                            {"chain", end.chain},
-                            {"states", kept.size()},
-                            {"options", kept}});
-      return numbers;
     };
     const auto endText = [](const ChainEnd end) {
       return end.side == ChainSide::Start ? "start" : "end";
@@ -20292,18 +20420,8 @@ public:
                           pair.gate, endText(pair.first), pair.first.chain,
                           waypointOf(pair.first), endText(pair.second), pair.second.chain,
                           waypointOf(pair.second)));
-          const std::vector<std::size_t> none;
-          const auto& statesA = base.pick[pair.first.chain] == 0
-                                    ? endStatesOf(pair.first, middle)
-                                    : none;
-          const auto& statesB = base.pick[pair.second.chain] == 0
-                                    ? endStatesOf(pair.second, middle)
-                                    : none;
-          const auto picks = pairRoundPicks(base.pick, pair.first.chain, statesA,
-                                            pair.second.chain, statesB, tried);
-          say(std::format("global SAT: pair round {}: chains {} and {}; {} combination{}",
-                          round, pair.first.chain, pair.second.chain, picks.size(),
-                          picks.size() == 1 ? "" : "s"));
+          say(std::format("global SAT: pair round {}: chains {} and {}", round,
+                          pair.first.chain, pair.second.chain));
           const auto pairFailedBefore = failed.size();
           // Each pair of the round gets an equal share of the checks left,
           // so that one wide pair cannot spend them all before the next
@@ -20312,17 +20430,62 @@ public:
           const auto share = static_cast<std::uint32_t>(
               (tuning_.globalSatTries - checks + (fresh.size() - p) - 1) /
               (fresh.size() - p));
-          if (tryAll(picks, std::format("pair round {}: ", round), checks + share)) {
+          const auto limit = checks + share;
+          // The combinations of the pair, in the order of `pairRoundPicks`,
+          // with the states of its two ends searched only as far as that
+          // order needs them (`tryPairRound`): a SAT combination early in
+          // the order leaves the rest of the states unsearched.
+          const auto searchOf = [&](const ChainEnd end) {
+            return EndStateSearch{
+                .found = [&, end]() -> const std::vector<std::size_t>& {
+                  return endListOf(end, middle).numbers;
+                },
+                .done =
+                    [&, end]() {
+                      return !endListOf(end, middle).search.has_value();
+                    },
+                .next = [&, end]() { searchOn(end); }};
+          };
+          const auto searchA = searchOf(pair.first);
+          const auto searchB = searchOf(pair.second);
+          const bool needA = base.pick[pair.first.chain] == 0;
+          const bool needB = base.pick[pair.second.chain] == 0;
+          const auto stage = std::format("pair round {}: ", round);
+          bool sat = false;
+          const bool stopped = tryPairRound(
+              base.pick, pair.first.chain, needA ? &searchA : nullptr,
+              pair.second.chain, needB ? &searchB : nullptr, tried,
+              [&](const std::vector<Combination>& picks) {
+                sat = tryAll(picks, stage, limit);
+                return sat || checks >= std::min(limit, tuning_.globalSatTries);
+              });
+          if (sat) {
+            sayUnfinished();
             sayCollected();
             sayCombined();
             saySat();
             return true;
           }
           if (checks >= tuning_.globalSatTries) {
+            sayUnfinished();
             sayCollected();
             say(std::format("global SAT: out of combinations in pair round {}", round));
             sayNone();
             return true;
+          }
+          // A pair that its share of the checks stopped still searches its
+          // ends whole: a later pair that names one of them numbers its
+          // states after theirs.
+          if (stopped) {
+            for (const auto& [end, need] : {std::pair{pair.first, needA},
+                                            std::pair{pair.second, needB}}) {
+              if (!need) {
+                continue;
+              }
+              while (endListOf(end, middle).search.has_value()) {
+                searchOn(end);
+              }
+            }
           }
           // The next pairs build on the best combination so far: one that
           // left less against the chip than the base is the new base, so
@@ -25651,9 +25814,16 @@ public:
                        "-> cost {}",
                        name, runText(run), cost));
     };
+    // Whether the collector has what it needs (`segmentCollect_`): the next
+    // step ends the search.
+    bool collected = false;
     problem.step = [&](const std::span<const std::uint32_t> prefix,
                        const std::uint32_t j, std::int64_t& redone) {
       redone = 0;
+      if (collected) {
+        problem.stop = true;
+        return routing::TRELLIS_UNREACHABLE;
+      }
       const auto at = prefix.size() - 1;
       std::vector<std::uint32_t> key(prefix.begin(), prefix.end());
       // Every way the prefix has laid is fenced, no exemption: the terminal
@@ -25717,7 +25887,9 @@ public:
         for (std::size_t k = 0; k < layers; ++k) {
           options[k] = open[k][run[k]];
         }
-        static_cast<void>((*segmentCollect_)(options, ways));
+        if ((*segmentCollect_)(options, ways)) {
+          collected = true;
+        }
         return false;
       }
       // The current run on the ways it already holds: nothing to test.
@@ -25782,6 +25954,7 @@ public:
         name,
         answer.solved     ? std::format("ACCEPTED options {} at cost {}",
                                         runText(answer.chosen), answer.cost)
+        : collected       ? "the run it was searched for collected"
         : out.outOfTrials ? "nothing accepted, out of legality tests"
         : out.runs > 0    ? "nothing accepted, every run refused"
                           : "nothing accepted, no run of options joins it",
@@ -31556,7 +31729,9 @@ private:
   /// the state it stands on first (`collectChainStates`).
   std::vector<std::vector<std::vector<std::size_t>>> chainStates_;
   /// A run of options of a segment and the ways of its edges, handed to
-  /// `collectChainStates` by the segment search instead of being tested.
+  /// `collectChainStates` and `searchEndOptions` by the segment search
+  /// instead of being tested. True ends the search: the collector has what
+  /// it needs.
   using RunCollector = std::function<bool(const std::vector<std::size_t>&,
                                           const std::vector<Path>&)>;
   const RunCollector* segmentCollect_ = nullptr;
