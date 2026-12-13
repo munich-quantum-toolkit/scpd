@@ -1136,6 +1136,56 @@ TEST(DubinsRouter, TheWayDoesNotDependOnWhereTheProblemLies) {
 /// expansions. The search without a limit takes its own expansion for the
 /// states whose moves stay in the grid; under a limit every state takes the
 /// expansion that counts the turns.
+TEST(DubinsRouter, TheExpansionWithoutTheWalkExpandsWhatTheWalkExpands) {
+  // A state whose moves stay inside the grid skips the walk of the cell
+  // trie; where the build targets AVX-512 with VNNI, the moves of such a
+  // state are judged in the lanes of one vector. A turn limit that no way
+  // reaches makes every state take the walk. Both find the same way at the
+  // same cost with the same number of expansions: around walls, under a
+  // wire price that changes from cell to cell, near obstacles whose static
+  // proximity prices the cells around them, with and without the penalties,
+  // and with the diagonal headings forbidden.
+  constexpr int16_t LIMIT = 1000;
+  const std::array objectives{
+      ACROSS,
+      RoutingObjective{{.x = 30, .y = 60, .heading = 6, .primitive = 0},
+                       {.x = 260, .y = 140, .heading = 6, .primitive = 0}},
+      RoutingObjective{{.x = 250, .y = 30, .heading = 3, .primitive = 0},
+                       {.x = 40, .y = 170, .heading = 2, .primitive = 0}}};
+  std::size_t compared = 0;
+  for (const RoutingObjective& objective : objectives) {
+    for (const bool usePenalty : {false, true}) {
+      for (const bool onlyStraight : {false, true}) {
+        Fixture f;
+        for (uint32_t y = 0; y < HEIGHT; ++y) {
+          for (uint32_t x = 0; x < WIDTH; ++x) {
+            f.wire[(static_cast<std::size_t>(y) * WIDTH) + x] =
+                static_cast<uint16_t>(((x / 3) + (y / 4) + ((x * y) % 7)) % 9);
+          }
+        }
+        f.block(120, 60, 180, 110);
+        f.block(200, 0, 210, 70);
+        f.block(60, 140, 70, HEIGHT - 1);
+        f.obstacles.setCell(90, 130);
+        f.router.attachObstacles(&f.obstacles);
+        f.router.computeStaticProximity(12, 30);
+        const Path free = f.router.route(objective, usePenalty, onlyStraight);
+        const auto cost = f.router.lastSearchCost();
+        const auto expansions = f.router.lastSearchExpansions();
+        f.router.setMaxTurns(LIMIT);
+        const Path walked = f.router.route(objective, usePenalty, onlyStraight);
+        EXPECT_EQ(walked, free) << usePenalty << onlyStraight;
+        EXPECT_EQ(f.router.lastSearchCost(), cost)
+            << usePenalty << onlyStraight;
+        EXPECT_EQ(f.router.lastSearchExpansions(), expansions)
+            << usePenalty << onlyStraight;
+        compared += free.empty() ? 0U : 1U;
+      }
+    }
+  }
+  EXPECT_GE(compared, 10U);
+}
+
 TEST(DubinsRouter, ATurnLimitNoWayReachesChangesNothing) {
   // More eighth-turns than a state can record.
   constexpr int16_t LIMIT = 1000;

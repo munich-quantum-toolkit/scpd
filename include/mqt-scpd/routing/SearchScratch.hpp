@@ -122,8 +122,10 @@ public:
 
   /// The number of states.
   [[nodiscard]] std::size_t size() const { return cost_.size(); }
-  /// The costs, for a prefetch.
+  /// The costs, one per state, for a prefetch or a gather.
   [[nodiscard]] const uint32_t* costs() const { return cost_.data(); }
+  /// The reached bits, one per state, 64 states a word, for a gather.
+  [[nodiscard]] const uint64_t* reachedWords() const { return reached_.data(); }
 
   /// Starts a search: no state of the window is reached.
   void beginSearch();

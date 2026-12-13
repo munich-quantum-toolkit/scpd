@@ -28,11 +28,21 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+// The lanes of `DubinsRouter::expandLanes`: AVX-512 with VNNI, as the build
+// targets it.
+#if defined(__AVX512F__) && defined(__AVX512VL__) && defined(__AVX512VNNI__)
+#include <immintrin.h>
+#define MQT_SCPD_ROUTING_LANES 1
+#else
+#define MQT_SCPD_ROUTING_LANES 0
+#endif
 
 namespace mqt::scpd::routing {
 
@@ -56,6 +66,15 @@ inline void prefetchForRead([[maybe_unused]] const void* address) {
   __builtin_prefetch(address, 0, 3);
 #endif
 }
+
+#if MQT_SCPD_ROUTING_LANES
+/// Eight lanes of 32 bits from an array.
+template <typename T>
+[[nodiscard]] inline __m256i lanesOf(const std::array<T, 8>& values) {
+  static_assert(sizeof(T) == 4, "a lane holds 32 bits");
+  return _mm256_loadu_si256(reinterpret_cast<const __m256i*>(values.data()));
+}
+#endif
 
 constexpr uint32_t octile(const uint32_t x0, const uint32_t y0,
                           const uint32_t x1, const uint32_t y1) {
@@ -829,6 +848,71 @@ void DubinsRouter::relinkTables(const uint32_t stride) {
       p.pathLength = static_cast<uint16_t>(triePaths_[heading][li].size());
     }
   }
+#if MQT_SCPD_ROUTING_LANES
+  for (uint32_t heading = 0; heading < NUM_HEADINGS; ++heading) {
+    LaneTable& table = lanes_[heading];
+    table = LaneTable{};
+    const auto& tprims = triePrimitives_[heading];
+    if (tprims.size() > LaneTable::LANES) {
+      continue;
+    }
+    // Lane k holds the primitive the trie completes k-th, so that the lanes
+    // push in the order of the walk.
+    std::vector<CellOffset> slots;
+    bool fits = true;
+    for (std::size_t lane = 0; lane < tprims.size() && fits; ++lane) {
+      const uint32_t li = completionOrder_[heading][lane];
+      const TriePrimitive& p = tprims[li];
+      table.endLinear[lane] = p.endLinear;
+      table.endState[lane] = p.endState;
+      table.costBend[lane] = p.costBend;
+      table.exit[lane] = p.exit;
+      table.turn[lane] = p.turn;
+      table.endWeight[lane] = 1U + p.endExtra;
+      table.wireWeight[lane] = 1U + p.sweptCount;
+      table.origin[lane] = p.sweepsOrigin != 0U ? ~0U : 0U;
+      table.move[lane] = SearchScratch::packMove(p.id, heading);
+      if (((allPrimitives_[heading] >> li) & 1U) != 0U) {
+        table.all |= static_cast<uint8_t>(1U << lane);
+      }
+      if (((axisPrimitives_[heading] >> li) & 1U) != 0U) {
+        table.axis |= static_cast<uint8_t>(1U << lane);
+      }
+      const auto& path = triePaths_[heading][li];
+      for (std::size_t j = 0; j + 1 < path.size(); ++j) {
+        const auto found =
+            std::ranges::find_if(slots, [&](const CellOffset& c) {
+              return c.dx == path[j].dx && c.dy == path[j].dy;
+            });
+        const auto slot = static_cast<uint32_t>(found - slots.begin());
+        if (found == slots.end()) {
+          if (slots.size() == LaneTable::SLOTS) {
+            fits = false;
+            break;
+          }
+          slots.push_back(path[j]);
+        }
+        auto& weight = table.weights[slot / 4][(lane * 4) + (slot % 4)];
+        // The weights enter the sum as signed bytes.
+        if (weight == std::numeric_limits<int8_t>::max()) {
+          fits = false;
+          break;
+        }
+        table.swept[lane] |= 1U << slot;
+        ++weight;
+      }
+    }
+    if (!fits) {
+      table = LaneTable{};
+      continue;
+    }
+    table.slots = static_cast<uint32_t>(slots.size());
+    for (std::size_t slot = 0; slot < slots.size(); ++slot) {
+      table.slotLinear[slot] = (int32_t{slots[slot].dy} * s) + slots[slot].dx;
+    }
+    table.fits = true;
+  }
+#endif
   trieStride_ = stride;
 }
 
@@ -1566,9 +1650,23 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
         lastCost_ = current.g;
         return assemble(reconstruct(currentIndex, startIndex), source, target);
       }
-      if (!interior || !expandInterior<USE_PENALTY, false>(
-                           current, currentIndex / NUM_HEADINGS, objective,
-                           bendLb_, onlyStraight)) {
+      bool expanded = false;
+      if (interior) {
+#if MQT_SCPD_ROUTING_LANES
+        expanded =
+            lanes_[current.heading & 7U].fits
+                ? expandLanes<USE_PENALTY>(current, currentIndex / NUM_HEADINGS,
+                                           bendLb_, onlyStraight)
+                : expandInterior<USE_PENALTY, false>(
+                      current, currentIndex / NUM_HEADINGS, objective, bendLb_,
+                      onlyStraight);
+#else
+        expanded = expandInterior<USE_PENALTY, false>(
+            current, currentIndex / NUM_HEADINGS, objective, bendLb_,
+            onlyStraight);
+#endif
+      }
+      if (!expanded) {
         expandFree<USE_PENALTY>(current, objective, onlyStraight, useField);
       }
     }
@@ -1914,6 +2012,179 @@ bool DubinsRouter::expandInterior(
   }
   return true;
 }
+
+#if MQT_SCPD_ROUTING_LANES
+template <bool USE_PENALTY>
+bool DubinsRouter::expandLanes(
+    const OpenState& current, const uint32_t currentLocal,
+    const std::array<uint32_t, NUM_HEADINGS>& turning,
+    const bool onlyStraight) {
+  const uint32_t heading = current.heading & 7U;
+  const uint32_t cx = current.x;
+  const uint32_t cy = current.y;
+  if (cx < marginLeft_[heading] || cx + marginRight_[heading] >= width_ ||
+      cy < marginUp_[heading] || cy + marginDown_[heading] >= height_) {
+    return false;
+  }
+  const LaneTable& table = lanes_[heading];
+  const CellRecord* here = records_.data() + currentLocal;
+  const uint32_t stamp = fieldStamp_;
+  const uint32_t stateBase = currentLocal * NUM_HEADINGS;
+  const auto lanes = static_cast<__mmask8>(table.all);
+  const __m512i none = _mm512_setzero_si512();
+
+  // The candidates, as `expandInterior` picks them: the end of the move
+  // open, the bound not passed, and the end state not dominated.
+  const __m512i endRecords = _mm512_mask_i32gather_epi64(
+      none, lanes, lanesOf(table.endLinear), here, sizeof(CellRecord));
+  const __m256i endField = _mm512_cvtepi64_epi32(endRecords);
+  const auto open = _mm256_mask_cmpeq_epi32_mask(
+      lanes, _mm256_srli_epi32(endField, FIELD_DISTANCE_BITS),
+      _mm256_set1_epi32(static_cast<int32_t>(stamp)));
+  const __m256i distance = _mm256_and_si256(
+      endField, _mm256_set1_epi32(static_cast<int32_t>(FIELD_DISTANCE_MASK)));
+  const __m256i owed =
+      _mm256_permutexvar_epi32(lanesOf(table.exit), lanesOf(turning));
+  const __m256i bend =
+      _mm256_add_epi32(_mm256_set1_epi32(static_cast<int32_t>(current.g)),
+                       lanesOf(table.costBend));
+  const __m256i bound = _mm256_set1_epi32(static_cast<int32_t>(bound_));
+  const auto under = _mm256_cmple_epu32_mask(
+      _mm256_add_epi32(_mm256_add_epi32(bend, distance), owed), bound);
+  const __m256i state =
+      _mm256_add_epi32(_mm256_set1_epi32(static_cast<int32_t>(stateBase)),
+                       lanesOf(table.endState));
+  const __m512i words =
+      _mm512_mask_i32gather_epi64(none, lanes, _mm256_srli_epi32(state, 6),
+                                  scratch_.reachedWords(), sizeof(uint64_t));
+  const auto reached = _mm512_mask_test_epi64_mask(
+      lanes,
+      _mm512_srlv_epi64(words, _mm512_cvtepu32_epi64(_mm256_and_si256(
+                                   state, _mm256_set1_epi32(63)))),
+      _mm512_set1_epi64(1));
+  const __m256i cost =
+      _mm256_mmask_i32gather_epi32(_mm256_setzero_si256(), reached, state,
+                                   scratch_.costs(), sizeof(uint32_t));
+  const auto closedEnd = _mm256_test_epi32_mask(
+      cost, _mm256_set1_epi32(static_cast<int32_t>(SearchScratch::CLOSED)));
+  const auto dominated = static_cast<__mmask8>(
+      reached & (closedEnd | _mm256_cmpge_epu32_mask(bend, cost)));
+  const auto alive =
+      static_cast<__mmask8>(open & under & static_cast<__mmask8>(~dominated) &
+                            (onlyStraight ? table.axis : table.all));
+  if (alive == 0U) {
+    return true;
+  }
+
+  // The swept cells, eight slots a gather: a bit for every slot that is not
+  // open, and the static penalty of every slot.
+  const __m512i stampBits =
+      _mm512_set1_epi64(static_cast<int64_t>(~FIELD_DISTANCE_MASK));
+  const __m512i stampHigh =
+      _mm512_set1_epi64(static_cast<int64_t>(stamp) << FIELD_DISTANCE_BITS);
+  uint32_t closedSlots = 0;
+  alignas(32) std::array<uint8_t, LaneTable::SLOTS> penalty{};
+  for (uint32_t first = 0; first < table.slots; first += 8) {
+    const auto active = static_cast<__mmask8>(
+        table.slots - first >= 8 ? 0xFFU : (1U << (table.slots - first)) - 1U);
+    const __m512i records = _mm512_mask_i32gather_epi64(
+        none, active,
+        _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(table.slotLinear.data() + first)),
+        here, sizeof(CellRecord));
+    closedSlots |= uint32_t{_mm512_mask_test_epi64_mask(
+                       active, _mm512_xor_si512(records, stampHigh), stampBits)}
+                   << first;
+    if constexpr (USE_PENALTY) {
+      _mm512_mask_cvtepi64_storeu_epi8(penalty.data() + first, 0xFFU,
+                                       _mm512_srli_epi64(records, 48));
+    }
+  }
+  const __m256i turns =
+      _mm256_add_epi32(_mm256_set1_epi32(static_cast<int32_t>(current.turns)),
+                       lanesOf(table.turn));
+  const auto passing = static_cast<__mmask8>(
+      alive & _mm256_testn_epi32_mask(
+                  lanesOf(table.swept),
+                  _mm256_set1_epi32(static_cast<int32_t>(closedSlots))));
+  if (passing == 0U) {
+    return true;
+  }
+
+  __m256i tentative = bend;
+  if constexpr (USE_PENALTY) {
+    // From the record when the cell has one, from the grid otherwise, as in
+    // `expandInterior`.
+    const CellRecord& own = here[0];
+    const uint32_t penaltyCurrent =
+        (own.field >> FIELD_DISTANCE_BITS) == stamp
+            ? uint32_t{own.penalty}
+            : uint32_t{static_[(static_cast<std::size_t>(cy) * width_) + cx]};
+    __m256i sum = _mm256_and_si256(
+        lanesOf(table.origin),
+        _mm256_set1_epi32(static_cast<int32_t>(penaltyCurrent)));
+    for (uint32_t group = 0; group * 4 < table.slots; ++group) {
+      int32_t four = 0;
+      std::memcpy(&four, penalty.data() + (std::size_t{group} * 4),
+                  sizeof(four));
+      sum = _mm256_dpbusd_epi32(
+          sum, _mm256_set1_epi32(four),
+          _mm256_loadu_si256(
+              reinterpret_cast<const __m256i*>(table.weights[group].data())));
+    }
+    const __m256i endHigh =
+        _mm512_cvtepi64_epi32(_mm512_srli_epi64(endRecords, 32));
+    const __m256i endPenalty = _mm256_and_si256(_mm256_srli_epi32(endHigh, 16),
+                                                _mm256_set1_epi32(0xFF));
+    const __m256i endWire =
+        _mm256_and_si256(endHigh, _mm256_set1_epi32(0xFFFF));
+    sum = _mm256_add_epi32(
+        sum, _mm256_mullo_epi32(endPenalty, lanesOf(table.endWeight)));
+    tentative = _mm256_add_epi32(
+        bend,
+        _mm256_mullo_epi32(
+            _mm256_set1_epi32(static_cast<int32_t>(PENALTY_SCALE)),
+            _mm256_add_epi32(
+                sum, _mm256_mullo_epi32(endWire, lanesOf(table.wireWeight)))));
+  }
+  const auto stale = static_cast<__mmask8>(
+      reached & (closedEnd | _mm256_cmpge_epu32_mask(tentative, cost)));
+  const auto keep =
+      static_cast<__mmask8>(passing & static_cast<__mmask8>(~stale));
+  const __m256i priority =
+      _mm256_add_epi32(_mm256_add_epi32(tentative, distance), owed);
+  const auto pushed =
+      static_cast<__mmask8>(keep & _mm256_cmple_epu32_mask(priority, bound));
+  boundWindow_.passed = std::max(boundWindow_.passed,
+                                 _mm512_reduce_max_epu32(_mm512_zextsi256_si512(
+                                     _mm256_maskz_mov_epi32(passing, turns))));
+  if (keep == 0U) {
+    return true;
+  }
+  boundWindow_.kept = std::max(boundWindow_.kept,
+                               _mm512_reduce_max_epu32(_mm512_zextsi256_si512(
+                                   _mm256_maskz_mov_epi32(keep, turns))));
+  std::array<uint32_t, LaneTable::LANES> tentatives{};
+  std::array<uint32_t, LaneTable::LANES> priorities{};
+  std::array<uint32_t, LaneTable::LANES> turnsOf{};
+  _mm256_storeu_si256(reinterpret_cast<__m256i*>(tentatives.data()), tentative);
+  _mm256_storeu_si256(reinterpret_cast<__m256i*>(priorities.data()), priority);
+  _mm256_storeu_si256(reinterpret_cast<__m256i*>(turnsOf.data()), turns);
+  // The lanes in the order the walk completes the primitives.
+  for (uint32_t left = keep; left != 0U; left &= left - 1U) {
+    const auto lane = static_cast<uint32_t>(std::countr_zero(left));
+    const uint32_t index =
+        stateBase + static_cast<uint32_t>(table.endState[lane]);
+    scratch_.reach(index, tentatives[lane]);
+    if (((pushed >> lane) & 1U) != 0U) {
+      open_.push(QueueEntry::of(index, table.move[lane], turnsOf[lane],
+                                priorities[lane]),
+                 priorities[lane]);
+    }
+  }
+  return true;
+}
+#endif
 
 // --- The orthogonal search
 // ------------------------------------------------------

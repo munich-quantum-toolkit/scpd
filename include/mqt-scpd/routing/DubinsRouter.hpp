@@ -623,6 +623,15 @@ private:
                       const RoutingObjective& objective,
                       const std::array<uint32_t, NUM_HEADINGS>& turning,
                       bool onlyStraight);
+  /// `expandInterior` of the free search with the primitives of the heading
+  /// in the lanes of one vector (`LaneTable`): the same pushes in the same
+  /// order. Only where the build targets AVX-512 with VNNI and the heading
+  /// fits the lanes (`LaneTable::fits`). False, with nothing done, when a
+  /// move of the state leaves the grid.
+  template <bool USE_PENALTY>
+  bool expandLanes(const OpenState& current, uint32_t currentLocal,
+                   const std::array<uint32_t, NUM_HEADINGS>& turning,
+                   bool onlyStraight);
 
   std::shared_ptr<const MovePrimitives> primitives_;
   SearchScratch& scratch_;
@@ -730,6 +739,44 @@ private:
   std::array<uint32_t, NUM_HEADINGS> marginUp_{};
   std::array<uint32_t, NUM_HEADINGS> marginDown_{};
   bool tablesValid_ = false;
+  /// The primitives of one heading as the lanes of a vector, for
+  /// `expandLanes`. Lane `k` holds the primitive that the trie completes
+  /// `k`-th (`completionOrder_`). The slots are the distinct cells that the
+  /// primitives sweep before their ends. A lane holds the slots of its
+  /// primitive (`swept`) and how often the primitive sweeps each slot
+  /// (`weights`). `relinkTables` sets the offsets for rows of `trieStride_`
+  /// cells.
+  struct LaneTable {
+    static constexpr uint32_t LANES = 8;
+    static constexpr uint32_t SLOTS = 32;
+    /// Whether the heading has at most `LANES` primitives and its swept
+    /// cells at most `SLOTS` slots.
+    bool fits = false;
+    /// The lanes that hold a primitive, and those whose primitive exits on
+    /// an axis (`onlyStraight`).
+    uint8_t all = 0;
+    uint8_t axis = 0;
+    /// The number of slots.
+    uint32_t slots = 0;
+    alignas(32) std::array<int32_t, SLOTS> slotLinear{};
+    alignas(32) std::array<int32_t, LANES> endLinear{};
+    alignas(32) std::array<int32_t, LANES> endState{};
+    alignas(32) std::array<uint32_t, LANES> costBend{};
+    alignas(32) std::array<uint32_t, LANES> exit{};
+    alignas(32) std::array<uint32_t, LANES> turn{};
+    /// `1 + endExtra` and `1 + sweptCount` of the primitive.
+    alignas(32) std::array<uint32_t, LANES> endWeight{};
+    alignas(32) std::array<uint32_t, LANES> wireWeight{};
+    /// All ones where the primitive sweeps its origin.
+    alignas(32) std::array<uint32_t, LANES> origin{};
+    /// One bit per slot the primitive sweeps.
+    alignas(32) std::array<uint32_t, LANES> swept{};
+    /// Per group of four slots, four bytes per lane: how often the
+    /// primitive of the lane sweeps each slot of the group.
+    alignas(32) std::array<std::array<uint8_t, 4 * LANES>, SLOTS / 4> weights{};
+    std::array<uint16_t, LANES> move{};
+  };
+  std::array<LaneTable, NUM_HEADINGS> lanes_{};
 
   /// What a search reads about a cell, in one place: the distance field
   /// with its stamp, the wire price, the static penalty and the headings
