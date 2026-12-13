@@ -158,8 +158,8 @@ struct ChamberCache {
   /// The number of the last call (`Chambers::serial`), or 0 when there is
   /// none: a call into labels that carry it changes them row by row.
   std::uint64_t serial = 0;
-  /// The rows of labels written again and kept as they were, over all
-  /// calls.
+  /// The rows of labels written again, whole or in the labels that change,
+  /// and the rows kept as they were, over all calls.
   std::size_t rowsWritten = 0;
   std::size_t rowsKept = 0;
 };
@@ -182,9 +182,9 @@ chamberCacheUpdate(const std::vector<Bottleneck>& bottlenecks,
 /// chambers are those `chambersOf` gives, cell for cell, in the same order.
 ///
 /// When `into` holds the labels of the last call with `cache`, as its
-/// `serial` says, only the rows whose labels change are written: the caller
-/// must not change the labels between two calls. Any other labels, and none,
-/// are written in full.
+/// `serial` says, only the labels that change are written: the caller must
+/// not change the labels between two calls. Any other labels, and none, are
+/// written in full.
 ///
 /// @throws std::invalid_argument when the mask does not fit the grid.
 MQT_SCPD_GRID_EXPORT void

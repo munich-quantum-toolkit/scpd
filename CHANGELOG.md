@@ -423,10 +423,11 @@ releases may include breaking changes.
   buffers; the fill of a lane polygon takes the edges each row crosses from a
   table sorted by row. A capacity pass of the coupler insertion takes over the
   memory of the walls and the chambers of the pass before it, and
-  `grid::chambersOfCached` writes only the rows of chamber labels that change
-  when the labels carry the number of its last call (`Chambers::serial`). The
-  slot check (`pipeline::slotCheck`) keeps its memory the size of the chip per
-  thread, its crossing rule included, and clears only what the check before set
+  `grid::chambersOfCached` writes only the chamber labels that change when the
+  labels carry the number of its last call (`Chambers::serial`), and reads
+  whether a cell has a refused step from a bit per cell. The slot check
+  (`pipeline::slotCheck`) keeps its memory the size of the chip per thread, its
+  crossing rule included, and clears only what the check before set
   (`routing::CrossingConstraints::build` clears only the blocks of 64 cells that
   it wrote before); it measures a cell of a slot only against the four steps of
   an edge around the cell where the step is whole, and looks into the room

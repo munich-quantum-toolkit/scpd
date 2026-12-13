@@ -162,6 +162,40 @@ Chambers chambersOf(const BitGrid& blocked,
 
 namespace {
 
+/// The labels of a row of `width` cells changed from the spans in [before,
+/// beforeLast), which the row holds, to the spans in [first, last): only
+/// the cells whose label changes are written. A cell outside the spans
+/// holds `NO_CHAMBER`.
+template <typename Spans, typename OldSpans>
+void writeChangedLabels(std::uint32_t* row, const std::uint32_t width,
+                        OldSpans before, const OldSpans beforeLast, Spans first,
+                        const Spans last) {
+  // The label of a cell, and the first cell past it where the label may
+  // change, from the spans not yet passed.
+  const auto labelAt = [width](auto& span, const auto end,
+                               const std::uint32_t x) {
+    while (span != end && span->to < x) {
+      ++span;
+    }
+    if (span == end) {
+      return std::pair{NO_CHAMBER, width};
+    }
+    if (span->from <= x) {
+      return std::pair{span->chamber, span->to + 1};
+    }
+    return std::pair{NO_CHAMBER, span->from};
+  };
+  for (std::uint32_t x = 0; x < width;) {
+    const auto [was, wasUntil] = labelAt(before, beforeLast, x);
+    const auto [is, isUntil] = labelAt(first, last, x);
+    const auto until = std::min(wasUntil, isUntil);
+    if (was != is) {
+      std::fill(row + x, row + until, is);
+    }
+    x = until;
+  }
+}
+
 /// The labelling of `chambersOf`, with the moves of every gate and the steps
 /// they refuse out of each cell, as a bit per direction and as a bit per
 /// cell, already there. With a cache whose labels `chambers` holds, only the
@@ -259,7 +293,10 @@ void labelChambers(const BitGrid& blocked,
     for (auto cell = firstSet(freeWord, rowFirst, rowEnd); cell < rowEnd;
          cell = firstSet(freeWord, cell, rowEnd)) {
       const auto x = static_cast<std::int64_t>(cell - rowFirst);
-      if (refused[cell] != 0U) {
+      // The bit per cell says whether the cell has a refused step: the
+      // scan of the row reads its word anyway, and the byte per cell lies
+      // elsewhere in memory.
+      if (((refusedBits[cell >> 6U] >> (cell & 63U)) & 1U) != 0U) {
         if (!onALine(x, y)) {
           runs.push_back({.from = x, .to = x, .single = true});
         }
@@ -392,16 +429,21 @@ void labelChambers(const BitGrid& blocked,
     const auto first = spans.begin() + static_cast<std::ptrdiff_t>(spanRows[y]);
     const auto last =
         spans.begin() + static_cast<std::ptrdiff_t>(spanRows[y + 1]);
-    if (known &&
-        std::equal(first, last,
-                   cache->spans.begin() +
-                       static_cast<std::ptrdiff_t>(cache->spanRows[y]),
-                   cache->spans.begin() +
-                       static_cast<std::ptrdiff_t>(cache->spanRows[y + 1]))) {
+    auto* row = chambers.of.data() + (y * width);
+    if (known) {
+      const auto before = cache->spans.cbegin() +
+                          static_cast<std::ptrdiff_t>(cache->spanRows[y]);
+      const auto beforeLast =
+          cache->spans.cbegin() +
+          static_cast<std::ptrdiff_t>(cache->spanRows[y + 1]);
+      if (std::equal(first, last, before, beforeLast)) {
+        continue;
+      }
+      ++written;
+      writeChangedLabels(row, grid.width, before, beforeLast, first, last);
       continue;
     }
     ++written;
-    auto* row = chambers.of.data() + (y * width);
     std::uint32_t x = 0;
     for (auto span = first; span != last; ++span) {
       std::fill(row + x, row + span->from, NO_CHAMBER);
