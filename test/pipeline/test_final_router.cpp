@@ -4532,6 +4532,38 @@ TEST(CouplerSession, GivesAStepCheckWhateverChecksRanBeforeIt) {
   }
 }
 
+/// The capacity graph of the chip as it stands keeps nothing of the checks
+/// that ran before it: on the 4-qubit chip, the graph after a step check of
+/// every step of every chain is the graph before them, cell for cell. The
+/// summary lines aside: they give the seconds the check took.
+TEST(CouplerSession, BuildsTheSameGraphWhateverChecksRanBeforeIt) {
+  const auto benchmark = fourQubit();
+  const auto planned = plan(benchmark);
+  CouplerSession session(benchmark.chip, planned.global, planned.assignment,
+                         planned.detail, benchmark.config);
+  const auto chains = nlohmann::json::parse(session.chains()).at("chains");
+  const auto graphOf = [&session] {
+    auto graph = nlohmann::json::parse(session.graph());
+    graph.erase("summary");
+    return graph;
+  };
+  const auto before = graphOf();
+
+  std::size_t checked = 0;
+  for (std::uint32_t chain = 0; chain < chains.size(); ++chain) {
+    const auto options =
+        chains.at(chain).at("options").get<std::vector<std::size_t>>();
+    for (std::size_t step = 0; step < chains.at(chain).at("edges").size();
+         ++step) {
+      static_cast<void>(session.stepCheck(chain, step, options));
+      ++checked;
+    }
+  }
+  ASSERT_GT(checked, chains.size());
+
+  EXPECT_EQ(nlohmann::json::diff(before, graphOf()), nlohmann::json::array());
+}
+
 /// The index asks for what every phase came to: one record per phase, in
 /// the order the phases run, with the wires and the fails counted.
 TEST(FinalRouter, RecordsWhatEveryPhaseCameToForTheIndex) {

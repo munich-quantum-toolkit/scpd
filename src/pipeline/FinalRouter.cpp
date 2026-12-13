@@ -11563,7 +11563,7 @@ public:
   /// The border (everything outside the rectangle the launcher cells span,
   /// and the outermost ring of cells) and the artwork inside it, labelled
   /// as the walls 0 and 1 of `wallsOf`. They depend on the chip alone and
-  /// are built once.
+  /// are built once. `mask` holds exactly the cells `of` labels.
   struct BaseWalls {
     std::vector<std::uint32_t> of;
     grid::BitGrid mask;
@@ -11730,32 +11730,51 @@ public:
     add(WallKind::Artwork, "artwork", NO_OWNER);
     {
       const auto& base = baseWalls();
-      // The labels a pass gave back differ from the base walls in the cells
-      // it drew alone (`giveBack`), so only those are put back; anything
-      // else takes the whole base.
-      // The cells drawn come back clear, so that the grid of them serves
-      // this pass.
+      // The labels and the mask a pass gave back differ from the base walls
+      // in the cells it drew alone (`giveBack`), so only those are put back;
+      // anything else takes the whole base. A drawn cell outside the base
+      // mask holds no base wall: it takes `NO_OWNER` without a read of the
+      // base labels. The cells drawn come back clear, so that the grid of
+      // them serves this pass.
       if (spareWallClean_ && walls.of.size() == base.of.size() &&
           spareWallDrawn_.size() == base.of.size()) {
         const auto& words = spareWallDrawn_.words();
+        const auto& baseWords = base.mask.words();
+        const bool maskBack = walls.mask.width() == base.mask.width() &&
+                              walls.mask.words().size() == baseWords.size();
+        if (!maskBack) {
+          walls.mask = base.mask;
+        }
         for (std::size_t word = 0; word < words.size(); ++word) {
           const auto drawn = words[word];
-          for (auto bits = drawn; bits != 0; bits &= bits - 1) {
+          if (drawn == 0) {
+            continue;
+          }
+          const auto first = word * 64U;
+          for (auto bits = drawn & ~baseWords[word]; bits != 0;
+               bits &= bits - 1) {
+            walls.of[first + static_cast<std::size_t>(std::countr_zero(bits))] =
+                NO_OWNER;
+          }
+          for (auto bits = drawn & baseWords[word]; bits != 0;
+               bits &= bits - 1) {
             const auto cell =
-                (word * 64U) + static_cast<std::size_t>(std::countr_zero(bits));
+                first + static_cast<std::size_t>(std::countr_zero(bits));
             walls.of[cell] = base.of[cell];
           }
-          if (drawn != 0) {
-            spareWallDrawn_.setBits(word * 64U, drawn, false);
+          if (maskBack) {
+            walls.mask.setBits(first, drawn, false);
+            walls.mask.setBits(first, drawn & baseWords[word], true);
           }
+          spareWallDrawn_.setBits(first, drawn, false);
         }
         walls.drawn = std::move(spareWallDrawn_);
       } else {
         walls.of.assign(base.of.begin(), base.of.end());
         walls.drawn = grid::BitGrid(scene_.router.width, scene_.router.height);
+        walls.mask = base.mask;
       }
       spareWallClean_ = false;
-      walls.mask = base.mask;
     }
 
     // A state names an option for every coupler; anything else leaves the
