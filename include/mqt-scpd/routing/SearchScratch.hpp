@@ -22,32 +22,33 @@ namespace mqt::scpd::routing {
 /// The per-thread scratch of the search: a record per state of a grid, a
 /// state being a cell and a heading.
 ///
-/// A record is the cost of the state in four bytes, whose top bit (`CLOSED`)
-/// marks the state closed, and the move that reached it in two: the
-/// primitive and the heading it set out from. The search reads and writes
-/// the costs at every move and the moves once per state, so the two lie in
-/// separate arrays, and a cost never straddles two cache lines. The
-/// predecessor is not stored: the parent of a state is its cell minus the
-/// end offset of the move's primitive, at the move's heading.
+/// A record is four bytes: the cost of the state while it is open, and once
+/// the search closes it the top bit (`CLOSED`) and, in place of the cost, the
+/// move that reached it: the primitive and the heading it set out from. The
+/// search reads no cost of a closed state, only that it is closed, so the
+/// move needs no array of its own, and the close writes the record that the
+/// pop of the state has just read. The predecessor is not stored: the parent
+/// of a state is its cell minus the end offset of the move's primitive, at
+/// the move's heading.
 ///
 /// Whether a search has reached a state is one bit per state of the window
 /// (`setWindow`), cleared when a search begins: a state the search has not
-/// reached costs no read of the arrays, and no array is cleared between
+/// reached costs no read of its record, and no record is cleared between
 /// searches.
 ///
-/// This is the one large allocation of a router context, six bytes times
-/// eight headings per cell, 437 MB on the router grid of the largest
+/// This is the one large allocation of a router context, four bytes times
+/// eight headings per cell, 291 MB on the router grid of the largest
 /// benchmark. It belongs to the thread that searches with it and nothing
 /// else is copied per thread; the grids a search reads are shared.
 class MQT_SCPD_ROUTING_EXPORT SearchScratch {
 public:
-  /// The bit of a cost that marks the state closed. A cost stays below it:
-  /// a search prices a move in hundreds, so the costs of a way stay far
+  /// The bit of a record that marks the state closed. A cost stays below
+  /// it: a search prices a move in hundreds, so the costs of a way stay far
   /// below the bit.
   static constexpr uint32_t CLOSED = 0x80000000U;
-  /// The bytes of a state's record: its cost and its move.
-  static constexpr std::size_t BYTES_PER_STATE =
-      sizeof(uint32_t) + sizeof(uint16_t);
+  /// The bytes of a state's record: its cost, or once it is closed its
+  /// move.
+  static constexpr std::size_t BYTES_PER_STATE = sizeof(uint32_t);
   /// The bits of a move that hold the primitive; the heading follows them.
   static constexpr uint32_t MOVE_PRIMITIVE_BITS = 10;
   /// The bits of a move that hold the primitive, as a mask.
@@ -94,8 +95,8 @@ public:
   [[nodiscard]] bool reached(const uint32_t index) const {
     return ((reached_[index >> 6U] >> (index & 63U)) & 1U) != 0U;
   }
-  /// The cost of a state the search has reached, with `CLOSED` set once the
-  /// state is closed.
+  /// The cost of a state the search has reached, while it is open; once it
+  /// is closed, `CLOSED` and its move.
   [[nodiscard]] uint32_t cost(const uint32_t index) const {
     return cost_[index];
   }
@@ -105,19 +106,18 @@ public:
     cost_[index] = cost;
     reached_[index >> 6U] |= uint64_t{1} << (index & 63U);
   }
-  /// Closes a state the search has reached, with the move that reached it
-  /// at its cost.
+  /// Closes a state the search has reached: its record keeps the move that
+  /// reached it in place of its cost.
   void close(const uint32_t index, const uint16_t move) {
-    cost_[index] |= CLOSED;
-    move_[index] = move;
+    cost_[index] = CLOSED | move;
   }
   /// The primitive of the move that reached a closed state.
   [[nodiscard]] uint16_t primitive(const uint32_t index) const {
-    return move_[index] & MOVE_PRIMITIVE_MASK;
+    return static_cast<uint16_t>(cost_[index] & MOVE_PRIMITIVE_MASK);
   }
   /// The heading the move that reached a closed state set out from.
   [[nodiscard]] Heading parentHeading(const uint32_t index) const {
-    return static_cast<Heading>((move_[index] >> MOVE_PRIMITIVE_BITS) & 7U);
+    return static_cast<Heading>((cost_[index] >> MOVE_PRIMITIVE_BITS) & 7U);
   }
 
   /// The number of states.
@@ -140,7 +140,6 @@ private:
   uint32_t originY_ = 0;
   uint32_t stride_;
   std::vector<uint32_t> cost_;
-  std::vector<uint16_t> move_;
   std::vector<uint64_t> reached_;
 };
 

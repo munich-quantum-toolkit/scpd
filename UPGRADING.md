@@ -14,12 +14,13 @@ change between two searches without being attached again, and
 `attachCorridorUnpacked`, which read it that way before, is gone. A caller that
 attached its corridor again after every change can stop doing so.
 
-`routing::SearchScratch` holds a cost and a move per state in place of a
+`routing::SearchScratch` holds four bytes per state in place of a
 `routing::SearchNode`, which is gone with `SearchScratch::at`, `data` and
-`iteration`: a search reads a state's `seen`, `cost`, `primitive` and
-`parentHeading`, and `setWindow` takes the rows of the window as its fourth
-argument. A caller that builds a scratch for a `DubinsRouter` and nothing more
-needs no change.
+`iteration`: a search reads whether a state is `reached` and its `cost` while
+the state is open; once `close` has closed it, the `primitive` and
+`parentHeading` of the move that reached it take the place of its cost.
+`setWindow` takes the rows of the window as its fourth argument. A caller that
+builds a scratch for a `DubinsRouter` and nothing more needs no change.
 
 ### Parallel tasks in the Final stage
 

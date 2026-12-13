@@ -96,11 +96,11 @@ TEST(SearchScratch, ASearchReachesClosesAndForgetsTheStatesOfItsWindow) {
   EXPECT_TRUE(scratch.reached(next));
   EXPECT_EQ(scratch.cost(next), 1234U);
 
-  // Closing marks the cost and records the move: a primitive and the
-  // heading it set out from.
+  // Closing marks the record and keeps the move in place of the cost: a
+  // primitive and the heading it set out from.
   scratch.close(next, SearchScratch::packMove(17, 2));
+  EXPECT_TRUE(scratch.reached(next));
   EXPECT_NE(scratch.cost(next) & SearchScratch::CLOSED, 0U);
-  EXPECT_EQ(scratch.cost(next) & ~SearchScratch::CLOSED, 1234U);
   EXPECT_EQ(scratch.primitive(next), 17U);
   EXPECT_EQ(scratch.parentHeading(next), 2U);
 

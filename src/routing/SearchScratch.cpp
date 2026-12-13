@@ -28,7 +28,6 @@ SearchScratch::SearchScratch(const uint32_t width, const uint32_t height)
     throw std::invalid_argument("the grid has more states than a search index");
   }
   grid::allocateOnHugePages(cost_, states);
-  grid::allocateOnHugePages(move_, states);
   setWindow(0, 0, width, height);
 }
 
@@ -46,9 +45,6 @@ void SearchScratch::beginSearch() {
   std::fill(reached_.begin(), reached_.end(), uint64_t{0});
 }
 
-void SearchScratch::setStart(const uint32_t index) {
-  reach(index, 0);
-  move_[index] = packMove(0, index & 7U);
-}
+void SearchScratch::setStart(const uint32_t index) { reach(index, 0); }
 
 } // namespace mqt::scpd::routing

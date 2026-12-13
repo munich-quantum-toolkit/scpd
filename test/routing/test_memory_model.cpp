@@ -52,18 +52,18 @@ TEST(MemoryModel, TheObstacleMaskIsOneBitPerCell) {
   EXPECT_LT(static_cast<double>(bytes) / MEGABYTE, 1.5);
 }
 
-TEST(MemoryModel, TheSearchScratchIsSixBytesPerState) {
-  EXPECT_EQ(SearchScratch::BYTES_PER_STATE, 6U);
+TEST(MemoryModel, TheSearchScratchIsFourBytesPerState) {
+  EXPECT_EQ(SearchScratch::BYTES_PER_STATE, 4U);
   const SearchScratch scratch(1000, 1000);
   EXPECT_EQ(scratch.size(), 1000ULL * 1000ULL * 8ULL);
   const double perCell =
       static_cast<double>(scratch.size() * SearchScratch::BYTES_PER_STATE) /
       (1000.0 * 1000.0);
-  EXPECT_DOUBLE_EQ(perCell, 48.0);
+  EXPECT_DOUBLE_EQ(perCell, 32.0);
   // The scratch of the largest benchmark, per thread.
   const double largest =
       static_cast<double>(LARGEST_CELLS) * perCell / MEGABYTE;
-  EXPECT_LT(largest, 450.0);
+  EXPECT_LT(largest, 300.0);
 }
 
 TEST(MemoryModel, ARouterCopiesNeitherTheObstaclesNorTheCorridor) {
