@@ -4404,6 +4404,44 @@ TEST(CouplerSession, JudgesEveryCommittedStepAsTheStepAlone) {
   EXPECT_GT(onCommit, chains.size());
 }
 
+/// A step check of the coupler session judges the chip of its step, whatever
+/// checks ran before it: on the committed options of the 9-qubit chip, every
+/// step check of every chain gives the same answer when the steps run from
+/// the last to the first as when they run from the first to the last.
+TEST(CouplerSession, GivesAStepCheckWhateverChecksRanBeforeIt) {
+  const auto benchmark = nineQubit();
+  const auto planned = plan(benchmark);
+  CouplerSession session(benchmark.chip, planned.global, planned.assignment,
+                         planned.detail, benchmark.config);
+  const auto chains = nlohmann::json::parse(session.chains()).at("chains");
+  struct Step {
+    std::uint32_t chain = 0;
+    std::size_t step = 0;
+    std::vector<std::size_t> options;
+  };
+  std::vector<Step> steps;
+  for (std::uint32_t chain = 0; chain < chains.size(); ++chain) {
+    const auto options =
+        chains.at(chain).at("options").get<std::vector<std::size_t>>();
+    for (std::size_t step = 0; step < chains.at(chain).at("edges").size();
+         ++step) {
+      steps.push_back({.chain = chain, .step = step, .options = options});
+    }
+  }
+  ASSERT_GT(steps.size(), chains.size());
+
+  std::vector<std::string> forward;
+  forward.reserve(steps.size());
+  for (const auto& [chain, step, options] : steps) {
+    forward.push_back(session.stepCheck(chain, step, options));
+  }
+  for (std::size_t at = steps.size(); at-- > 0;) {
+    const auto& [chain, step, options] = steps[at];
+    EXPECT_EQ(session.stepCheck(chain, step, options), forward[at])
+        << "chain " << chain << " step " << step;
+  }
+}
+
 /// The index asks for what every phase came to: one record per phase, in
 /// the order the phases run, with the wires and the fails counted.
 TEST(FinalRouter, RecordsWhatEveryPhaseCameToForTheIndex) {

@@ -14743,8 +14743,27 @@ public:
     std::vector<std::uint32_t> objectOfGroup(static_cast<std::size_t>(maxGroup) + 1,
                                             NO_OWNER);
     std::vector<std::uint32_t> slotOfLabel(walls.list.size(), NO_OWNER);
-    std::vector<grid::CdtObject> objects;
-    std::vector<std::vector<std::uint32_t>> labelsOf;
+    // The objects and the labels of each in the buffers of the passes
+    // before, which keep their capacity: a pass collects some hundred
+    // thousand cells, and fresh vectors would grow to hold them every time.
+    auto& objects = cdtObjects_;
+    auto& labelsOf = cdtLabelsOf_;
+    std::size_t taken = 0;
+    const auto newObject = [&] {
+      if (taken == objects.size()) {
+        objects.emplace_back();
+        labelsOf.emplace_back();
+      } else {
+        auto& object = objects[taken];
+        object.key = 0;
+        object.walls.clear();
+        object.cuts.clear();
+        object.cells.clear();
+        object.wallOf.clear();
+        labelsOf[taken].clear();
+      }
+      return static_cast<std::uint32_t>(taken++);
+    };
     const auto& words = walls.drawn.words();
     const auto& wallWords = walls.mask.words();
     // The label of the last cell taken, its object and its wall within the
@@ -14769,9 +14788,7 @@ public:
         const auto group = groupOf(label);
         auto& index = objectOfGroup[group];
         if (index == NO_OWNER) {
-          index = static_cast<std::uint32_t>(objects.size());
-          objects.emplace_back();
-          labelsOf.emplace_back();
+          index = newObject();
         }
         auto& object = objects[index];
         auto& slot = slotOfLabel[label];
@@ -14797,8 +14814,8 @@ public:
     cdtWorldLaps_[0] += std::chrono::duration<double>(collected - began).count();
     // The key: the names of the walls, in their local order, and the cells.
     std::vector<std::uint32_t> ids;
-    ids.reserve(objects.size());
-    for (std::size_t k = 0; k < objects.size(); ++k) {
+    ids.reserve(taken);
+    for (std::size_t k = 0; k < taken; ++k) {
       auto& object = objects[k];
       std::uint64_t key = 0xcbf29ce484222325ULL;
       const auto mix = [&key](const std::uint64_t value) {
@@ -14921,6 +14938,10 @@ public:
   /// from the nearest cached one inserts a few.
   static constexpr std::size_t CDT_WORLD_CACHE = 64;
   mutable std::unique_ptr<grid::CdtWorld> cdtWorld_;
+  /// The objects of the last pass of `worldGatesOf` and the labels of each,
+  /// kept for their buffers; the first `taken` of a pass are its own.
+  mutable std::vector<grid::CdtObject> cdtObjects_;
+  mutable std::vector<std::vector<std::uint32_t>> cdtLabelsOf_;
   /// Why the world refused passes (`worldGatesOf` threw), by message.
   mutable std::map<std::string, std::uint64_t> cdtWorldErrors_;
   mutable double cdtWorldSeconds_ = 0.0;
