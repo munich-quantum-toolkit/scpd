@@ -41,6 +41,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <map>
@@ -2670,6 +2671,135 @@ TEST(CouplerSession, ACheckKeepsNothingOfTheChecksBefore) {
 
   EXPECT_EQ(nlohmann::json::parse(checked.insertionCheck()),
             nlohmann::json::parse(unchecked.insertionCheck()));
+}
+
+/// An environment variable set for the life of a test and put back as it
+/// was after it.
+class ScopedVariable {
+public:
+  ScopedVariable(const char* name, const char* value) : name_(name) {
+    if (const char* was = std::getenv(name); was != nullptr) {
+      previous_ = was;
+    }
+    set(value);
+  }
+  ScopedVariable(const ScopedVariable&) = delete;
+  ScopedVariable& operator=(const ScopedVariable&) = delete;
+  ScopedVariable(ScopedVariable&&) = delete;
+  ScopedVariable& operator=(ScopedVariable&&) = delete;
+  ~ScopedVariable() {
+    if (previous_.has_value()) {
+      set(previous_->c_str());
+      return;
+    }
+#ifdef _WIN32
+    _putenv_s(name_, "");
+#else
+    unsetenv(name_); // NOLINT(misc-include-cleaner)
+#endif
+  }
+
+private:
+  void set(const char* value) const {
+#ifdef _WIN32
+    _putenv_s(name_, value);
+#else
+    setenv(name_, value, 1); // NOLINT(misc-include-cleaner)
+#endif
+  }
+
+  const char* name_;
+  std::optional<std::string> previous_;
+};
+
+/// Under `MQT_SCPD_CDT_REPLAY` the first pass of a process over the CDT
+/// world writes the world's inputs to the file the variable names, then
+/// every object the process adds and every pass, as the replay benchmark
+/// (`CdtWorld.DISABLED_Replay`) reads them: the grid, its static walls and
+/// the options of the gates; per object its walls and cells; per pass the
+/// objects it stands on, all added before it, and the gates it gave.
+TEST(CouplerSession, WritesTheReplayOfItsCdtWorldPasses) {
+  auto benchmark = fourQubit();
+  finalParamsOf(benchmark).capacity_check = false;
+  const auto planned = plan(benchmark);
+  const auto path = testing::TempDir() + "final-router-cdt-replay.bin";
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  {
+    const ScopedVariable replay("MQT_SCPD_CDT_REPLAY", path.c_str());
+    CouplerSession session(benchmark.chip, planned.global, planned.assignment,
+                           planned.detail, benchmark.config);
+    const auto graph =
+        nlohmann::json::parse(session.insertionCheck()).at("graph");
+    width = graph.at("width").get<std::uint32_t>();
+    height = graph.at("height").get<std::uint32_t>();
+  }
+
+  std::ifstream in(path, std::ios::binary);
+  ASSERT_TRUE(in) << path;
+  const auto get = [&in]<class T>(T /*kind*/) {
+    T value{};
+    in.read(reinterpret_cast<char*>(&value), sizeof(T));
+    return value;
+  };
+  const auto skip = [&in](const std::uint64_t bytes) {
+    in.seekg(static_cast<std::streamoff>(bytes), std::ios::cur);
+  };
+  std::array<char, 4> magic{};
+  in.read(magic.data(), magic.size());
+  EXPECT_EQ(std::string_view(magic.data(), magic.size()), "CDTR");
+  EXPECT_EQ(get(std::uint32_t{}), 1U);
+  EXPECT_EQ(get(std::uint32_t{}), width);
+  EXPECT_EQ(get(std::uint32_t{}), height);
+  const auto cells = static_cast<std::uint64_t>(width) * height;
+  const auto words = get(std::uint64_t{});
+  EXPECT_EQ(words, (cells + 63) / 64);
+  skip((words * sizeof(std::uint64_t)) + (cells * sizeof(std::uint32_t)));
+  // The border and the artwork, neither of which cuts the chambers.
+  ASSERT_EQ(get(std::uint32_t{}), 2U);
+  for (std::uint32_t wall = 0; wall < 2; ++wall) {
+    EXPECT_EQ(get(std::uint32_t{}), wall);
+    EXPECT_EQ(get(std::uint8_t{}), 1U);
+    EXPECT_EQ(get(std::uint8_t{}), 0U);
+    EXPECT_EQ(get(std::uint8_t{}), 0U);
+  }
+  EXPECT_GT(get(double{}), 0.0);
+  skip(sizeof(std::uint32_t) + sizeof(double) + sizeof(std::uint32_t) +
+       (2 * sizeof(double)));
+  std::uint32_t objects = 0;
+  std::uint32_t passes = 0;
+  std::uint32_t gated = 0;
+  while (in.peek() != std::ifstream::traits_type::eof()) {
+    const auto record = get(std::uint8_t{});
+    ASSERT_TRUE(in);
+    if (record == 1) {
+      ++objects;
+      static_cast<void>(get(std::uint64_t{}));
+      const auto walls = get(std::uint32_t{});
+      skip(static_cast<std::uint64_t>(walls) * (sizeof(std::uint32_t) + 3));
+      const auto taken = get(std::uint64_t{});
+      EXPECT_GT(taken, 0U);
+      skip(taken * (sizeof(std::uint64_t) + sizeof(std::uint32_t)));
+    } else if (record == 2) {
+      ++passes;
+      static_cast<void>(get(std::uint32_t{}));
+      const auto count = get(std::uint32_t{});
+      EXPECT_GT(count, 0U);
+      for (std::uint32_t at = 0; at < count; ++at) {
+        EXPECT_LT(get(std::uint32_t{}), objects);
+      }
+    } else {
+      ASSERT_EQ(record, 3U);
+      ++gated;
+      static_cast<void>(get(std::uint32_t{}));
+    }
+    ASSERT_TRUE(in);
+  }
+  EXPECT_GT(objects, 0U);
+  EXPECT_GE(passes, 1U);
+  EXPECT_EQ(gated, passes);
+  in.close();
+  std::remove(path.c_str());
 }
 
 /// The slot of a terminal edge's run is closed at its mouth, at both ends

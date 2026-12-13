@@ -14636,6 +14636,40 @@ public:
     }
   }
 
+  /// The static walls of the world of `worldGatesOf`, the border and the
+  /// artwork (the walls 0 and 1 of `baseWalls`), none of which cuts the
+  /// chambers, and the options of the world's gates.
+  struct CdtWorldSetup {
+    std::array<grid::CdtWall, 2> statics{
+        grid::CdtWall{.group = 0, .fixed = true},
+        grid::CdtWall{.group = 1, .fixed = true}};
+    std::array<std::uint8_t, 2> cuts{0, 0};
+    grid::CdtGateOptions options;
+  };
+
+  [[nodiscard]] CdtWorldSetup cdtWorldSetup() const {
+    return {.options = {
+                .clearance = static_cast<double>(tuning_.clearance),
+                .widest = tuning_.bottleneckWires,
+                .margin = tuning_.capacityMargin,
+                .marginFrom = static_cast<std::uint32_t>(
+                    std::max<std::int64_t>(tuning_.capacityMarginFromWires, 0)),
+                .canonical = true}};
+  }
+
+  /// The world of `worldGatesOf`, built on first use: the triangulation of
+  /// the border and the artwork.
+  grid::CdtWorld& cdtWorld() const {
+    if (!cdtWorld_) {
+      const auto& base = baseWalls();
+      const auto [statics, cuts, options] = cdtWorldSetup();
+      cdtWorld_ = std::make_unique<grid::CdtWorld>(
+          scene_.router.width, scene_.router.height, base.mask, base.of,
+          statics, 0, options, cuts, CDT_WORLD_CACHE);
+    }
+    return *cdtWorld_;
+  }
+
   /// **The gates of a pass from the CDT world** (`capacity_cdt_world`). The
   /// world holds the triangulation of the border and the artwork, built
   /// once; every other wall a pass draws is an object of it: the walls of
@@ -14657,27 +14691,17 @@ public:
     const auto fixedOf = [](const Wall& wall) {
       return wall.kind == WallKind::Border || wall.kind == WallKind::Artwork;
     };
-    if (!cdtWorld_) {
-      const auto& base = baseWalls();
-      const std::array<grid::CdtWall, 2> statics{
-          grid::CdtWall{.group = 0, .fixed = true},
-          grid::CdtWall{.group = 1, .fixed = true}};
-      const std::array<std::uint8_t, 2> cuts{0, 0};
-      const grid::CdtGateOptions options{
-          .clearance = static_cast<double>(tuning_.clearance),
-          .widest = tuning_.bottleneckWires,
-          .margin = tuning_.capacityMargin,
-          .marginFrom = static_cast<std::uint32_t>(
-              std::max<std::int64_t>(tuning_.capacityMarginFromWires, 0)),
-          .canonical = true};
-      cdtWorld_ = std::make_unique<grid::CdtWorld>(
-          scene_.router.width, scene_.router.height, base.mask, base.of,
-          statics, 0, options, cuts, CDT_WORLD_CACHE);
-      // MQT_SCPD_CDT_REPLAY=<file>: the world's inputs, every object as it
-      // is added and the objects of every pass, for the replay benchmark
-      // (`CdtWorld.DISABLED_Replay` in test/grid/test_cdt_replay.cpp).
+    static_cast<void>(cdtWorld());
+    // MQT_SCPD_CDT_REPLAY=<file>: the world's inputs, every object as it is
+    // added and the objects of every pass, for the replay benchmark
+    // (`CdtWorld.DISABLED_Replay` in test/grid/test_cdt_replay.cpp). The
+    // first pass of a process opens the file.
+    if (!cdtReplayAsked_) {
+      cdtReplayAsked_ = true;
       if (const char* path = std::getenv("MQT_SCPD_CDT_REPLAY");
           path != nullptr && *path != '\0') {
+        const auto& base = baseWalls();
+        const auto [statics, cuts, options] = cdtWorldSetup();
         cdtReplay_.open(path, std::ios::binary | std::ios::trunc);
         if (cdtReplay_) {
           cdtReplayPut(std::string_view{"CDTR"});
@@ -14878,6 +14902,8 @@ public:
   /// The replay file of `MQT_SCPD_CDT_REPLAY`, and a raw little-endian write
   /// into it.
   mutable std::ofstream cdtReplay_;
+  /// Whether a pass of this process has looked for `MQT_SCPD_CDT_REPLAY`.
+  mutable bool cdtReplayAsked_ = false;
   template <class T> void cdtReplayPut(const T& value) const {
     if constexpr (std::is_same_v<T, std::string_view>) {
       cdtReplay_.write(value.data(), static_cast<std::streamsize>(value.size()));
@@ -21730,6 +21756,14 @@ public:
                : std::string{}));
       return 1;
     };
+    // The tasks of the checked chains share what their capacity passes
+    // start from.
+    for (std::uint32_t chain = 0; chain < chains_.size(); ++chain) {
+      if (checksChain(chain)) {
+        prepareCapacityPasses();
+        break;
+      }
+    }
     for (const auto solved : solveChains(wires, solve, true)) {
       settled += solved;
     }
@@ -22773,6 +22807,29 @@ public:
     spareWallMask_ = std::move(pass.walls.mask);
     spareWallOf_ = std::move(pass.walls.of);
     spareChambers_ = std::move(pass.chambers);
+  }
+
+  /// Builds what the first capacity pass of a process builds for the passes
+  /// after it: the base walls, the CDT world of `worldGatesOf` and the wall
+  /// labels to reuse (`giveBack`). Called before the tasks fork, so that the
+  /// tasks share them. A world that fails to build is left to the passes,
+  /// which fall back as `gatesOf` says.
+  void prepareCapacityPasses() const {
+    const auto& base = baseWalls();
+    if (tuning_.capacityCdt && tuning_.capacityCdtWorld) {
+      try {
+        static_cast<void>(cdtWorld());
+      } catch (const std::exception&) {
+        // Each pass tries again and counts its fallback.
+      }
+    }
+    if (spareWallOf_.empty()) {
+      spareWallOf_ = base.of;
+      spareWallDrawn_ =
+          grid::BitGrid(scene_.router.width, scene_.router.height);
+      spareWallMask_ = base.mask;
+      spareWallClean_ = true;
+    }
   }
 
   /// The graph every check of `capacityVerdictOf` fills (`fillSlotGraph`),
