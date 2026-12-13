@@ -130,14 +130,15 @@ BitGrid noise(const std::uint32_t width, const std::uint32_t height,
   return closed;
 }
 
-/// A grid closed but for a band of 1 to 9 cells to either side of a line at
-/// a random slant, with a few cells closed inside the band.
+/// A grid closed but for a band of `narrowest` to `widest` cells to either
+/// side of a line at a random slant, with a few cells closed inside the band.
 BitGrid slantedBand(const std::uint32_t width, const std::uint32_t height,
-                    std::mt19937& random) {
+                    std::mt19937& random, const int narrowest = 1,
+                    const int widest = 9) {
   BitGrid closed(width, height, true);
   std::uniform_real_distribution<double> slope(-3.0, 3.0);
   std::uniform_real_distribution<double> offset(0.0, height);
-  std::uniform_int_distribution<int> half(1, 9);
+  std::uniform_int_distribution<int> half(narrowest, widest);
   std::bernoulli_distribution speck(0.02);
   const auto rise = slope(random);
   const auto start = offset(random);
@@ -148,6 +149,32 @@ BitGrid slantedBand(const std::uint32_t width, const std::uint32_t height,
       const auto distance = std::abs((rise * x) - y + start) / length;
       if (distance <= reach && !speck(random)) {
         closed.setCell(x, y, false);
+      }
+    }
+  }
+  return closed;
+}
+
+/// An open grid with `count` straight walls of random lengths, each along a
+/// row or along a column, which cut it into rooms of many shapes.
+BitGrid straightWalls(const std::uint32_t width, const std::uint32_t height,
+                      const int count, std::mt19937& random) {
+  BitGrid closed(width, height);
+  std::uniform_int_distribution<std::uint32_t> column(0, width - 1);
+  std::uniform_int_distribution<std::uint32_t> row(0, height - 1);
+  std::bernoulli_distribution along(0.5);
+  for (int wall = 0; wall < count; ++wall) {
+    const auto x = column(random);
+    const auto y = row(random);
+    if (along(random)) {
+      const auto end = std::min(width, x + 1 + column(random));
+      for (auto at = x; at < end; ++at) {
+        closed.setCell(at, y, true);
+      }
+    } else {
+      const auto end = std::min(height, y + 1 + row(random));
+      for (auto at = y; at < end; ++at) {
+        closed.setCell(x, at, true);
       }
     }
   }
@@ -206,6 +233,34 @@ TEST(RoomPrice, GivesThePricesOfPassesOverEveryCellOfTheBox) {
       ASSERT_EQ(prices.values(), pricesOfWholeBox(closed, box, price, price))
           << width << " by " << height << ", round " << round;
     }
+  }
+}
+
+/// Rooms whose rows hold hundreds of open cells, with a few closed cells
+/// among them, as the band of a long wire has, or with long walls across
+/// them.
+TEST(RoomPrice, GivesThePricesOfPassesOverEveryCellOfAWideRoom) {
+  std::mt19937 random(20261213);
+  RoomFields fields;
+  constexpr std::uint32_t WIDTH = 420;
+  constexpr std::uint32_t HEIGHT = 130;
+  PriceGrid prices(WIDTH, HEIGHT, 0);
+  for (int round = 0; round < 48; ++round) {
+    const auto closed =
+        round % 3 == 0 ? slantedBand(WIDTH, HEIGHT, random, 10, 60)
+        : round % 3 == 1
+            ? noise(WIDTH, HEIGHT, 0.01, random)
+            : straightWalls(WIDTH, HEIGHT, 4 + (round % 12), random);
+    const auto box =
+        round % 4 == 0
+            ? Box{.minX = 0, .minY = 0, .maxX = WIDTH - 1, .maxY = HEIGHT - 1}
+            : randomBox(WIDTH, HEIGHT, WIDTH, random);
+    const std::uint8_t price = round % 2 == 0 ? 255 : 14;
+    prices.fill(price);
+    priceRoom(closed, box.minX, box.minY, box.maxX, box.maxY, price, fields,
+              prices);
+    ASSERT_EQ(prices.values(), pricesOfWholeBox(closed, box, price, price))
+        << "round " << round;
   }
 }
 

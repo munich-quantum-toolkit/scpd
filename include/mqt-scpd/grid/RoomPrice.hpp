@@ -27,7 +27,9 @@ struct RoomFields {
   /// hold the values of the last call.
   std::vector<std::int32_t> wall;
   std::vector<std::int32_t> middle;
-  /// Per column, one more than the least of three cells of the row before.
+  /// Per column, what a chamfer pass gives a cell before the cell beside it:
+  /// the least of its own value and one more than each of the three cells
+  /// of the row before, or its own value at a wall of the middle distance.
   std::vector<std::int32_t> least;
   /// Per row of the box, its first and its last open cell inside the
   /// border.
