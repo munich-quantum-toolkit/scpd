@@ -410,12 +410,13 @@ void labelChambers(const BitGrid& blocked,
   spans.clear();
   spanRows.assign(rowStart.size(), 0);
   for (std::int64_t y = 0; y < height; ++y) {
-    spanRows[y] = spans.size();
-    for (auto index = rowStart[y]; index < rowStart[y + 1]; ++index) {
+    const auto at = static_cast<std::size_t>(y);
+    spanRows[at] = spans.size();
+    for (auto index = rowStart[at]; index < rowStart[at + 1]; ++index) {
       const auto& run = runs[index];
       const auto from = static_cast<std::uint32_t>(run.from);
       const auto to = static_cast<std::uint32_t>(run.to);
-      if (spans.size() > spanRows[y] && spans.back().to + 1 == from &&
+      if (spans.size() > spanRows[at] && spans.back().to + 1 == from &&
           spans.back().chamber == labelOf[index]) {
         spans.back().to = to;
       } else {
@@ -423,19 +424,21 @@ void labelChambers(const BitGrid& blocked,
       }
     }
   }
-  spanRows[height] = spans.size();
+  spanRows[static_cast<std::size_t>(height)] = spans.size();
   std::size_t written = 0;
   for (std::int64_t y = 0; y < height; ++y) {
-    const auto first = spans.begin() + static_cast<std::ptrdiff_t>(spanRows[y]);
+    const auto at = static_cast<std::size_t>(y);
+    const auto first =
+        spans.begin() + static_cast<std::ptrdiff_t>(spanRows[at]);
     const auto last =
-        spans.begin() + static_cast<std::ptrdiff_t>(spanRows[y + 1]);
+        spans.begin() + static_cast<std::ptrdiff_t>(spanRows[at + 1]);
     auto* row = chambers.of.data() + (y * width);
     if (known) {
       const auto before = cache->spans.cbegin() +
-                          static_cast<std::ptrdiff_t>(cache->spanRows[y]);
+                          static_cast<std::ptrdiff_t>(cache->spanRows[at]);
       const auto beforeLast =
           cache->spans.cbegin() +
-          static_cast<std::ptrdiff_t>(cache->spanRows[y + 1]);
+          static_cast<std::ptrdiff_t>(cache->spanRows[at + 1]);
       if (std::equal(first, last, before, beforeLast)) {
         continue;
       }

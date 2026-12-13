@@ -1406,8 +1406,8 @@ cellsByRow(const std::vector<std::array<std::int64_t, 2>>& cells) {
       cells, {},
       [](const std::array<std::int64_t, 2>& cell) { return cell[1]; });
   const auto low = lowest[1];
-  const auto rows = static_cast<std::uint64_t>(highest[1] - low) + 1;
-  if (rows > 4 * static_cast<std::uint64_t>(cells.size())) {
+  const auto rows = static_cast<std::size_t>(highest[1] - low) + 1;
+  if (rows > 4 * cells.size()) {
     auto sorted = cells;
     std::ranges::stable_sort(
         sorted, {},
@@ -1415,7 +1415,7 @@ cellsByRow(const std::vector<std::array<std::int64_t, 2>>& cells) {
     return sorted;
   }
   // Where each row starts in the output.
-  std::vector<std::size_t> start(static_cast<std::size_t>(rows) + 1, 0);
+  std::vector<std::size_t> start(rows + 1, 0);
   for (const auto& cell : cells) {
     ++start[static_cast<std::size_t>(cell[1] - low) + 1];
   }

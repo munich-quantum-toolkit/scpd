@@ -14678,8 +14678,8 @@ public:
   /// chambers, and the options of the world's gates.
   struct CdtWorldSetup {
     std::array<grid::CdtWall, 2> statics{
-        grid::CdtWall{.group = 0, .fixed = true},
-        grid::CdtWall{.group = 1, .fixed = true}};
+        grid::CdtWall{.group = 0, .fixed = true, .splits = {}},
+        grid::CdtWall{.group = 1, .fixed = true, .splits = {}}};
     std::array<std::uint8_t, 2> cuts{0, 0};
     grid::CdtGateOptions options;
   };
@@ -16444,16 +16444,17 @@ public:
                  BuiltPad>
             builtPads;
         const auto buildPad =
-            [&](const bool second, const bool port, const Heading offset,
+            [&](const bool secondPad, const bool port, const Heading offset,
                 const std::int64_t moveX, const std::int64_t moveY,
                 std::string& why) -> const std::optional<CouplerOption>& {
           const auto [found, fresh] =
-              builtPads.try_emplace({second, port, offset, moveX, moveY});
+              builtPads.try_emplace({secondPad, port, offset, moveX, moveY});
           auto& pad = found->second;
           if (fresh) {
-            pad.option = makeOption(
-                second ? resonatorB : resonatorA, second ? spotB : spotA, port,
-                0, false, offset, &pad.why, moveX, moveY, nullptr, false, true);
+            pad.option =
+                makeOption(secondPad ? resonatorB : resonatorA,
+                           secondPad ? spotB : spotA, port, 0, false, offset,
+                           &pad.why, moveX, moveY, nullptr, false, true);
           }
           if (!pad.option.has_value()) {
             why = pad.why;
@@ -22082,7 +22083,8 @@ public:
           const std::vector<const Path*>* ways = nullptr,
           const std::size_t standing = std::numeric_limits<std::size_t>::max(),
           const std::size_t first = 0) const {
-    InsertionState state{.wires = wires};
+    InsertionState state{
+        .wires = wires, .edges = {}, .placed = {}, .options = {}};
     standChains(state, wires, in, chain, options, ways, standing, first);
     return state;
   }
@@ -22493,7 +22495,8 @@ public:
               const std::vector<std::size_t>& options,
               const std::vector<const Path*>& ways, const std::size_t standing,
               const std::size_t first = 0) const {
-    InsertionState state{.wires = wires};
+    InsertionState state{
+        .wires = wires, .edges = {}, .placed = {}, .options = {}};
     standStep(state, wires, settled, chain, options, ways, standing, first);
     return state;
   }
@@ -30835,13 +30838,13 @@ private:
     // the middle of a row crosses an edge when it lies at or above one end of
     // the edge and below the other. The rows of an edge are taken one wider
     // on either side, and the test of the crossing decides.
-    struct Edge {
+    struct PolygonEdge {
       std::pair<double, double> from;
       std::pair<double, double> to;
       std::int64_t first = 0;
       std::int64_t last = 0;
     };
-    std::vector<Edge> edges;
+    std::vector<PolygonEdge> edges;
     edges.reserve(polygon.size());
     for (std::size_t i = 0, j = polygon.size() - 1; i < polygon.size();
          j = i++) {
@@ -30856,7 +30859,7 @@ private:
            .first = static_cast<std::int64_t>(std::floor(low - 0.5)),
            .last = static_cast<std::int64_t>(std::ceil(high - 0.5))});
     }
-    std::ranges::sort(edges, {}, &Edge::first);
+    std::ranges::sort(edges, {}, &PolygonEdge::first);
     std::vector<std::size_t> active;
     std::size_t entering = 0;
     std::vector<double> crossings;
