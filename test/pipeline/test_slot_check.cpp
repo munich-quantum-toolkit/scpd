@@ -905,6 +905,34 @@ TEST(SlotCheck, AFanWithAPortSlotBetweenItsGatesStaysApart) {
   EXPECT_FALSE(edgeNamed(checked, "g0").is_null());
 }
 
+/// The port slots of a graph may come in any order: the slot at (25, 6),
+/// between g0 and g1, keeps g0 apart whether it comes first, among slots of
+/// rows above and below it, or among many slots of the rows outside the fan.
+TEST(SlotCheck, AFanFindsItsPortSlotInAnyOrderOfTheSlots) {
+  json crowded = json::array();
+  for (int x = 0; x < 10; ++x) {
+    crowded.push_back({x, 35});
+    crowded.push_back({59 - x, 2});
+  }
+  crowded.insert(crowded.begin() + 7, json::array({25, 6}));
+  crowded.push_back({50, 12});
+  for (const auto& slots :
+       {json{{25, 6}, {10, 35}, {50, 12}, {25, 2}},
+        json{{10, 35}, {50, 12}, {50, 6}, {25, 6}, {25, 2}}, crowded}) {
+    auto graph = json::parse(fanText(fanChip(12), true));
+    graph["slots"] = slots;
+
+    const auto checked = json::parse(slotCheck(graph.dump()).graph);
+
+    std::vector<std::string> merged;
+    for (const auto& gate : checked.at("mergedGates")) {
+      merged.push_back(gate.at("name"));
+    }
+    EXPECT_EQ(merged, std::vector<std::string>{"g2"}) << slots;
+    EXPECT_FALSE(edgeNamed(checked, "g0").is_null()) << slots;
+  }
+}
+
 /// Port slots outside the rooms between the gates of a fan part nothing:
 /// here on the rows above and below the fan, and on a row of the fan right
 /// of g2.

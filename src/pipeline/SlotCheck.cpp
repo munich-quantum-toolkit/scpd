@@ -1385,6 +1385,40 @@ void forEachCrossing(const double y, const std::vector<Point>& polygon,
   return inside;
 }
 
+/// Cells (x, y) in the order of their rows, the order within a row kept: a
+/// counting sort over the rows the cells span, which costs a pass over the
+/// cells and one over the rows. Cells that span more rows than four per
+/// cell are sorted by comparison instead.
+[[nodiscard]] std::vector<std::array<std::int64_t, 2>>
+cellsByRow(const std::vector<std::array<std::int64_t, 2>>& cells) {
+  if (cells.empty()) {
+    return {};
+  }
+  const auto [lowest, highest] = std::ranges::minmax(
+      cells, {},
+      [](const std::array<std::int64_t, 2>& cell) { return cell[1]; });
+  const auto low = lowest[1];
+  const auto rows = static_cast<std::uint64_t>(highest[1] - low) + 1;
+  if (rows > 4 * static_cast<std::uint64_t>(cells.size())) {
+    auto sorted = cells;
+    std::ranges::stable_sort(
+        sorted, {},
+        [](const std::array<std::int64_t, 2>& cell) { return cell[1]; });
+    return sorted;
+  }
+  // Where each row starts in the output.
+  std::vector<std::size_t> start(static_cast<std::size_t>(rows) + 1, 0);
+  for (const auto& cell : cells) {
+    ++start[static_cast<std::size_t>(cell[1] - low) + 1];
+  }
+  std::partial_sum(start.begin(), start.end(), start.begin());
+  std::vector<std::array<std::int64_t, 2>> sorted(cells.size());
+  for (const auto& cell : cells) {
+    sorted[start[static_cast<std::size_t>(cell[1] - low)]++] = cell;
+  }
+  return sorted;
+}
+
 /// The chamber beside a slot on one side: the first chamber cell from the
 /// crossing reach on out, along the unit normal (nx, ny).
 [[nodiscard]] std::optional<
@@ -4923,8 +4957,7 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
   const auto rowOf = [](const std::array<std::int64_t, 2>& slot) {
     return slot[1];
   };
-  auto portSlotsByRow = graph_.portSlots;
-  std::ranges::sort(portSlotsByRow, {}, rowOf);
+  const auto portSlotsByRow = cellsByRow(graph_.portSlots);
   const auto clean = [&](const Gate& g, const Gate& h,
                          const std::array<std::size_t, 2>& apex) {
     const auto& a = g.at[apex[0]];
