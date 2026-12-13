@@ -490,11 +490,20 @@ releases may include breaking changes.
   reads (`grid::forEachRunNear`). The room price runs its passes a row at a time
   and keeps its distances over the box alone, in 16 bits where they fit. The
   room of a wire is charged along runs of cells (`grid::DiscCover`), each cell
-  once, without a stamp per cell. On one thread the Final stage of 9q goes from
-  39.7 s to 8.5 s, 17q from 44.1 s to 11.8 s, 21q from 148.8 s to 33.9 s, 33q
-  from 187 s to 61.2 s, 45q from 419 s to 136 s, 57q from 473 s to 152 s and 69q
-  from 1327 s to 442 s, with the same output byte for byte on every one of them
-  ([#XXX]) ([**@FeldmeierMichael**])
+  once, without a stamp per cell. The coupler insertion builds the base walls
+  and the CDT world of its capacity passes once, before the chain tasks fork, so
+  that the tasks share them; the CDT world passes keep their object buffers from
+  pass to pass, and a pass puts back only the words of the wall mask that the
+  pass before drew. The test for a feedline wall near a port reads only the
+  drawn cells, 64 at a time, and the raster view of the slot check reads the
+  walls of 64 cells at once from its wall mask; a fan check sorts its port slots
+  by row with a counting sort. `routing::renderedLength` walks a path once and
+  keeps the lengths of its steps, so a step it has measured before costs no call
+  to `std::hypot`. On one thread the Final stage of 9q goes from 39.7 s to 8.5
+  s, 17q from 44.1 s to 11.8 s, 21q from 148.8 s to 33.9 s, 33q from 187 s to
+  61.2 s, 45q from 419 s to 136 s, 57q from 473 s to 152 s and 69q from 1327 s
+  to 442 s, with the same output byte for byte on every one of them ([#XXX])
+  ([**@FeldmeierMichael**])
 - ⚡ Add `[stages.final] refinement_band_margin`, `1` by default: after a wire's
   first refinement search of a pass, a refinement round searches the wire within
   twice its last move plus the margin, in wire spacings, and in the whole band
