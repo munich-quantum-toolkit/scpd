@@ -19,18 +19,25 @@
 
 namespace mqt::scpd::grid {
 
-/// The memory of `priceRoom`. A call sizes it to its grid, so a later call
-/// on a grid of the same size allocates nothing.
+/// The memory of `priceRoom`. A call sizes it to its box, so a later call
+/// on a box no larger allocates nothing.
 struct RoomFields {
-  /// Per cell of the grid, the distance to the nearest wall and the
-  /// distance to the middle of the room. Only the cells of the last box
-  /// hold the values of the last call.
-  std::vector<std::int32_t> wall;
-  std::vector<std::int32_t> middle;
-  /// Per column, what a chamfer pass gives a cell before the cell beside it:
-  /// the least of its own value and one more than each of the three cells
-  /// of the row before, or its own value at a wall of the middle distance.
-  std::vector<std::int32_t> least;
+  /// The distances of a box, in one type.
+  template <typename Distance> struct Fields {
+    /// Per cell of the box, row by row, the distance to the nearest wall
+    /// and the distance to the middle of the room.
+    std::vector<Distance> wall;
+    std::vector<Distance> middle;
+    /// Per column of the box, what a chamfer pass gives a cell before the
+    /// cell beside it: the least of its own value and one more than each of
+    /// the three cells of the row before, or its own value at a wall of the
+    /// middle distance.
+    std::vector<Distance> least;
+  };
+  /// The distances in 16 bits, which hold every distance of a box that is
+  /// not very long, and in 32 bits for the rest.
+  Fields<std::uint16_t> narrow;
+  Fields<std::int32_t> wide;
   /// Per row of the box, its first and its last open cell inside the
   /// border.
   std::vector<std::int64_t> first;

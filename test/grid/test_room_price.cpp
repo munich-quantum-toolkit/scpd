@@ -264,6 +264,23 @@ TEST(RoomPrice, GivesThePricesOfPassesOverEveryCellOfAWideRoom) {
   }
 }
 
+/// Boxes of seven rows as long as a grid row: the passes count the distances
+/// of such a box in 16 bits up to 32485 columns and in 32 bits past that.
+TEST(RoomPrice, GivesThePricesOfPassesOverEveryCellOfAVeryLongBox) {
+  std::mt19937 random(20261215);
+  RoomFields fields;
+  constexpr std::uint32_t HEIGHT = 7;
+  for (const std::uint32_t width : {32485U, 32486U}) {
+    const auto closed = noise(width, HEIGHT, 0.05, random);
+    const Box box{.minX = 0, .minY = 0, .maxX = width - 1, .maxY = HEIGHT - 1};
+    PriceGrid prices(width, HEIGHT, 200);
+    priceRoom(closed, box.minX, box.minY, box.maxX, box.maxY, 200, fields,
+              prices);
+    ASSERT_EQ(prices.values(), pricesOfWholeBox(closed, box, 200, 200))
+        << "width " << width;
+  }
+}
+
 TEST(RoomPrice, KeepsThePricesOfWallsAndOfCellsOutsideTheBox) {
   std::mt19937 random(7);
   const auto closed = noise(90, 50, 0.3, random);
@@ -309,6 +326,13 @@ TEST(RoomPrice, ABoxWithoutAnOpenCellChangesNothing) {
   priceRoom(closed, 0, 0, 19, 19, 9, fields, prices);
   // An empty box is no error either.
   priceRoom(closed, 5, 5, 4, 4, 9, fields, prices);
+  // A box one or two cells wide or high has no cell inside its border, on
+  // an open grid too.
+  const BitGrid open(20, 20);
+  for (const auto [maxX, maxY] : {std::pair{5, 19}, std::pair{6, 19},
+                                  std::pair{19, 5}, std::pair{19, 6}}) {
+    priceRoom(open, 5, 5, maxX, maxY, 9, fields, prices);
+  }
   EXPECT_TRUE(std::ranges::all_of(
       prices.values(), [](const std::uint16_t v) { return v == 9; }));
 }

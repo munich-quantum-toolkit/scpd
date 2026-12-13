@@ -24,72 +24,61 @@
 
 namespace mqt::scpd::grid {
 
-void priceRoom(const BitGrid& closed, const std::int64_t minX,
-               const std::int64_t minY, const std::int64_t maxX,
-               const std::int64_t maxY, const std::uint8_t price,
-               RoomFields& fields, PriceGrid& prices) {
-  if (minX > maxX || minY > maxY) {
-    return;
-  }
+namespace {
+
+/// The distance a cell no pass reaches holds in a field of `Distance`, and
+/// a value above it, which no cell takes.
+template <typename Distance> struct Limits;
+
+template <> struct Limits<std::uint16_t> {
+  static constexpr std::uint16_t FAR = 65000;
+  static constexpr std::uint16_t NONE = 65500;
+};
+
+template <> struct Limits<std::int32_t> {
+  static constexpr std::int32_t FAR = 1000000;
+  static constexpr std::int32_t NONE = 2 * FAR;
+};
+
+/// A box of the grid, both corners included.
+struct Box {
+  std::int64_t minX;
+  std::int64_t minY;
+  std::int64_t maxX;
+  std::int64_t maxY;
+};
+
+/// The passes of `priceRoom` over a box with an open cell inside its border,
+/// in fields of `Distance`. `first` and `last` hold the first and the last
+/// open cell of each row of the box, the last before the first in a row
+/// without one.
+template <typename Distance>
+void pricePasses(const BitGrid& closed, const Box& box,
+                 const std::uint8_t price, RoomFields::Fields<Distance>& fields,
+                 const std::vector<std::int64_t>& first,
+                 const std::vector<std::int64_t>& last, PriceGrid& prices) {
+  constexpr Distance FAR = Limits<Distance>::FAR;
+  const auto minX = box.minX;
+  const auto minY = box.minY;
+  const auto maxX = box.maxX;
+  const auto maxY = box.maxY;
   const auto width = static_cast<std::int64_t>(closed.width());
-  const auto height = static_cast<std::int64_t>(closed.height());
-  if (minX < 0 || minY < 0 || maxX >= width || maxY >= height) {
-    throw std::invalid_argument(
-        "priceRoom: the box does not lie inside the grid");
+  // The fields hold the box alone, row by row, so that the rows a pass
+  // reads lie next to each other in memory.
+  const auto columns = maxX - minX + 1;
+  const auto size = static_cast<std::size_t>(columns * (maxY - minY + 1));
+  if (fields.wall.size() < size) {
+    fields.wall.resize(size);
+    fields.middle.resize(size);
   }
-  if (prices.size() != closed.size()) {
-    throw std::invalid_argument(
-        "priceRoom: the prices do not hold a price per cell of the grid");
-  }
-  constexpr std::int32_t FAR = 1000000;
-  // Every pass below reads and writes the box alone, so the two fields are
-  // sized once and set inside the box only.
-  fields.wall.resize(closed.size());
-  fields.middle.resize(closed.size());
-  const auto rowOf = [width](std::vector<std::int32_t>& field,
-                             const std::int64_t y) {
-    return field.data() + static_cast<std::size_t>(y * width);
+  fields.least.resize(static_cast<std::size_t>(columns));
+  const auto rowOf = [&](std::vector<Distance>& field, const std::int64_t y) {
+    return field.data() + ((y - minY) * columns);
   };
-
-  // Per row of the box, the first and the last open cell inside its
-  // border, or none. Every other cell of the row is a wall, which no pass
-  // changes, so the passes start at the wall before the first open cell
-  // and stop at the wall after the last: the fields come out as the passes
-  // over the whole box give them. A band that runs at a slant across the
-  // chip opens a small share of its box.
-  auto& first = fields.first;
-  auto& last = fields.last;
-  const auto rows = static_cast<std::size_t>(maxY - minY + 1);
-  first.assign(rows, maxX);
-  last.assign(rows, minX);
-  bool anyOpen = false;
-  for (std::int64_t y = minY + 1; y < maxY; ++y) {
-    auto& from = first[static_cast<std::size_t>(y - minY)];
-    auto& to = last[static_cast<std::size_t>(y - minY)];
-    auto cell = static_cast<std::size_t>((y * width) + minX + 1);
-    for (std::int64_t x = minX + 1; x < maxX; x += 64, cell += 64) {
-      const auto count = std::min<std::int64_t>(64, maxX - x);
-      auto open = ~closed.bitsAt(cell);
-      if (count < 64) {
-        open &= (std::uint64_t{1} << static_cast<unsigned>(count)) - 1U;
-      }
-      if (open == 0) {
-        continue;
-      }
-      if (from == maxX) {
-        from = x + std::countr_zero(open);
-      }
-      to = x + 63 - std::countl_zero(open);
-    }
-    anyOpen = anyOpen || from <= to;
-  }
-  if (!anyOpen) {
-    return;
-  }
-
+  // The open cells of a row, as columns of the box.
   const auto openIn = [&](const std::int64_t y) {
-    return std::pair{first[static_cast<std::size_t>(y - minY)],
-                     last[static_cast<std::size_t>(y - minY)]};
+    const auto row = static_cast<std::size_t>(y - minY);
+    return std::pair{first[row] - minX, last[row] - minX};
   };
 
   // A row is read from the wall before the first open cell of the rows
@@ -97,7 +86,7 @@ void priceRoom(const BitGrid& closed, const std::int64_t minX,
   // distance of a closed cell and of a cell of the border is 0, of every
   // other cell far, and the middle distance of every cell is far.
   const auto spanOf = [&](const std::int64_t y) {
-    std::pair<std::int64_t, std::int64_t> span{maxX + 1, minX - 1};
+    std::pair<std::int64_t, std::int64_t> span{columns, -1};
     for (auto row = std::max(minY, y - 1); row <= std::min(maxY, y + 1);
          ++row) {
       const auto [from, to] = openIn(row);
@@ -116,12 +105,12 @@ void priceRoom(const BitGrid& closed, const std::int64_t minX,
     auto* const wall = rowOf(fields.wall, y);
     auto* const middle = rowOf(fields.middle, y);
     const bool edge = y == minY || y == maxY;
-    auto cell = static_cast<std::size_t>((y * width) + from);
+    auto cell = static_cast<std::size_t>((y * width) + minX + from);
     for (std::int64_t x = from; x <= to; x += 64, cell += 64) {
       const auto bits = closed.bitsAt(cell);
       const auto count = std::min<std::int64_t>(64, to + 1 - x);
       for (std::int64_t k = 0; k < count; ++k) {
-        const bool border = edge || x + k == minX || x + k == maxX;
+        const bool border = edge || x + k == 0 || x + k == columns - 1;
         wall[x + k] = (((bits >> k) & 1U) != 0U || border) ? 0 : FAR;
         middle[x + k] = FAR;
       }
@@ -143,29 +132,29 @@ void priceRoom(const BitGrid& closed, const std::int64_t minX,
   // last value of each part is carried into the next part, up to its first
   // wall or the first cell it does not lower: a value carried along grows
   // by one a cell, so beyond that cell it lowers nothing either.
-  fields.least.resize(static_cast<std::size_t>(width));
   auto* const least = fields.least.data();
-  const auto sweep = [&](const std::int64_t y, std::int32_t* const row,
-                         const std::int32_t* const before,
-                         const std::int32_t* const walls, const bool down) {
+  const auto sweep = [&](const std::int64_t y, Distance* const row,
+                         const Distance* const before,
+                         const Distance* const walls, const bool down) {
     const auto [from, to] = openIn(y);
     if (from > to) {
       return;
     }
     for (std::int64_t x = from; x <= to; ++x) {
       const auto own = row[x];
-      const auto above =
-          std::min({before[x - 1], before[x], before[x + 1]}) + 1;
+      const auto above = static_cast<Distance>(
+          std::min({before[x - 1], before[x], before[x + 1]}) + 1);
       least[x] = walls != nullptr && walls[x] == 0 ? own : std::min(own, above);
     }
     const std::int64_t by = down ? 1 : -1;
     const auto start = down ? from : to;
     const auto cells = to - from + 1;
-    const auto carry = [&](const std::int64_t at, const std::int32_t last) {
+    const auto carry = [&](const std::int64_t at, const Distance prior) {
       const auto x = start + (by * at);
-      const auto value = walls != nullptr && walls[x] == 0
-                             ? least[x]
-                             : std::min(least[x], last + 1);
+      const auto value =
+          walls != nullptr && walls[x] == 0
+              ? least[x]
+              : std::min(least[x], static_cast<Distance>(prior + 1));
       row[x] = value;
       return value;
     };
@@ -179,9 +168,9 @@ void priceRoom(const BitGrid& closed, const std::int64_t minX,
     }
     // A part starts from a value above every distance, which its first
     // cell does not take.
-    constexpr std::int32_t NONE = 2 * FAR;
+    constexpr Distance NONE = Limits<Distance>::NONE;
     const auto part = cells / PARTS;
-    std::array<std::int32_t, PARTS> carried{row[start - by], NONE, NONE, NONE};
+    std::array<Distance, PARTS> carried{row[start - by], NONE, NONE, NONE};
     for (std::int64_t at = 0; at < part; ++at) {
       for (std::size_t k = 0; k < carried.size(); ++k) {
         carried[k] =
@@ -227,19 +216,18 @@ void priceRoom(const BitGrid& closed, const std::int64_t minX,
   // The prices of the open cells of a row. Every cell of the row from its
   // first open cell to its last is written, a wall and a cell the middle
   // does not reach with the price it has.
-  auto* const priced = &prices[0];
   const auto priceRow = [&](const std::int64_t y) {
     const auto [from, to] = openIn(y);
     if (from > to) {
       return;
     }
-    prices.mark(from, y, to, y);
+    prices.mark(minX + from, y, minX + to, y);
     const auto* const wall = rowOf(fields.wall, y);
     const auto* const middle = rowOf(fields.middle, y);
-    auto* const out = priced + static_cast<std::size_t>(y * width);
+    auto* const out = &prices[static_cast<std::size_t>((y * width) + minX)];
     for (std::int64_t x = from; x <= to; ++x) {
-      const auto dw = wall[x];
-      const auto dc = middle[x];
+      const std::int32_t dw = wall[x];
+      const std::int32_t dc = middle[x];
       // The sum is above 0: a wall holds far in the middle distance. The
       // dividend and the divisor are whole numbers below 2^31 and the
       // quotient is at most 255, so the quotient in doubles rounds down to
@@ -281,6 +269,81 @@ void priceRoom(const BitGrid& closed, const std::int64_t minX,
     sweep(y, rowOf(fields.middle, y), rowOf(fields.middle, y + 1),
           rowOf(fields.wall, y), false);
     priceRow(y);
+  }
+}
+
+} // namespace
+
+void priceRoom(const BitGrid& closed, const std::int64_t minX,
+               const std::int64_t minY, const std::int64_t maxX,
+               const std::int64_t maxY, const std::uint8_t price,
+               RoomFields& fields, PriceGrid& prices) {
+  if (minX > maxX || minY > maxY) {
+    return;
+  }
+  const auto width = static_cast<std::int64_t>(closed.width());
+  const auto height = static_cast<std::int64_t>(closed.height());
+  if (minX < 0 || minY < 0 || maxX >= width || maxY >= height) {
+    throw std::invalid_argument(
+        "priceRoom: the box does not lie inside the grid");
+  }
+  if (prices.size() != closed.size()) {
+    throw std::invalid_argument(
+        "priceRoom: the prices do not hold a price per cell of the grid");
+  }
+  // A box without a cell inside its border has no open cell to price.
+  if (maxX - minX < 2 || maxY - minY < 2) {
+    return;
+  }
+
+  // Per row of the box, the first and the last open cell inside its
+  // border, or none. Every other cell of the row is a wall, which no pass
+  // changes, so the passes start at the wall before the first open cell
+  // and stop at the wall after the last: the fields come out as the passes
+  // over the whole box give them. A band that runs at a slant across the
+  // chip opens a small share of its box.
+  auto& first = fields.first;
+  auto& last = fields.last;
+  const auto rows = maxY - minY + 1;
+  first.assign(static_cast<std::size_t>(rows), maxX);
+  last.assign(static_cast<std::size_t>(rows), minX);
+  bool anyOpen = false;
+  for (std::int64_t y = minY + 1; y < maxY; ++y) {
+    auto& from = first[static_cast<std::size_t>(y - minY)];
+    auto& to = last[static_cast<std::size_t>(y - minY)];
+    auto cell = static_cast<std::size_t>((y * width) + minX + 1);
+    for (std::int64_t x = minX + 1; x < maxX; x += 64, cell += 64) {
+      const auto count = std::min<std::int64_t>(64, maxX - x);
+      auto open = ~closed.bitsAt(cell);
+      if (count < 64) {
+        open &= (std::uint64_t{1} << static_cast<unsigned>(count)) - 1U;
+      }
+      if (open == 0) {
+        continue;
+      }
+      if (from == maxX) {
+        from = x + std::countr_zero(open);
+      }
+      to = x + 63 - std::countl_zero(open);
+    }
+    anyOpen = anyOpen || from <= to;
+  }
+  if (!anyOpen) {
+    return;
+  }
+
+  // A distance below far counts the steps of a way that runs down the box,
+  // each step to the row below or to the right, and then up it, each step
+  // to the row above or to the left. Each half of the way has at most twice
+  // as many steps as the box has rows, plus as many as it has columns, so a
+  // box whose rows times four and columns times two stay below the far of
+  // 16 bits has every distance in 16 bits.
+  const Box box{.minX = minX, .minY = minY, .maxX = maxX, .maxY = maxY};
+  const auto columns = maxX - minX + 1;
+  if ((4 * rows) + (2 * columns) < Limits<std::uint16_t>::FAR) {
+    pricePasses(closed, box, price, fields.narrow, first, last, prices);
+  } else {
+    pricePasses(closed, box, price, fields.wide, first, last, prices);
   }
 }
 
