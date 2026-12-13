@@ -75,42 +75,44 @@ Spot after(const Spot& at, const Primitive& move) {
           .primitive = 0};
 }
 
-/// Append the cells a move sweeps from a spot, each tagged with the move,
-/// the move's end excluded: the end is where the next move starts, and the
-/// tag of a cell is the move that leaves it. This is how the router writes
-/// its own paths.
-void appendMove(Piece& into, const Spot& at, const Primitive& move) {
+/// Calls `visit(cell)` for the cells a move sweeps from a spot, each tagged
+/// with the move, the move's end excluded, and stops at the first call that
+/// returns false. The end is where the next move starts, and the tag of a
+/// cell is the move that leaves it. This is how the router writes its own
+/// paths.
+///
+/// @return Whether every call returned true.
+template <typename Visit>
+bool forEachMoveCell(const Spot& at, const Primitive& move, Visit&& visit) {
   const Spot end = after(at, move);
-  into.push_back(
-      {.x = at.x, .y = at.y, .heading = at.heading, .primitive = move.id});
+  Spot last{.x = at.x, .y = at.y, .heading = at.heading, .primitive = move.id};
+  if (!visit(last)) {
+    return false;
+  }
   for (const CellOffset& offset : move.swept) {
     const Spot cell{.x = at.x + offset.dx,
                     .y = at.y + offset.dy,
                     .heading = at.heading,
                     .primitive = move.id};
     if ((offset.dx == 0 && offset.dy == 0) ||
-        (cell.x == end.x && cell.y == end.y)) {
+        (cell.x == end.x && cell.y == end.y) ||
+        (cell.x == last.x && cell.y == last.y)) {
       continue;
     }
-    if (into.back().x == cell.x && into.back().y == cell.y) {
-      continue;
+    if (!visit(cell)) {
+      return false;
     }
-    into.push_back(cell);
+    last = cell;
   }
+  return true;
 }
 
-/// Append a straight run of so many steps from a spot along its heading, and
-/// move the spot to the end of the run.
-void appendStraight(Piece& into, Spot& at, const MovePrimitives& primitives,
-                    const int64_t steps) {
-  const HeadingVector v = headingVector(at.heading);
-  const uint16_t straight = primitives.straight(at.heading);
-  for (int64_t k = 0; k < steps; ++k) {
-    into.push_back(
-        {.x = at.x, .y = at.y, .heading = at.heading, .primitive = straight});
-    at.x += v.dx;
-    at.y += v.dy;
-  }
+/// Append the cells a move sweeps from a spot (`forEachMoveCell`).
+void appendMove(Piece& into, const Spot& at, const Primitive& move) {
+  forEachMoveCell(at, move, [&into](const Spot& cell) {
+    into.push_back(cell);
+    return true;
+  });
 }
 
 /// One or two moves that take a point from the heading it has onto a heading
@@ -256,6 +258,43 @@ const Primitive* quarterTurn(const MovePrimitives& primitives,
   return nullptr;
 }
 
+/// A meander laid out between two turned ends (`planLoop`): the turns at
+/// the heads and the feet of its fingers, and the steps of its straight
+/// runs.
+struct Loop {
+  /// Where it starts, on the heading out.
+  Spot from;
+  /// The turns at the head of a finger, out onto the heading across and from
+  /// there back, and at its foot the other way round.
+  const Primitive* first = nullptr;
+  const Primitive* second = nullptr;
+  const Primitive* third = nullptr;
+  const Primitive* fourth = nullptr;
+  /// The steps of the first leg and of the last.
+  int64_t outSteps = 0;
+  int64_t back = 0;
+  /// The fingers, and the steps of every run across together.
+  int64_t runs = 0;
+  int64_t across = 0;
+
+  /// The turn onto the run across of finger `run`, and the turn off it.
+  [[nodiscard]] const Primitive& onto(const int64_t run) const {
+    return run % 2 == 0 ? *first : *third;
+  }
+  [[nodiscard]] const Primitive& off(const int64_t run) const {
+    return run % 2 == 0 ? *second : *fourth;
+  }
+  /// The steps of the run across of finger `run`, shared out as evenly as
+  /// they go.
+  [[nodiscard]] int64_t acrossSteps(const int64_t run) const {
+    return (across / runs) + (run < across % runs ? 1 : 0);
+  }
+  /// The steps of the leg after the run across of finger `run`.
+  [[nodiscard]] int64_t legSteps(const int64_t run) const {
+    return run + 1 == runs ? back : outSteps;
+  }
+};
+
 /// A meander from a point on a heading to a point on the opposite heading
 /// beside it: out along the heading, a quarter turn, across, a quarter turn,
 /// and back, `fingers` times side by side, each finger as deep as the first
@@ -274,11 +313,17 @@ const Primitive* quarterTurn(const MovePrimitives& primitives,
 /// odd number of meanders, which is the shape its strict insertion accepts,
 /// and its `construct_*_meander_path`. The prototype builds the meander
 /// along the axes only.
-std::optional<Piece>
-buildLoop(const MovePrimitives& primitives, const Spot& a, const Spot& b,
-          const double wanted, const double slack, const Box& box,
-          const uint32_t safety, const uint32_t minStraight,
-          const uint32_t fingers, MeanderResult::Refusals& why) {
+///
+/// The meander is laid out here, and every reason to refuse it is counted
+/// here; its cells come from `forEachLoopCell`, one by one, so that a caller
+/// that refuses a meander at a closed cell builds none of the cells after
+/// it.
+std::optional<Loop> planLoop(const MovePrimitives& primitives, const Spot& a,
+                             const Spot& b, const double wanted,
+                             const double slack, const Box& box,
+                             const uint32_t safety, const uint32_t minStraight,
+                             const uint32_t fingers,
+                             MeanderResult::Refusals& why) {
   if (b.heading != reverse(a.heading)) {
     ++why.headingsApart;
     return std::nullopt;
@@ -402,26 +447,80 @@ buildLoop(const MovePrimitives& primitives, const Spot& a, const Spot& b,
     return std::nullopt;
   }
 
-  Piece loop;
+  const Loop loop{.from = a,
+                  .first = first,
+                  .second = second,
+                  .third = third,
+                  .fourth = fourth,
+                  .outSteps = outSteps,
+                  .back = back,
+                  .runs = runs,
+                  .across = across0};
+  // Where the meander ends: its spot moved along its straight runs and
+  // turns as `forEachLoopCell` moves it, a run of no steps not at all.
   Spot spot = a;
-  appendStraight(loop, spot, primitives, outSteps);
+  const auto straight = [&spot](const int64_t steps) {
+    const HeadingVector step = headingVector(spot.heading);
+    const int64_t taken = std::max<int64_t>(0, steps);
+    spot.x += taken * step.dx;
+    spot.y += taken * step.dy;
+  };
+  straight(outSteps);
   for (int64_t run = 0; run < runs; ++run) {
-    const bool head = run % 2 == 0;
-    const Primitive& onto = head ? *first : *third;
-    const Primitive& off = head ? *second : *fourth;
-    appendMove(loop, spot, onto);
-    spot = after(spot, onto);
-    appendStraight(loop, spot, primitives,
-                   (across0 / runs) + (run < across0 % runs ? 1 : 0));
-    appendMove(loop, spot, off);
-    spot = after(spot, off);
-    appendStraight(loop, spot, primitives, run + 1 == runs ? back : outSteps);
+    spot = after(spot, loop.onto(run));
+    straight(loop.acrossSteps(run));
+    spot = after(spot, loop.off(run));
+    straight(loop.legSteps(run));
   }
   if (spot.x != b.x || spot.y != b.y) {
     ++why.noJoin;
     return std::nullopt;
   }
   return loop;
+}
+
+/// Calls `visit(spot)` for every cell of a meander in order, and stops at
+/// the first call that returns false: a straight run one cell per step along
+/// the heading of its spot, tagged with the straight move, and a turn as
+/// `forEachMoveCell` sweeps it.
+///
+/// @return Whether every call returned true.
+template <typename Visit>
+bool forEachLoopCell(const MovePrimitives& primitives, const Loop& loop,
+                     Visit&& visit) {
+  Spot spot = loop.from;
+  const auto straight = [&](const int64_t steps) {
+    const HeadingVector v = headingVector(spot.heading);
+    const uint16_t id = primitives.straight(spot.heading);
+    for (int64_t k = 0; k < steps; ++k) {
+      if (!visit(Spot{.x = spot.x,
+                      .y = spot.y,
+                      .heading = spot.heading,
+                      .primitive = id})) {
+        return false;
+      }
+      spot.x += v.dx;
+      spot.y += v.dy;
+    }
+    return true;
+  };
+  const auto turn = [&](const Primitive& move) {
+    if (!forEachMoveCell(spot, move, visit)) {
+      return false;
+    }
+    spot = after(spot, move);
+    return true;
+  };
+  if (!straight(loop.outSteps)) {
+    return false;
+  }
+  for (int64_t run = 0; run < loop.runs; ++run) {
+    if (!turn(loop.onto(run)) || !straight(loop.acrossSteps(run)) ||
+        !turn(loop.off(run)) || !straight(loop.legSteps(run))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// A cell of a straight run of the path: where it is, the rendered length up
@@ -582,30 +681,42 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& path,
 
   // The head, the meander and the tail as one run of cells, or nothing when
   // the meander does not fit or a cell of it may not be entered.
+  // The cells are tested as the meander hands them out, and the first that
+  // may not be entered ends the test: the cells after it are never built.
+  Piece assembled;
   const auto assemble = [&](const Chain& head, const Chain& tail,
                             const double loopLength,
                             const uint32_t fingers) -> std::optional<Piece> {
-    const auto loop = buildLoop(
+    const auto loop = planLoop(
         primitives, head.to, tail.from, loopLength, tolerance, pairBox,
         options.safety, options.minStraightLength, fingers, result.refusals);
     if (!loop.has_value()) {
       return std::nullopt;
     }
-    Piece piece;
-    piece.reserve(head.cells.size() + loop->size() + tail.cells.size());
-    const Piece& body = *loop;
-    for (const Piece* const part : {&head.cells, &body, &tail.cells}) {
-      for (const Spot& spot : *part) {
-        if (!box.holds(spot.x, spot.y) ||
-            !enterable(static_cast<uint32_t>(spot.x),
-                       static_cast<uint32_t>(spot.y))) {
-          ++result.refusals.blocked;
-          return std::nullopt;
-        }
-        piece.push_back(spot);
+    assembled.clear();
+    const auto take = [&](const Spot& spot) {
+      if (!box.holds(spot.x, spot.y) ||
+          !enterable(static_cast<uint32_t>(spot.x),
+                     static_cast<uint32_t>(spot.y))) {
+        return false;
       }
+      assembled.push_back(spot);
+      return true;
+    };
+    const auto takeAll = [&take](const Piece& cells) {
+      for (const Spot& spot : cells) {
+        if (!take(spot)) {
+          return false;
+        }
+      }
+      return true;
+    };
+    if (!takeAll(head.cells) || !forEachLoopCell(primitives, *loop, take) ||
+        !takeAll(tail.cells)) {
+      ++result.refusals.blocked;
+      return std::nullopt;
     }
-    return piece;
+    return assembled;
   };
 
   // The fewest fingers a meander between two turned ends fits with: one

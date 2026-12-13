@@ -8,6 +8,7 @@
  * Licensed under the MIT License
  */
 
+#include "../SplitMix.hpp"
 #include "mqt-scpd/routing/Heading.hpp"
 #include "mqt-scpd/routing/MeanderInsertion.hpp"
 #include "mqt-scpd/routing/Path.hpp"
@@ -18,8 +19,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <vector>
 
 namespace {
 
@@ -132,6 +135,56 @@ TEST(MeanderInsertion, FindsNoRoomWhereNoCellMayBeEntered) {
   EXPECT_GT(result.candidates, 0U);
   EXPECT_EQ(result.fits, 0U);
   EXPECT_EQ(path, before);
+}
+
+TEST(MeanderInsertion, RunsOnlyOverCellsItMayEnter) {
+  // Closed cells lie scattered over the grid, none on the run. A meander
+  // winds between them where it fits, and a placement that meets one is
+  // refused.
+  mqt::scpd::test::SplitMix random(20261213);
+  const auto free = [](const uint32_t /*x*/, const uint32_t /*y*/) {
+    return 0U;
+  };
+  uint32_t inserted = 0;
+  uint32_t blocked = 0;
+  for (int grid = 0; grid < 6; ++grid) {
+    std::vector<bool> closed(static_cast<std::size_t>(WIDTH) * HEIGHT);
+    for (std::size_t cell = 0; cell < closed.size(); ++cell) {
+      closed[cell] = random.between(0, 299) == 0;
+    }
+    const auto open = [&closed](const uint32_t x, const uint32_t y) {
+      return y == 200 || !closed[(static_cast<std::size_t>(y) * WIDTH) + x];
+    };
+    for (const bool priced : {false, true}) {
+      Path path = straightRun(100, 200, 6, 150);
+      const Path before = path;
+      MeanderOptions options = everywhere();
+      options.alternatives = priced ? 2 : 0;
+      const auto result =
+          priced ? insertMeander(PRIMITIVES, path, 400.0, open, options, free)
+                 : insertMeander(PRIMITIVES, path, 400.0, open, options);
+
+      blocked += result.refusals.blocked;
+      if (!result.inserted) {
+        EXPECT_EQ(path, before) << "grid " << grid;
+        continue;
+      }
+      ++inserted;
+      for (const PathPoint& point : path) {
+        EXPECT_TRUE(open(point.x, point.y))
+            << "(" << point.x << ", " << point.y << ")";
+      }
+      for (const auto& alternative : result.alternatives) {
+        for (const PathPoint& point : alternative.path) {
+          EXPECT_TRUE(open(point.x, point.y))
+              << "(" << point.x << ", " << point.y << ")";
+        }
+      }
+      expectWellFormed(path, result);
+    }
+  }
+  EXPECT_GT(inserted, 0U);
+  EXPECT_GT(blocked, 0U);
 }
 
 TEST(MeanderInsertion, KeepsTheLoopOnTheSideItMayUse) {
