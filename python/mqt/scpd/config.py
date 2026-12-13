@@ -110,6 +110,9 @@ STAGE_DEFAULTS: dict[str, dict[str, object]] = {
         "coupler_bias": 0.98,
         "router_cell_size": 10.0,
         "router_grid_snap": 50.0,
+        "refinement_rounds": 2,
+        "refinement_corridor_spacings": 6,
+        "refinement_fence_pairs": 3,
     },
 }
 
@@ -360,6 +363,9 @@ def _read_stages(table: dict[str, Any], problems: list[str]) -> StageParamsT:
     stages.final.couplerBias = take(final, "coupler_bias", float)
     stages.final.routerCellSize = take(final, "router_cell_size", float)
     stages.final.routerGridSnap = take(final, "router_grid_snap", float)
+    stages.final.refinementRounds = take(final, "refinement_rounds", int)
+    stages.final.refinementCorridorSpacings = take(final, "refinement_corridor_spacings", int)
+    stages.final.refinementFencePairs = take(final, "refinement_fence_pairs", int)
     final.finish()
 
     section.finish()

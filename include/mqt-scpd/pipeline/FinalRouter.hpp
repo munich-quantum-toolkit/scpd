@@ -25,6 +25,11 @@ namespace mqt::scpd::pipeline {
 /// it.
 inline constexpr std::string_view PRE_FEEDLINE_ROUTING = "pre-feedline-routing";
 
+/// The name of the second phase of the Final stage, as FinalPhase.name
+/// carries it.
+inline constexpr std::string_view PRE_FEEDLINE_REFINEMENT =
+    "pre-feedline-refinement";
+
 /// The bend radius of every wire the Final stage draws, in router cells.
 inline constexpr std::uint32_t FINAL_BEND_RADIUS = 5;
 
@@ -93,6 +98,13 @@ finalProblems(const ChipT& chip, const ConfigT& config);
  * each resonator neighbor, where the coupler goes in later, is closed to the
  * search by `length_point_clearance`. The wires that the sweep leaves without
  * a way are searched again with the length points priced rather than closed.
+ *
+ * The optional pre-feedline refinement centers routed ring wires within a
+ * band of `refinement_corridor_spacings` wire spacings. The nearest
+ * `refinement_fence_pairs` neighbors on each side fence the search.
+ * Each of the `refinement_rounds` sweeps preserves fitted resonators and
+ * rejects paths that violate spacing in more cells or with a new wire.
+ * Below one cell of spacing, the same checks apply to diagonal crossings.
  *
  * A wire fails when it has no way of its own, when its way comes within
  * `[design_rules] min_wire_spacing` of another wire, or when its way meets

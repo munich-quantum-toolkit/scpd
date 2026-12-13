@@ -256,6 +256,15 @@ table FinalParams {
   /// of the lattice is the center of a cell. Zero fits the cells over the box
   /// of the capacity grid instead, which makes them up to a hundredth larger.
   router_grid_snap: double = 50.0;
+  /// Sweeps of the pre-feedline refinement over the wires of the ring,
+  /// alternating forward and backward. Zero turns the refinement off.
+  refinement_rounds: uint32 = 2;
+  /// How far a wire of the ring may move to either side of its way in the
+  /// refinement, in wire spacings. At least one.
+  refinement_corridor_spacings: uint32 = 6;
+  /// How many ring neighbors to each side fence a wire in the refinement. At
+  /// least one.
+  refinement_fence_pairs: uint32 = 3;
 }
 
 /// Algorithm and solver parameters for the planning stages.
