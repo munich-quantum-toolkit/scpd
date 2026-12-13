@@ -36,6 +36,7 @@
 #include "mqt-scpd/pipeline/CapacityPlanner.hpp"
 #include "mqt-scpd/pipeline/CombinationOrder.hpp"
 #include "mqt-scpd/pipeline/CouplerSession.hpp"
+#include "mqt-scpd/pipeline/EdgeBox.hpp"
 #include "mqt-scpd/pipeline/Forked.hpp"
 #include "mqt-scpd/pipeline/SlotCheck.hpp"
 #include "mqt-scpd/pipeline/Stages.hpp"
@@ -1367,6 +1368,15 @@ using grid::Stencil;
                           ? std::min(tuning.spacing, reach)
                           : reach;
   return grid::stencilOf(tuning.clearance, radius);
+}
+
+/// How far a stencil reaches from its centre along either axis, in cells.
+[[nodiscard]] std::int64_t stencilReach(const Stencil& stencil) {
+  std::int64_t reach = 0;
+  for (const auto& [dx, dy] : stencil.full) {
+    reach = std::max<std::int64_t>({reach, std::abs(dx), std::abs(dy)});
+  }
+  return reach;
 }
 
 /// The copper of the chip, and the room every wire keeps around it.
@@ -9720,7 +9730,12 @@ public:
     // edge's own two ends, nor the cells a caller hands in as `more`: the
     // artwork and the launcher terminals below, and nothing else.
     ensureForeignRoom(wires, edge.chain);
-    corridor_ = scene_.components;
+    // Every cell of the corridor is written below; only its size is kept.
+    if (corridor_.width() != scene_.components.width() ||
+        corridor_.height() != scene_.components.height()) {
+      corridor_ =
+          grid::BitGrid(scene_.components.width(), scene_.components.height());
+    }
     // A box around the two ends, and everything outside it closed.
     //
     // Not a band along a beeline — that was what bent the edges into shapes
@@ -9755,11 +9770,8 @@ public:
     lastReach_ = 0;
     guardLines_.clear();
     {
-      const auto w = static_cast<std::int64_t>(scene_.router.width);
-      const auto h = static_cast<std::int64_t>(scene_.router.height);
       // Every coupler body that stands and the room of every resonator
-      // outside this chain, closed in the same pass. Two bit tests a cell on
-      // a loop that already walks the grid, against two more walks of it.
+      // outside this chain, closed in the same pass over the box.
       const grid::BitGrid* foreign =
           foreignRoom_.empty() ? nullptr : &foreignRoom_;
       // The meanders' boxes, but around the edge's own two ends: an edge
@@ -9776,26 +9788,20 @@ public:
       };
       // The coupler box, for an edge between two couplers.
       const bool inBox = !edge.terminal && !couplerBox_.empty();
-      // Everything outside the box closed a word at a time; the cells
-      // inside it one by one.
-      const auto row = [w](const std::int64_t y, const std::int64_t x) {
-        return static_cast<std::size_t>((y * w) + x);
-      };
-      corridor_.setRange(0, row(box_.minY, 0));
-      corridor_.setRange(row(box_.maxY + 1, 0), row(h, 0));
-      for (std::int64_t y = box_.minY; y <= box_.maxY; ++y) {
-        corridor_.setRange(row(y, 0), row(y, box_.minX));
-        corridor_.setRange(row(y, box_.maxX + 1), row(y + 1, 0));
-        for (std::int64_t x = box_.minX; x <= box_.maxX; ++x) {
-          const auto cell = row(y, x);
-          if ((inBox && !couplerBox_.holds(x, y)) || bodies_.test(cell) ||
-              (foreign != nullptr && foreign->test(cell)) ||
-              (meanders != nullptr && meanders->test(cell) &&
-               !nearAnEnd(x, y))) {
-            corridor_.set(cell, true);
-          }
-        }
-      }
+      // Everything outside the box closed; inside it the artwork, the
+      // bodies, the foreign rooms, everything outside the coupler box and
+      // the meanders' boxes away from both ends.
+      const std::array<const grid::BitGrid*, 3> grids{&scene_.components,
+                                                      &bodies_, foreign};
+      writeEdgeBox(corridor_, box_,
+                   {.grids = grids,
+                    .held = inBox ? std::optional(Box{.minX = couplerBox_.minX,
+                                                      .minY = couplerBox_.minY,
+                                                      .maxX = couplerBox_.maxX,
+                                                      .maxY = couplerBox_.maxY})
+                                  : std::nullopt,
+                    .keepOut = meanders,
+                    .exempt = nearAnEnd});
     }
     const auto width = static_cast<std::int64_t>(scene_.router.width);
     const auto height = static_cast<std::int64_t>(scene_.router.height);
@@ -9905,6 +9911,18 @@ public:
       // The straight run off the terminal, on the heading the wire leaves it
       // on, and the clearance around it.
       const auto v = routing::headingVector(at.heading);
+      // Every cell outside the box is closed already, so a run whose
+      // clearance cannot reach the box closes nothing new.
+      const auto fromX = static_cast<std::int64_t>(at.x);
+      const auto fromY = static_cast<std::int64_t>(at.y);
+      const auto toX = fromX + (run * v.dx);
+      const auto toY = fromY + (run * v.dy);
+      if (std::max(fromX, toX) + clearanceReach_ < box_.minX ||
+          std::min(fromX, toX) - clearanceReach_ > box_.maxX ||
+          std::max(fromY, toY) + clearanceReach_ < box_.minY ||
+          std::min(fromY, toY) - clearanceReach_ > box_.maxY) {
+        return;
+      }
       Path places;
       for (std::int64_t k = 0; k <= run; ++k) {
         const auto x = static_cast<std::int64_t>(at.x) + (k * v.dx);
@@ -10106,16 +10124,21 @@ public:
       if (meeting == nullptr || whole) {
         return;
       }
+      // A cell closed already needs no judgement of the meeting.
       for (const auto& point : way) {
         for (const auto& [dx, dy] : clearanceStencil_.full) {
           const auto x = static_cast<std::int64_t>(point.x) + dx;
           const auto y = static_cast<std::int64_t>(point.y) + dy;
-          if (x < 0 || y < 0 || x >= width || y >= height ||
+          if (x < 0 || y < 0 || x >= width || y >= height) {
+            continue;
+          }
+          const auto cell = static_cast<std::size_t>((y * width) + x);
+          if (corridor_.test(cell) ||
               meets(*meeting, static_cast<double>(point.x) + (0.5 * dx),
                     static_cast<double>(point.y) + (0.5 * dy))) {
             continue;
           }
-          corridor_.set(static_cast<std::size_t>((y * width) + x), true);
+          corridor_.set(cell, true);
         }
       }
     };
@@ -31914,6 +31937,8 @@ private:
   std::unordered_map<std::uint32_t, Stencil> stencils_;
   /// The disc of the design rule (`clearanceStencilOf`).
   Stencil clearanceStencil_ = clearanceStencilOf(tuning_);
+  /// How far `clearanceStencil_` reaches along either axis, in cells.
+  std::int64_t clearanceReach_ = stencilReach(clearanceStencil_);
   Box box_;
   /// Whether `corridorOfEdge` opened a slot cell outside `box_`. Every
   /// other cell outside the box stays closed.
