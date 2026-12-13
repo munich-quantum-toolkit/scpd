@@ -9766,6 +9766,7 @@ public:
             static_cast<std::int64_t>(scene_.router.height) - 1,
             highY + margin)};
     openBox_ = box_;
+    runOutBox_ = {};
     slotLeftBox_ = false;
     // No band and no guard: an edge's corridor is its box less the artwork.
     lastReach_ = 0;
@@ -24471,6 +24472,10 @@ public:
   ///
   /// Its own method because the refinement builds the room price after the
   /// constraints and stamps these on top of it.
+  ///
+  /// Nothing reads a price outside `readBox`, and every cell of it is in
+  /// place by now: the discs go on only around the cells of an edge within
+  /// their radius of that box (`stampDiscNear`).
   void priceTheEdges(const Wire& wire, const std::vector<Wire>& wires,
                      const Pass& pass) {
     if (!pass.feedlines) {
@@ -24478,12 +24483,54 @@ public:
     }
     const auto strong = static_cast<std::uint8_t>(
         std::min<std::uint32_t>(127U, 5U * tuning_.wireProximityPenalty));
+    const auto read = readBox(wire, pass);
     for (const auto& edge : edges_) {
       const auto& other = wires[edge.wire];
       if (other.drawn && other.key != wire.key) {
-        stampDisc(other.way, tuning_.clearance, strong);
+        stampDiscNear(other.way, tuning_.clearance, strong, read);
       }
     }
+  }
+
+  /// A box that holds every cell whose price the search of `wire` and the
+  /// lengthening of a way it finds may read: the band's box, which holds the
+  /// way the wire had, its ends and its fixed places grown by the reach;
+  /// every cell the corridor opened (`openBox_`, `runOutBox_`); and the
+  /// straight runs the router lays at the two ends without searching them.
+  [[nodiscard]] BandWalk::Box readBox(const Wire& wire,
+                                      const Pass& pass) const {
+    BandWalk::Box read;
+    const auto take = [&read](const BandWalk::Box& box) {
+      if (box.empty()) {
+        return;
+      }
+      if (read.empty()) {
+        read = box;
+        return;
+      }
+      read.minX = std::min(read.minX, box.minX);
+      read.minY = std::min(read.minY, box.minY);
+      read.maxX = std::max(read.maxX, box.maxX);
+      read.maxY = std::max(read.maxY, box.maxY);
+    };
+    take(box_);
+    take(openBox_);
+    take(runOutBox_);
+    // The run from an end along its heading, or against it into the target.
+    const auto run = [&](const PathPoint& end, const std::int64_t length) {
+      const auto v = routing::headingVector(end.heading);
+      const auto x = static_cast<std::int64_t>(end.x);
+      const auto y = static_cast<std::int64_t>(end.y);
+      const auto farX = x + (v.dx * length);
+      const auto farY = y + (v.dy * length);
+      take({.minX = std::min(x, farX),
+            .minY = std::min(y, farY),
+            .maxX = std::max(x, farX),
+            .maxY = std::max(y, farY)});
+    };
+    run(wire.objective.source, startStubOf(wire, pass.straightStart));
+    run(wire.objective.target, -static_cast<std::int64_t>(wire.endStub));
+    return read;
   }
 
   /// Close, in the corridor of an edge search, the coupler-end runs of the
@@ -28554,6 +28601,14 @@ private:
           return false;
         }
         corridor_.set(cell, false);
+        if (runOutBox_.empty()) {
+          runOutBox_ = {.minX = px, .minY = py, .maxX = px, .maxY = py};
+        } else {
+          runOutBox_.minX = std::min(runOutBox_.minX, px);
+          runOutBox_.minY = std::min(runOutBox_.minY, py);
+          runOutBox_.maxX = std::max(runOutBox_.maxX, px);
+          runOutBox_.maxY = std::max(runOutBox_.maxY, py);
+        }
         return true;
       };
       // As far as the resonator's clearance reaches, and never shorter than
@@ -29532,6 +29587,7 @@ private:
     corridor_.fill(true);
     box_ = {};
     openBox_ = {};
+    runOutBox_ = {};
     lastReach_ = reach;
     guardLines_.clear();
     if (wire.way.empty()) {
@@ -30258,52 +30314,16 @@ private:
     return false;
   }
 
-  /// Apply something to every cell of a disc around every cell of a way, once
-  /// per step: the full disc at the first cell and the leading edge of the
-  /// disc at each step after it, as the clearance field charges its own.
-  /// Cells off the grid are skipped.
+  /// Apply something to every cell of a disc around every cell of a way from
+  /// `from` on, once per step: the full disc at the first cell and the
+  /// leading edge of the disc at each step after it, as the clearance field
+  /// charges its own (`grid::alongDisc`). Cells off the grid are skipped.
   template <typename Apply>
   void alongDisc(const std::span<const PathPoint> way, const Stencil& stencil,
                  Apply&& apply, const std::size_t from = 0) const {
-    const auto width = static_cast<std::int64_t>(scene_.router.width);
-    const auto height = static_cast<std::int64_t>(scene_.router.height);
-    const auto stamp = [&](const Stencil::Offsets& offsets,
-                           const std::int64_t cx, const std::int64_t cy) {
-      for (const auto& [dx, dy] : offsets) {
-        const auto x = cx + dx;
-        const auto y = cy + dy;
-        if (x >= 0 && y >= 0 && x < width && y < height) {
-          apply(x, y);
-        }
-      }
-    };
-    bool started = false;
-    std::int64_t lastX = 0;
-    std::int64_t lastY = 0;
-    for (std::size_t step = from; step < way.size(); ++step) {
-      const auto& point = way[step];
-      const auto x = static_cast<std::int64_t>(point.x);
-      const auto y = static_cast<std::int64_t>(point.y);
-      if (started) {
-        const auto sx = x - lastX;
-        const auto sy = y - lastY;
-        if (sx == 0 && sy == 0) {
-          continue;
-        }
-        if (sx >= -1 && sx <= 1 && sy >= -1 && sy <= 1) {
-          stamp(stencil.edge[static_cast<std::size_t>(sy + 1)]
-                            [static_cast<std::size_t>(sx + 1)],
-                x, y);
-          lastX = x;
-          lastY = y;
-          continue;
-        }
-      }
-      stamp(stencil.full, x, y);
-      started = true;
-      lastX = x;
-      lastY = y;
-    }
+    grid::alongDisc(way.subspan(std::min(from, way.size())), stencil,
+                    static_cast<std::int64_t>(scene_.router.width),
+                    static_cast<std::int64_t>(scene_.router.height), apply);
   }
 
   /// The price of leaving the lane between a wire's two ring neighbours.
@@ -30835,6 +30855,37 @@ private:
                 cell = static_cast<std::uint16_t>(std::min<std::uint32_t>(
                     CEILING, static_cast<std::uint32_t>(cell) + price));
               });
+  }
+
+  /// `stampDisc` for the cells of `box` alone: the disc goes on along the
+  /// runs of the way that come within `radius` of the box
+  /// (`grid::forEachRunNear`), so every cell of the box takes the price
+  /// `stampDisc` gives it. Cells outside the box may take another.
+  void stampDiscNear(const Path& way, const std::uint32_t radius,
+                     const std::uint16_t price, const BandWalk::Box& box) {
+    if (way.empty() || radius == 0 || price == 0 || box.empty()) {
+      return;
+    }
+    const auto width = static_cast<std::int64_t>(scene_.router.width);
+    const auto reach = static_cast<std::int64_t>(radius);
+    const auto& stencil = stencilFor(radius);
+    const auto add = [&](const std::int64_t x, const std::int64_t y) {
+      auto& cell = proximity_[static_cast<std::size_t>((y * width) + x)];
+      cell = static_cast<std::uint16_t>(std::min<std::uint32_t>(
+          CEILING, static_cast<std::uint32_t>(cell) + price));
+    };
+    const std::span<const PathPoint> cells(way);
+    grid::forEachRunNear(cells, reach, box.minX, box.minY, box.maxX, box.maxY,
+                         [&](const std::size_t begin, const std::size_t end) {
+                           const auto run = cells.subspan(begin, end - begin);
+                           for (const auto& point : run) {
+                             const auto x = static_cast<std::int64_t>(point.x);
+                             const auto y = static_cast<std::int64_t>(point.y);
+                             proximity_.mark(x - reach, y - reach, x + reach,
+                                             y + reach);
+                           }
+                           alongDisc(run, stencil, add);
+                         });
   }
 
   /// The halo of a released way: a flat disc of `reach` at `peak`, and in
@@ -31989,6 +32040,9 @@ private:
   /// The cells of the corridor opened since `buildCorridor` began it, as a
   /// box: every open cell of the corridor lies inside it. See `priceRoom`.
   Box openBox_;
+  /// The cells `openTheRunsOut` opened since the corridor was begun, as a
+  /// box. With `openBox_` it holds every open cell (`readBox`).
+  Box runOutBox_;
   mutable routing::PathLoopScratch loopScratch_;
   /// Whether a resonator is made the target length exactly, once its
   /// coupler is in, rather than at least `meander_length`.

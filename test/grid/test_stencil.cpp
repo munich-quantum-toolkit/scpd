@@ -15,7 +15,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <random>
 #include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -28,6 +30,31 @@ using Cell = std::pair<std::int32_t, std::int32_t>;
 [[nodiscard]] bool holds(const Stencil& stencil, const std::int32_t dx,
                          const std::int32_t dy) {
   return std::ranges::find(stencil.full, Cell{dx, dy}) != stencil.full.end();
+}
+
+/// A cell of a path, as `alongDisc` and `forEachRunNear` read it.
+struct PathCell {
+  std::int64_t x = 0;
+  std::int64_t y = 0;
+};
+
+constexpr std::int64_t WIDTH = 48;
+constexpr std::int64_t HEIGHT = 36;
+
+/// How often `alongDisc` along every part of `parts` applies to each cell of
+/// the grid, row by row.
+[[nodiscard]] std::vector<int>
+countsOf(const std::vector<std::span<const PathCell>>& parts,
+         const Stencil& stencil) {
+  std::vector<int> counts(static_cast<std::size_t>(WIDTH * HEIGHT), 0);
+  for (const auto part : parts) {
+    alongDisc(part, stencil, WIDTH, HEIGHT,
+              [&](const std::int64_t x, const std::int64_t y) {
+                ASSERT_TRUE(x >= 0 && y >= 0 && x < WIDTH && y < HEIGHT);
+                ++counts[static_cast<std::size_t>((y * WIDTH) + x)];
+              });
+  }
+  return counts;
 }
 
 /// A rule of 185 layout units on cells of 9.95 is 18.6 cells. The disc
@@ -82,6 +109,118 @@ TEST(Stencil, TheEdgesOfThePathsStepsCoverItsDiscs) {
     }
   }
   EXPECT_EQ(edges, everyDisc);
+}
+
+/// A walk along a path reaches the disc of every cell of it on the grid,
+/// past a cell repeated and over a jump, and no other cell; along a straight
+/// run it reaches every cell once.
+TEST(Stencil, TheWalkAlongAPathReachesItsDiscsOnTheGrid) {
+  const auto stencil = stencilOf(4, 3.6);
+  const std::vector<PathCell> path{{.x = 1, .y = 2},   {.x = 2, .y = 2},
+                                   {.x = 2, .y = 2},   {.x = 3, .y = 1},
+                                   {.x = 20, .y = 20}, {.x = 21, .y = 20},
+                                   {.x = 22, .y = 20}, {.x = 23, .y = 20}};
+  std::set<Cell> everyDisc;
+  for (const auto& cell : path) {
+    for (const auto& [dx, dy] : stencil.full) {
+      const auto x = cell.x + dx;
+      const auto y = cell.y + dy;
+      if (x >= 0 && y >= 0 && x < WIDTH && y < HEIGHT) {
+        everyDisc.emplace(static_cast<std::int32_t>(x),
+                          static_cast<std::int32_t>(y));
+      }
+    }
+  }
+  const auto counts = countsOf({path}, stencil);
+  std::set<Cell> reached;
+  for (std::int64_t y = 0; y < HEIGHT; ++y) {
+    for (std::int64_t x = 0; x < WIDTH; ++x) {
+      if (counts[static_cast<std::size_t>((y * WIDTH) + x)] > 0) {
+        reached.emplace(static_cast<std::int32_t>(x),
+                        static_cast<std::int32_t>(y));
+      }
+    }
+  }
+  EXPECT_EQ(reached, everyDisc);
+  for (std::int64_t y = 14; y <= 26; ++y) {
+    for (std::int64_t x = 14; x <= 29; ++x) {
+      EXPECT_LE(counts[static_cast<std::size_t>((y * WIDTH) + x)], 1)
+          << x << ", " << y;
+    }
+  }
+}
+
+/// A path that stays farther from a box than its disc reaches has no run
+/// near the box; one that passes by it has one, from the first cell within
+/// the reach to the last.
+TEST(Stencil, TheRunsNearABoxAreTheStretchesWithinTheReach) {
+  const std::vector<PathCell> path{
+      {.x = 0, .y = 0}, {.x = 1, .y = 0}, {.x = 2, .y = 0},  {.x = 3, .y = 0},
+      {.x = 4, .y = 0}, {.x = 5, .y = 0}, {.x = 6, .y = 0},  {.x = 7, .y = 0},
+      {.x = 8, .y = 0}, {.x = 9, .y = 0}, {.x = 10, .y = 0}, {.x = 11, .y = 0}};
+  std::vector<std::pair<std::size_t, std::size_t>> runs;
+  const auto collect = [&](const std::size_t begin, const std::size_t end) {
+    runs.emplace_back(begin, end);
+  };
+  forEachRunNear(std::span<const PathCell>(path), 2, 4, 3, 7, 6, collect);
+  EXPECT_TRUE(runs.empty());
+  forEachRunNear(std::span<const PathCell>(path), 3, 4, 3, 7, 6, collect);
+  ASSERT_EQ(runs.size(), 1U);
+  EXPECT_EQ(runs.front(), (std::pair<std::size_t, std::size_t>{1, 11}));
+}
+
+/// Random paths of steps, repeats and jumps, coming back past a box: the
+/// walks along their runs near the box give every cell of the box what the
+/// walk along the whole path gives it.
+TEST(Stencil, TheRunsNearABoxGiveItWhatTheWholePathGivesIt) {
+  std::mt19937 random(20261213);
+  const auto below = [&](const std::int64_t bound) {
+    return static_cast<std::int64_t>(random() %
+                                     static_cast<std::uint64_t>(bound));
+  };
+  for (int trial = 0; trial < 200; ++trial) {
+    const auto reach = 1 + below(6);
+    // A whole radius reaches the full reach along the axes.
+    const auto stencil =
+        stencilOf(static_cast<std::uint32_t>(reach),
+                  static_cast<double>(reach) - (trial % 2 == 0 ? 0.0 : 0.3));
+    std::vector<PathCell> path{{.x = below(WIDTH), .y = below(HEIGHT)}};
+    const auto length = 1 + below(120);
+    for (std::int64_t at = 1; at < length; ++at) {
+      const auto& last = path.back();
+      if (below(25) == 0) {
+        path.push_back({.x = below(WIDTH), .y = below(HEIGHT)});
+        continue;
+      }
+      path.push_back(
+          {.x = std::clamp<std::int64_t>(last.x + below(3) - 1, 0, WIDTH - 1),
+           .y =
+               std::clamp<std::int64_t>(last.y + below(3) - 1, 0, HEIGHT - 1)});
+    }
+    const auto minX = below(WIDTH);
+    const auto minY = below(HEIGHT);
+    const auto maxX = std::min(WIDTH - 1, minX + below(12));
+    const auto maxY = std::min(HEIGHT - 1, minY + below(12));
+    const std::span<const PathCell> whole(path);
+    std::vector<std::span<const PathCell>> runs;
+    std::size_t after = 0;
+    forEachRunNear(whole, reach, minX, minY, maxX, maxY,
+                   [&](const std::size_t begin, const std::size_t end) {
+                     EXPECT_LE(after, begin);
+                     EXPECT_LT(begin, end);
+                     after = end;
+                     runs.push_back(whole.subspan(begin, end - begin));
+                   });
+    const auto expected = countsOf({whole}, stencil);
+    const auto counts = countsOf(runs, stencil);
+    for (auto y = minY; y <= maxY; ++y) {
+      for (auto x = minX; x <= maxX; ++x) {
+        const auto cell = static_cast<std::size_t>((y * WIDTH) + x);
+        ASSERT_EQ(counts[cell], expected[cell])
+            << "trial " << trial << " at (" << x << ", " << y << ")";
+      }
+    }
+  }
 }
 
 } // namespace
