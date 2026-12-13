@@ -42,6 +42,7 @@
 #include <numeric>
 #include <numbers>
 #include <optional>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1355,21 +1356,32 @@ constexpr double MOUTH_TWIN_CELLS = 2.0;
   return side(p, q, c) * side(p, q, d) < 0 && side(c, d, p) * side(c, d, q) < 0;
 }
 
-/// Whether a point lies in a polygon, by a ray to the right.
-[[nodiscard]] bool inPolygon(const Point& q,
-                             const std::vector<Point>& polygon) {
-  bool inside = false;
+/// Call `onCrossing` with the x at which each side of a polygon crosses the
+/// row at height y, side by side. A side crosses the row when y lies
+/// between the y of its ends, the smaller included and the larger not.
+template <typename OnCrossing>
+void forEachCrossing(const double y, const std::vector<Point>& polygon,
+                     OnCrossing&& onCrossing) {
   const auto count = polygon.size();
   for (std::size_t m = 0; m < count; ++m) {
     const auto& [x1, y1] = polygon[m];
     const auto& [x2, y2] = polygon[(m + 1) % count];
-    if ((y1 > q.y) != (y2 > q.y)) {
-      const auto xc = x1 + (((q.y - y1) * (x2 - x1)) / (y2 - y1));
-      if (xc > q.x) {
-        inside = !inside;
-      }
+    if ((y1 > y) != (y2 > y)) {
+      onCrossing(x1 + (((y - y1) * (x2 - x1)) / (y2 - y1)));
     }
   }
+}
+
+/// Whether a point lies in a polygon, by a ray to the right: an odd number
+/// of the polygon's sides cross its row right of it.
+[[nodiscard]] bool inPolygon(const Point& q,
+                             const std::vector<Point>& polygon) {
+  bool inside = false;
+  forEachCrossing(q.y, polygon, [&](const double x) {
+    if (x > q.x) {
+      inside = !inside;
+    }
+  });
   return inside;
 }
 
@@ -1434,7 +1446,9 @@ lineSides(const Grid& grid, const Edge& edge,
 /// What the cells of the chip are, as bits: a row of the chip is a run of
 /// words of 64 cells, bit b of word w for cell 64 w + b. A word is read from
 /// the raster when first asked for, so a check reads only the cells near
-/// its slots and lines.
+/// its slots and lines. The words are kept per thread from check to check
+/// and cleared where the check before set them: fresh memory the size of
+/// the chip costs a check more than the words it reads.
 class RasterBits {
 public:
   /// What 64 cells of a row are.
@@ -1453,11 +1467,28 @@ public:
              const std::vector<std::array<std::int64_t, 2>>& portSlots)
       : grid_(grid), stubCode_(stubCode), feedlineCode_(feedlineCode),
         words_(static_cast<std::size_t>((grid.width + 63) / 64)),
-        known_(words_ * static_cast<std::size_t>(grid.height), 0),
-        cache_(std::make_unique_for_overwrite<Word[]>(known_.size())),
-        portSlots_(known_.size(), 0) {
+        known_(threadStore().known), cache_(threadStore().cache),
+        portSlots_(threadStore().portSlots),
+        knownWords_(threadStore().knownWords),
+        portSlotWords_(threadStore().portSlotWords) {
+    const auto size = words_ * static_cast<std::size_t>(grid.height);
+    if (known_.size() == size) {
+      for (const auto word : knownWords_) {
+        known_[word] = 0;
+      }
+      for (const auto word : portSlotWords_) {
+        portSlots_[word] = 0;
+      }
+    } else {
+      known_.assign(size, 0);
+      cache_ = std::make_unique_for_overwrite<Word[]>(size);
+      portSlots_.assign(size, 0);
+    }
+    knownWords_.clear();
+    portSlotWords_.clear();
     for (const auto& [x, y] : portSlots) {
       if (grid.inside(x, y)) {
+        portSlotWords_.push_back(wordOf(x, y));
         portSlots_[wordOf(x, y)] |= bitOf(x);
       }
     }
@@ -1493,6 +1524,7 @@ public:
       // A free cell is neither wall, whatever the codes of the walls.
       word.stub &= ~word.open;
       word.feedline &= ~word.open;
+      knownWords_.push_back(index);
       cache_[index] = word;
       known_[index] = 1;
     }
@@ -1532,15 +1564,32 @@ private:
     return std::uint64_t{1} << static_cast<unsigned>(x % 64);
   }
 
+  /// The words of the checks of a thread, and the words of `known` and
+  /// `portSlots` the check before set.
+  struct Store {
+    std::vector<std::uint8_t> known;
+    std::unique_ptr<Word[]> cache;
+    std::vector<std::uint64_t> portSlots;
+    std::vector<std::size_t> knownWords;
+    std::vector<std::size_t> portSlotWords;
+  };
+  [[nodiscard]] static Store& threadStore() {
+    thread_local Store store;
+    return store;
+  }
+
   const Grid& grid_;
   int stubCode_;
   int feedlineCode_;
   std::size_t words_;
   /// Per word: whether `cache_` holds it.
-  std::vector<std::uint8_t> known_;
-  std::unique_ptr<Word[]> cache_;
+  std::vector<std::uint8_t>& known_;
+  std::unique_ptr<Word[]>& cache_;
   /// The cells of the port runs' slots, every word known from the start.
-  std::vector<std::uint64_t> portSlots_;
+  std::vector<std::uint64_t>& portSlots_;
+  /// The words this check set in `known_` and in `portSlots_`.
+  std::vector<std::size_t>& knownWords_;
+  std::vector<std::size_t>& portSlotWords_;
 };
 
 /// The cells a crossing slot covers, as offsets from a cell, in the order
@@ -1624,6 +1673,15 @@ struct Footprint {
   }
 };
 
+/// The crossing rule of the slot checks of this thread (`SlotPlacer::rule`),
+/// kept from check to check: a rule over the whole chip, made anew, costs a
+/// check more than the band around the feedlines that a build writes
+/// (`routing::CrossingConstraints::build`).
+[[nodiscard]] routing::CrossingConstraints& threadSlotRule() {
+  thread_local routing::CrossingConstraints rule;
+  return rule;
+}
+
 /// The crossing slots of every feedline edge of the graph. Slots are laid
 /// from either end of the edge, each at the first place past the one
 /// before where it fits; the end that gives more slots counts. The same
@@ -1649,8 +1707,9 @@ struct SlotPlacer {
   /// The cells of the chip as bits, read as `examine` asks for them.
   mutable std::optional<RasterBits> bits;
   /// The feedline routing's crossing rule over the edges between couplers
-  /// (`slotCrossingRule`), and how far it reaches.
-  routing::CrossingConstraints rule;
+  /// (`slotCrossingRule`), and how far it reaches. The rule is the thread's
+  /// (`threadSlotRule`); `run` builds it for this graph.
+  routing::CrossingConstraints& rule = threadSlotRule();
   int ruleReach = 0;
   /// Per heading and mask of the rule: whether a wire on the heading may
   /// enter a cell with that mask.
@@ -1988,14 +2047,39 @@ struct SlotPlacer {
   /// Per offset of a footprint, the number of steps along a straight edge
   /// on `step` to the point nearest the cell, and whether that point lies
   /// within `ownReach`, squared, of the cell.
+  ///
+  /// On a step of whole numbers every squared distance is a whole number
+  /// and exact, and it falls and then rises along the edge: the nearest
+  /// point is one of the two around the cell's foot on the edge's line, the
+  /// first of them on a tie. Only the points from one before them to one
+  /// after them are measured then.
   static void nearest(Footprint& footprint, const Point& step,
                       const double ownReach) {
     footprint.nearestStep.reserve(footprint.cells.size());
     footprint.nearOwn.reserve(footprint.cells.size());
+    constexpr double WHOLE_LIMIT = 1024.0;
+    const auto whole = [](const double value) {
+      return std::nearbyint(value) == value && std::abs(value) <= WHOLE_LIMIT;
+    };
+    const auto length = (step.x * step.x) + (step.y * step.y);
+    const bool exact = whole(step.x) && whole(step.y) && length > 0.0;
     for (const auto& [dx, dy] : footprint.cells) {
+      auto from = -OWN_WINDOW;
+      auto to = OWN_WINDOW;
+      if (exact) {
+        // The step of the foot, rounded down, within the window.
+        const auto foot = std::clamp(
+            std::floor(((static_cast<double>(dx) * step.x) +
+                        (static_cast<double>(dy) * step.y)) /
+                       length),
+            static_cast<double>(-OWN_WINDOW), static_cast<double>(OWN_WINDOW));
+        const auto at = static_cast<std::ptrdiff_t>(foot);
+        from = std::max(-OWN_WINDOW, at - 1);
+        to = std::min(OWN_WINDOW, at + 2);
+      }
       std::int64_t best = 0;
       auto bestApart = std::numeric_limits<double>::infinity();
-      for (auto j = -OWN_WINDOW; j <= OWN_WINDOW; ++j) {
+      for (auto j = from; j <= to; ++j) {
         const auto ex =
             static_cast<double>(dx) - (static_cast<double>(j) * step.x);
         const auto ey =
@@ -3004,6 +3088,8 @@ selfBottlenecks(const SlotGraph& graph, const Grid& grid,
 /// free cells of the chip as bits: a row of the chip is a run of 64-bit
 /// words, bit b of word w for cell 64 w + b. A word of free cells (a chamber
 /// or a cut line) is read from the raster when a fill first asks for it.
+/// The bits of the line and of the fills are kept per thread from check to
+/// check and cleared where they were set, as `RasterBits` keeps its words.
 class SideFill {
 public:
   /// How much a fill took: the number of cells, and whether that is the
@@ -3015,9 +3101,18 @@ public:
 
   SideFill(const Grid& grid, RasterBits& bits)
       : grid_(grid), bits_(bits), words_(bits.words()),
-        line_(words_ * static_cast<std::size_t>(grid.height), 0),
-        seen_{std::vector<std::uint64_t>(line_.size(), 0),
-              std::vector<std::uint64_t>(line_.size(), 0)} {}
+        line_(threadStore().line), seen_(threadStore().seen),
+        touched_(threadStore().touched) {
+    const auto size = words_ * static_cast<std::size_t>(grid.height);
+    if (line_.size() == size) {
+      clear();
+    } else {
+      line_.assign(size, 0);
+      seen_[0].assign(size, 0);
+      seen_[1].assign(size, 0);
+      touched_.clear();
+    }
+  }
 
   /// Begin a new line: forget the last line and its fills.
   void clear() {
@@ -3032,8 +3127,8 @@ public:
   /// Make a cell part of the line, which no fill crosses.
   void block(const std::int64_t x, const std::int64_t y) {
     const auto word = wordOf(x, y);
-    line_[word] |= bitOf(x);
     touched_.push_back(word);
+    line_[word] |= bitOf(x);
   }
 
   /// Whether a cell is free and not on the line.
@@ -3166,18 +3261,29 @@ private:
     for (auto w = static_cast<std::size_t>(left / 64);
          w <= static_cast<std::size_t>(right / 64); ++w) {
       const auto word = (static_cast<std::size_t>(y) * words_) + w;
-      bits[word] |= rangeMask(w, left, right);
       touched_.push_back(word);
+      bits[word] |= rangeMask(w, left, right);
     }
+  }
+
+  /// The bits of the fills of a thread, and the words they set.
+  struct Store {
+    std::vector<std::uint64_t> line;
+    std::array<std::vector<std::uint64_t>, 2> seen;
+    std::vector<std::size_t> touched;
+  };
+  [[nodiscard]] static Store& threadStore() {
+    thread_local Store store;
+    return store;
   }
 
   const Grid& grid_;
   RasterBits& bits_;
   std::size_t words_;
-  std::vector<std::uint64_t> line_;
-  std::array<std::vector<std::uint64_t>, 2> seen_;
+  std::vector<std::uint64_t>& line_;
+  std::array<std::vector<std::uint64_t>, 2>& seen_;
   /// The words a line or a fill set bits in, to clear for the next line.
-  std::vector<std::size_t> touched_;
+  std::vector<std::size_t>& touched_;
   std::vector<Cell> pending_;
 };
 
@@ -4724,6 +4830,11 @@ constexpr double FAN_APEX_CELLS = 2.0;
 /// How near the apex of a fan a cell may lie and still be placed on a side
 /// of the gate the fan keeps: nearer, the lines are one.
 constexpr double FAN_APEX_SIDE_CELLS = 3.0;
+/// How far off a side of the room between two gates of a fan a cell may lie
+/// and still need the test of its distance from the side: the two cells
+/// within which a wall counts as part of the side, and one cell more for
+/// rounding (`Checker::mergeFans`).
+constexpr double FAN_SIDE_REACH = 3.0;
 /// How near a gate outside the fan a cell beside a dropped gate may lie and
 /// still be placed on a side of the kept gate: nearer, it may lie beyond
 /// that gate.
@@ -4807,6 +4918,13 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
       }
     }
   }
+  // The port slots in the order of their rows, for `clean` to look only at
+  // the rows of its room.
+  const auto rowOf = [](const std::array<std::int64_t, 2>& slot) {
+    return slot[1];
+  };
+  auto portSlotsByRow = graph_.portSlots;
+  std::ranges::sort(portSlotsByRow, {}, rowOf);
   const auto clean = [&](const Gate& g, const Gate& h,
                          const std::array<std::size_t, 2>& apex) {
     const auto& a = g.at[apex[0]];
@@ -4833,16 +4951,61 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
       return p.x >= minX - reach - 1.0 && p.x <= maxX + reach + 1.0 &&
              p.y >= minY - reach - 1.0 && p.y <= maxY + reach + 1.0;
     };
+    // The x of the cells of the row at height y that may lie within
+    // `FAN_SIDE_REACH` of the side from `from` to `to`: in the side's box
+    // and in the band along its line, both widened by the reach. The span is
+    // empty when its first x lies past its last.
+    const auto nearSpan = [](const Point& from, const Point& to,
+                             const double y) -> std::array<double, 2> {
+      if (y < std::min(from.y, to.y) - FAN_SIDE_REACH ||
+          y > std::max(from.y, to.y) + FAN_SIDE_REACH) {
+        return {1.0, 0.0};
+      }
+      std::array span{std::min(from.x, to.x) - FAN_SIDE_REACH,
+                      std::max(from.x, to.x) + FAN_SIDE_REACH};
+      const auto dx = to.x - from.x;
+      const auto dy = to.y - from.y;
+      if (dy != 0.0) {
+        const auto middle = from.x + ((y - from.y) * dx / dy);
+        const auto half = FAN_SIDE_REACH * std::hypot(dx, dy) / std::abs(dy);
+        span[0] = std::max(span[0], middle - half);
+        span[1] = std::min(span[1], middle + half);
+      }
+      return span;
+    };
     // The cells inside the room between the two gates, a cell or more off
     // its sides: a wall there parts the room, and their chambers are the
-    // ones between the gates.
+    // ones between the gates. A cell lies in the room when an odd number of
+    // the room's sides cross its row right of it (`inPolygon`), so only the
+    // cells from the first crossing of a row to the last can.
     std::set<std::int64_t> inner;
+    std::int64_t lastInner = -1;
+    std::vector<double> crossings;
+    std::vector<std::array<double, 2>> nearSpans(room.size());
+    const auto boxFromX = static_cast<std::int64_t>(std::floor(minX));
+    const auto boxToX = static_cast<std::int64_t>(std::ceil(maxX));
     for (auto y = static_cast<std::int64_t>(std::floor(minY));
          y <= static_cast<std::int64_t>(std::ceil(maxY)); ++y) {
-      for (auto x = static_cast<std::int64_t>(std::floor(minX));
-           x <= static_cast<std::int64_t>(std::ceil(maxX)); ++x) {
-        const Point p{static_cast<double>(x), static_cast<double>(y)};
-        if (!grid_.inside(x, y) || !inPolygon(p, room) || atApex(p)) {
+      const auto rowY = static_cast<double>(y);
+      crossings.clear();
+      forEachCrossing(rowY, room,
+                      [&](const double x) { crossings.push_back(x); });
+      if (crossings.empty()) {
+        continue;
+      }
+      for (std::size_t m = 0; m < room.size(); ++m) {
+        nearSpans[m] = nearSpan(room[m], room[(m + 1) % room.size()], rowY);
+      }
+      const auto [leftmost, rightmost] = std::ranges::minmax(crossings);
+      const auto fromX =
+          std::max(boxFromX, static_cast<std::int64_t>(std::floor(leftmost)));
+      const auto toX =
+          std::min(boxToX, static_cast<std::int64_t>(std::ceil(rightmost)));
+      for (auto x = fromX; x <= toX; ++x) {
+        const Point p{static_cast<double>(x), rowY};
+        const auto rightOf = std::ranges::count_if(
+            crossings, [&](const double crossing) { return crossing > p.x; });
+        if (!grid_.inside(x, y) || rightOf % 2 == 0 || atApex(p)) {
           continue;
         }
         const auto value = grid_.at(x, y);
@@ -4850,14 +5013,19 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
           continue;
         }
         // A wall more than two cells off every side, or a chamber a cell or
-        // more off every side.
+        // more off every side. A cell outside the near spans of all sides
+        // lies further off every side than that.
         const auto wall = value < CHAMBER;
         bool nearSide = false;
-        for (std::size_t m = 0; m < room.size() && !nearSide; ++m) {
-          const auto& from = room[m];
-          const auto& to = room[(m + 1) % room.size()];
-          nearSide = wall ? distanceToSegmentAtMost(p, from, to, 2.0)
-                          : distanceToSegmentBelow(p, from, to, 1.0);
+        if (std::ranges::any_of(nearSpans, [&](const auto& span) {
+              return span[0] <= p.x && p.x <= span[1];
+            })) {
+          for (std::size_t m = 0; m < room.size() && !nearSide; ++m) {
+            const auto& from = room[m];
+            const auto& to = room[(m + 1) % room.size()];
+            nearSide = wall ? distanceToSegmentAtMost(p, from, to, 2.0)
+                            : distanceToSegmentBelow(p, from, to, 1.0);
+          }
         }
         if (nearSide) {
           continue;
@@ -4865,7 +5033,10 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
         if (wall) {
           return false;
         }
-        inner.insert(value - CHAMBER);
+        if (value - CHAMBER != lastInner) {
+          lastInner = value - CHAMBER;
+          inner.insert(lastInner);
+        }
       }
     }
     // A crossing slot whose wire comes out between the gates.
@@ -4886,7 +5057,15 @@ void Checker::mergeFans(const std::vector<EdgeSlots>& slots) {
         }
       }
     }
-    for (const auto& [x, y] : graph_.portSlots) {
+    // Only a port slot in a row of the room's box can lie in the room.
+    const auto rows = std::ranges::subrange(
+        std::ranges::lower_bound(portSlotsByRow,
+                                 static_cast<std::int64_t>(std::floor(minY)),
+                                 {}, rowOf),
+        std::ranges::upper_bound(portSlotsByRow,
+                                 static_cast<std::int64_t>(std::ceil(maxY)), {},
+                                 rowOf));
+    for (const auto& [x, y] : rows) {
       const Point p{static_cast<double>(x), static_cast<double>(y)};
       if (p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY &&
           inPolygon(p, room)) {
@@ -7496,16 +7675,19 @@ std::pair<SlotCheckResult, json> Checker::run() {
 /// round is SAT and the ways out of the slots its wires took narrow a gate
 /// past its load, the gate takes the capacity left to it (`fixed`) and the
 /// check runs again. A gate still over after the last round makes the check
-/// UNSAT; its wires are crowded.
+/// UNSAT; its wires are crowded. The first round judges the graph given; a
+/// round after it judges a copy with the capacities the rounds before fixed.
 template <typename Run>
-std::pair<SlotCheckResult, json> withEscapeRounds(SlotGraph graph, Run&& run) {
-  auto checked = run(graph);
+std::pair<SlotCheckResult, json> withEscapeRounds(const SlotGraph& given,
+                                                  Run&& run) {
+  auto checked = run(given);
+  std::optional<SlotGraph> capped;
   for (std::int64_t round = 0;
-       graph.escapeRounds > 0 && checked.first.verdict == "SAT" &&
+       given.escapeRounds > 0 && checked.first.verdict == "SAT" &&
        !checked.first.escapeCaps.empty();
        ++round) {
     auto& result = checked.first;
-    if (round == graph.escapeRounds) {
+    if (round == given.escapeRounds) {
       // Rounds spent while ways out still narrow gates: the gates whose load
       // passes what is left make the check UNSAT.
       for (const auto& name : result.escapeOver) {
@@ -7520,7 +7702,10 @@ std::pair<SlotCheckResult, json> withEscapeRounds(SlotGraph graph, Run&& run) {
       }
       break;
     }
-    for (auto& edge : graph.edges) {
+    if (!capped.has_value()) {
+      capped = given;
+    }
+    for (auto& edge : capped->edges) {
       if (const auto found = result.escapeCaps.find(edge.name);
           found != result.escapeCaps.end()) {
         if (edge.capacityBefore < 0) {
@@ -7531,7 +7716,7 @@ std::pair<SlotCheckResult, json> withEscapeRounds(SlotGraph graph, Run&& run) {
         edge.fixed = true;
       }
     }
-    checked = run(graph);
+    checked = run(*capped);
   }
   return checked;
 }

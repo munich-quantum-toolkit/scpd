@@ -50,6 +50,12 @@ public:
   /// Build the constraints of a grid from routed feedlines. Feedlines flagged
   /// in `skip` are left out. The first and last `pinCells` cells of every
   /// feedline, and one cell around them, may not be entered.
+  ///
+  /// The constraints of the build before are gone. On a grid of the same
+  /// size, the build clears only the blocks of cells that the build before
+  /// wrote: the capacity check of the coupler insertion builds the
+  /// constraints of a large grid thousands of times, and a band around the
+  /// feedlines is a small part of it.
   void build(uint32_t width, uint32_t height,
              const std::vector<Path>& feedlines, const std::vector<bool>& skip,
              int expandRadius = 10, std::size_t pinCells = PIN_CELLS);
@@ -81,9 +87,15 @@ public:
   [[nodiscard]] uint8_t maskAt(uint32_t x, uint32_t y) const;
 
 private:
+  /// The number of cells in a block of `written_`.
+  static constexpr std::size_t BLOCK_CELLS = 64;
+
   uint32_t width_ = 0;
   uint32_t height_ = 0;
   std::vector<uint8_t> masks_;
+  /// One bit per block of `BLOCK_CELLS` cells of `masks_`: whether the last
+  /// build wrote a cell of the block.
+  std::vector<uint64_t> written_;
 };
 
 } // namespace mqt::scpd::routing

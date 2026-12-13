@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -232,6 +233,37 @@ TEST(SlotCheck, CountsTheCrossingSlotsOfEveryFeedlineEdge) {
   EXPECT_GT(result.slots.at("f1"), 0U);
   EXPECT_EQ(result.slots.at("f1"),
             graph.at("crossSlots").at("edges").at(0).at("slots").size());
+}
+
+/// A feedline edge on a diagonal takes crossing slots as one along a row
+/// does: its own wall, the band within half a clearance of its line, leaves
+/// a slot free. Here f1 runs from (60, 60) to (170, 170), chamber 0 above
+/// its band and chamber 1 below.
+TEST(SlotCheck, CountsTheCrossingSlotsOfADiagonalFeedlineEdge) {
+  Drawing chip(260, 260, 19.0);
+  for (std::int64_t y = 0; y < 260; ++y) {
+    for (std::int64_t x = 0; x < 260; ++x) {
+      if (std::abs(x - y) <= 13) {
+        chip.fill(x, y, x, y,
+                  x + y >= 120 && x + y <= 340 ? FEEDLINE : ARTWORK);
+      } else if (y > x) {
+        chip.fill(x, y, x, y, CHAMBER + 1);
+      }
+    }
+  }
+  json points = json::array();
+  for (int k = 60; k <= 170; ++k) {
+    points.push_back({k, k});
+  }
+  chip.strokes.push_back(
+      {{"name", "f1"}, {"kind", "feedline"}, {"points", std::move(points)}});
+  chip.wire("1", {200, 40}, 0, {40, 200}, 1, {"f1"});
+
+  const auto result = slotCheck(chip.text());
+
+  ASSERT_TRUE(result.slots.contains("f1"));
+  EXPECT_GT(result.slots.at("f1"), 0U);
+  EXPECT_EQ(result.verdict, "SAT");
 }
 
 /// The slots of a straight piece are spread evenly over it, with equal gaps
@@ -731,20 +763,21 @@ TEST(SlotCheck, KeepsTheWiresInTheirRingOrderAtAGateBetweenWireEnds) {
 /// chamber raster cuts it (33q_dense, chain 3: g240 to g243): a chip of 60
 /// by 40 cells, the far wall along rows 0 to 5, the tip wall down column
 /// 30 from row 30, and the gates g0, g1 and g2 from the tip at (30, 30) to
-/// (28, 6), (30, 6) and (32, 6). Left of g0 lies chamber 0, between g0 and
-/// g1 the sliver chamber 1, between g1 and g2 chamber 2 and right of g2
-/// chamber 3. Each gate holds one wire; g0 and g2 see every chamber of the
-/// fan beside them and have no clear sides, as the raster leaves them.
-Drawing fanChip() {
+/// (30 - spread, 6), (30, 6) and (30 + spread, 6). Left of g0 lies chamber
+/// 0, between g0 and g1 chamber 1, a sliver at the spread of two cells,
+/// between g1 and g2 chamber 2 and right of g2 chamber 3. Each gate holds
+/// one wire; g0 and g2 see every chamber of the fan beside them and have
+/// no clear sides, as the raster leaves them.
+Drawing fanChip(const int spread = 2) {
   Drawing chip(60, 40, 4.0);
   chip.fill(0, 0, 59, 5, ARTWORK);
   chip.fill(0, 30, 29, 39, CHAMBER);
   chip.fill(30, 30, 30, 39, ARTWORK);
   chip.fill(31, 30, 59, 39, CHAMBER + 3);
   for (int y = 6; y < 30; ++y) {
-    const auto spread = 2.0 * (29.0 - y) / 23.0;
-    const auto left = static_cast<std::int64_t>(std::lround(30.0 - spread));
-    const auto right = static_cast<std::int64_t>(std::lround(30.0 + spread));
+    const auto off = spread * (29.0 - y) / 23.0;
+    const auto left = static_cast<std::int64_t>(std::lround(30.0 - off));
+    const auto right = static_cast<std::int64_t>(std::lround(30.0 + off));
     chip.fill(0, y, left - 1, y, CHAMBER);
     chip.fill(left + 1, y, 29, y, CHAMBER + 1);
     chip.fill(31, y, right - 1, y, CHAMBER + 2);
@@ -767,9 +800,9 @@ Drawing fanChip() {
                           {"slot", false},
                           {"terminal", false}});
   };
-  gate("g0", 28, {0, 1, 2, 3});
+  gate("g0", 30 - spread, {0, 1, 2, 3});
   gate("g1", 30, {1, 2});
-  gate("g2", 32, {0, 1, 2, 3});
+  gate("g2", 30 + spread, {0, 1, 2, 3});
   chip.wire("1", {10, 20}, 0, {50, 20}, 3, {});
   chip.wire("2", {10, 22}, 0, {50, 22}, 3, {});
   return chip;
@@ -819,6 +852,71 @@ TEST(SlotCheck, AFanWithAPortBetweenItsGatesStaysApart) {
   for (const auto& merged : graph.at("mergedGates")) {
     EXPECT_NE(merged.at("name"), "g0");
   }
+}
+
+/// A wall between two gates of a fan, more than two cells off the sides of
+/// the room between them, parts that room: here a cell of artwork at
+/// (25, 12), between g0 and g1 and more than three cells off both, keeps
+/// g0 apart. g2 still joins g1.
+TEST(SlotCheck, AFanWithAWallBetweenItsGatesStaysApart) {
+  auto chip = fanChip(12);
+  chip.fill(25, 12, 25, 12, ARTWORK);
+
+  const auto graph = json::parse(slotCheck(fanText(chip, true)).graph);
+
+  std::vector<std::string> merged;
+  for (const auto& gate : graph.at("mergedGates")) {
+    merged.push_back(gate.at("name"));
+  }
+  EXPECT_EQ(merged, std::vector<std::string>{"g2"});
+  EXPECT_FALSE(edgeNamed(graph, "g0").is_null());
+}
+
+/// A wall within two cells of a side of the room between two gates of a
+/// fan belongs to that side and parts nothing: here a cell of artwork at
+/// (22, 12), less than a cell off g0.
+TEST(SlotCheck, AFanWithAWallBesideAGateIsStillMerged) {
+  auto chip = fanChip(12);
+  chip.fill(22, 12, 22, 12, ARTWORK);
+
+  const auto graph = json::parse(slotCheck(fanText(chip, true)).graph);
+
+  EXPECT_EQ(graph.at("mergedGates").size(), 2U);
+  EXPECT_TRUE(edgeNamed(graph, "g0").is_null());
+  EXPECT_EQ(edgeNamed(graph, "g1").at("merged"), (json{"g0", "g2"}));
+}
+
+/// A port slot in the room between two gates of a fan keeps them apart,
+/// also on the last row of the room: here a port slot at (25, 6), on the row
+/// of the gates' far ends between g0 and g1, keeps g0 apart. The port slots
+/// on the rows above and below the fan and right of g2 part nothing, and g2
+/// still joins g1.
+TEST(SlotCheck, AFanWithAPortSlotBetweenItsGatesStaysApart) {
+  auto graph = json::parse(fanText(fanChip(12), true));
+  graph["slots"] = {{25, 2}, {25, 6}, {50, 12}, {10, 35}};
+
+  const auto checked = json::parse(slotCheck(graph.dump()).graph);
+
+  std::vector<std::string> merged;
+  for (const auto& gate : checked.at("mergedGates")) {
+    merged.push_back(gate.at("name"));
+  }
+  EXPECT_EQ(merged, std::vector<std::string>{"g2"});
+  EXPECT_FALSE(edgeNamed(checked, "g0").is_null());
+}
+
+/// Port slots outside the rooms between the gates of a fan part nothing:
+/// here on the rows above and below the fan, and on a row of the fan right
+/// of g2.
+TEST(SlotCheck, AFanWithPortSlotsOutsideItsRoomsIsStillMerged) {
+  auto graph = json::parse(fanText(fanChip(12), true));
+  graph["slots"] = {{25, 2}, {50, 12}, {10, 35}};
+
+  const auto checked = json::parse(slotCheck(graph.dump()).graph);
+
+  EXPECT_EQ(checked.at("mergedGates").size(), 2U);
+  EXPECT_TRUE(edgeNamed(checked, "g0").is_null());
+  EXPECT_EQ(edgeNamed(checked, "g1").at("merged"), (json{"g0", "g2"}));
 }
 
 TEST(SlotCheck, GateOverCapacityIsUnsat) {
@@ -960,6 +1058,66 @@ TEST(SlotCheck, ARasterViewIsJudgedAsTheCodes) {
     EXPECT_EQ(quickViewed.over, quickCoded.over);
     EXPECT_EQ(quickViewed.crowded, quickCoded.crowded);
   }
+}
+
+/// A check keeps nothing of the check before it on the same thread. A
+/// chip with a slot on f1 and a stub's room round the slot's upper exit is
+/// judged after a check of the same chip whose upper exit lies in a stub's
+/// wall and whose feedline holds the slot of a port run, as it is judged on
+/// a thread of its own. Each thread is new, so no check of another test
+/// comes before.
+TEST(SlotCheck, ACheckKeepsNothingOfTheCheckBefore) {
+  auto chip = feedlineChip();
+  chip.wire("1", {200, 60}, 0, {200, 220}, 1, {"f1"});
+  addStub(chip, "9", 145);
+  chip.wire("7", {60, 152}, 0, {200, 50}, 0, {});
+  auto before = chip;
+  before.fill(70, 150, 90, 158, STUB);
+  auto beforeGraph = json::parse(before.text());
+  for (int x = 60; x <= 100; ++x) {
+    beforeGraph["slots"].push_back({x, 165});
+  }
+
+  SlotCheckResult alone;
+  std::thread([&] { alone = slotCheck(chip.text()); }).join();
+  SlotCheckResult after;
+  std::thread([&] {
+    (void)slotCheck(beforeGraph.dump());
+    after = slotCheck(chip.text());
+  }).join();
+
+  EXPECT_EQ(after.verdict, alone.verdict);
+  EXPECT_EQ(after.lost, alone.lost);
+  EXPECT_EQ(after.over, alone.over);
+  EXPECT_EQ(after.slots, alone.slots);
+  EXPECT_EQ(after.graph, alone.graph);
+}
+
+/// A check reads none of the chip of the check before it on the same
+/// thread: with a row of artwork across f1, where no crossing slot fits, a
+/// chip is judged after a check of the same chip without that row as it is
+/// judged on a thread of its own. Each thread is new, as above.
+TEST(SlotCheck, ACheckReadsNoneOfTheChipOfTheCheckBefore) {
+  auto before = feedlineChip();
+  before.wire("1", {200, 60}, 0, {200, 220}, 1, {"f1"});
+  auto chip = before;
+  chip.fill(60, 165, 100, 165, ARTWORK);
+
+  SlotCheckResult alone;
+  std::thread([&] { alone = slotCheck(chip.text()); }).join();
+  SlotCheckResult first;
+  SlotCheckResult after;
+  std::thread([&] {
+    first = slotCheck(before.text());
+    after = slotCheck(chip.text());
+  }).join();
+
+  EXPECT_EQ(first.slots.at("f1"), 1U);
+  EXPECT_EQ(alone.slots.at("f1"), 0U);
+  EXPECT_EQ(after.verdict, alone.verdict);
+  EXPECT_EQ(after.lost, alone.lost);
+  EXPECT_EQ(after.slots, alone.slots);
+  EXPECT_EQ(after.graph, alone.graph);
 }
 
 TEST(SlotCheck, RejectsAGraphWithoutRaster) {

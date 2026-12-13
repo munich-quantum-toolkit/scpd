@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -30,7 +31,30 @@ void CrossingConstraints::build(const uint32_t width, const uint32_t height,
                                 const std::size_t pinCells) {
   width_ = width;
   height_ = height;
-  masks_.assign(static_cast<std::size_t>(width) * height, 0);
+  const auto cells = static_cast<std::size_t>(width) * height;
+  const auto blocks = (cells + BLOCK_CELLS - 1) / BLOCK_CELLS;
+  const auto words = (blocks + 63) / 64;
+  if (masks_.size() == cells && written_.size() == words) {
+    for (std::size_t word = 0; word < words; ++word) {
+      for (auto bits = written_[word]; bits != 0; bits &= bits - 1) {
+        const auto first =
+            ((word * 64) + static_cast<std::size_t>(std::countr_zero(bits))) *
+            BLOCK_CELLS;
+        std::fill_n(masks_.begin() + static_cast<std::ptrdiff_t>(first),
+                    std::min(BLOCK_CELLS, cells - first), uint8_t{0});
+      }
+      written_[word] = 0;
+    }
+  } else {
+    masks_.assign(cells, 0);
+    written_.assign(words, 0);
+  }
+  // The mask of a cell, its block marked as written.
+  const auto maskOf = [&](const std::size_t cell) -> uint8_t& {
+    const auto block = cell / BLOCK_CELLS;
+    written_[block / 64] |= uint64_t{1} << (block % 64);
+    return masks_[cell];
+  };
   const auto w = static_cast<int64_t>(width);
   const auto h = static_cast<int64_t>(height);
   const auto blockAround = [&](const int64_t cx, const int64_t cy,
@@ -42,8 +66,8 @@ void CrossingConstraints::build(const uint32_t width, const uint32_t height,
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
           continue;
         }
-        masks_[(static_cast<std::size_t>(ny) * width) +
-               static_cast<std::size_t>(nx)] = CURVE_ZONE;
+        maskOf((static_cast<std::size_t>(ny) * width) +
+               static_cast<std::size_t>(nx)) = CURVE_ZONE;
       }
     }
   };
@@ -106,8 +130,8 @@ void CrossingConstraints::build(const uint32_t width, const uint32_t height,
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
           continue;
         }
-        uint8_t& mask = masks_[(static_cast<std::size_t>(ny) * width) +
-                               static_cast<std::size_t>(nx)];
+        uint8_t& mask = maskOf((static_cast<std::size_t>(ny) * width) +
+                               static_cast<std::size_t>(nx));
         if (mask != CURVE_ZONE) {
           mask |= bit;
         }
@@ -132,6 +156,7 @@ void CrossingConstraints::build(const uint32_t width, const uint32_t height,
 
 void CrossingConstraints::clear() {
   masks_.clear();
+  written_.clear();
   width_ = 0;
   height_ = 0;
 }

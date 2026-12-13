@@ -140,3 +140,62 @@ TEST(CrossingConstraints, SkippedWayMarksNothing) {
     }
   }
 }
+
+// A build keeps no mask of the build before: on a grid of the same size, on
+// a grid of the same number of cells in another shape, on a grid of another
+// size, and after `clear`, every cell carries the mask the rule states for
+// the new ways alone.
+TEST(CrossingConstraints, ARebuildKeepsNoMaskOfTheBuildBefore) {
+  constexpr int RADIUS = 6;
+  constexpr std::size_t PIN_CELLS = 3;
+  struct Round {
+    uint32_t width;
+    uint32_t height;
+    std::vector<Path> ways;
+    bool clearFirst;
+  };
+  const std::vector<Round> rounds{
+      {.width = 90,
+       .height = 80,
+       .ways = {wayOf(40, 30, {6, 5, 4, 3, 2, 1, 0, 7}, 7),
+                wayOf(88, 5, {4, 3, 2}, 12)},
+       .clearFirst = false},
+      {.width = 90,
+       .height = 80,
+       .ways = {wayOf(2, 3, {6, 5, 4, 6}, 9)},
+       .clearFirst = false},
+      {.width = 90, .height = 80, .ways = {}, .clearFirst = false},
+      {.width = 80,
+       .height = 90,
+       .ways = {wayOf(60, 70, {1, 2, 0, 7}, 8)},
+       .clearFirst = false},
+      {.width = 50,
+       .height = 40,
+       .ways = {wayOf(5, 20, {6}, 40)},
+       .clearFirst = false},
+      {.width = 90,
+       .height = 80,
+       .ways = {wayOf(40, 30, {6, 5, 4, 3, 2, 1, 0, 7}, 7)},
+       .clearFirst = false},
+      {.width = 90,
+       .height = 80,
+       .ways = {wayOf(2, 3, {6, 5, 4, 6}, 9)},
+       .clearFirst = true},
+  };
+  CrossingConstraints rule;
+  for (std::size_t round = 0; round < rounds.size(); ++round) {
+    const auto& [width, height, ways, clearFirst] = rounds[round];
+    if (clearFirst) {
+      rule.clear();
+    }
+    rule.build(width, height, ways, {}, RADIUS, PIN_CELLS);
+    const auto expected = masksByRule(width, height, ways, RADIUS, PIN_CELLS);
+    for (uint32_t y = 0; y < height; ++y) {
+      for (uint32_t x = 0; x < width; ++x) {
+        ASSERT_EQ(rule.maskAt(x, y),
+                  expected[(static_cast<std::size_t>(y) * width) + x])
+            << "round " << round << ", cell (" << x << ", " << y << ")";
+      }
+    }
+  }
+}
