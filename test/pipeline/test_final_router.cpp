@@ -3504,6 +3504,44 @@ TEST(FinalRouter, RecordsItsGridAndEverySearchOfAPhaseForItsDashboard) {
   }
 }
 
+/// The dearest price on an open cell of a search record's box: the largest
+/// of the prices its `price` layer names.
+int dearestPriceOf(const nlohmann::json& search) {
+  const auto price = search.value("price", std::string{});
+  int dearest = 0;
+  for (auto at = price.find(':'); at != std::string::npos;
+       at = price.find(':', at + 1)) {
+    dearest = std::max(dearest, std::atoi(price.c_str() + at + 1));
+  }
+  return dearest;
+}
+
+/// The feedline refinement prices the room around the chain edges at five
+/// times the price of the room around any other wire, on top of the room
+/// price it builds for every search; the refinement before the feedlines
+/// has no edges to price.
+TEST(FinalRouter, TheFeedlineRefinementPricesTheRoomAroundTheEdges) {
+  const auto records = recordsOf(withDebugPages(fourQubit(), [](auto& debug) {
+    debug.pre_feedline_refinement_dashboard = true;
+    debug.feedline_constrained_refinement_dashboard = true;
+  }));
+  const auto grids = ofKind(records, "grid");
+  ASSERT_EQ(grids.size(), 1U);
+  const auto wirePrice = grids.front().at("tuning").at("wirePrice").get<int>();
+  ASSERT_GT(wirePrice, 0);
+  const auto edgePrice = std::min(127, 5 * wirePrice);
+
+  std::map<std::string, int> dearest;
+  for (const auto& search : ofKind(records, "search")) {
+    auto& most = dearest[search.at("phase").get<std::string>()];
+    most = std::max(most, dearestPriceOf(search));
+  }
+  ASSERT_TRUE(dearest.contains("pre-feedline-refinement"));
+  ASSERT_TRUE(dearest.contains("feedline-constrained-refinement"));
+  EXPECT_LT(dearest["pre-feedline-refinement"], edgePrice);
+  EXPECT_GE(dearest["feedline-constrained-refinement"], edgePrice);
+}
+
 /// A sink that no page asks for gets nothing: the `[debug]` section decides
 /// what is recorded, not the presence of the sink.
 TEST(FinalRouter, RecordsNothingWhenNoDebugPageAsksForIt) {

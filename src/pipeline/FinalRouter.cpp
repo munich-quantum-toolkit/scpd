@@ -4399,14 +4399,14 @@ public:
         // The chamfer to the middle of the channel reads the corridor, so it
         // is built after everything that closes a cell of it — the fences of
         // the chain edges and the terminal edges' coupler runs included.
-        constrainByFeedlines(wire, wires, pass);
+        constrainByFeedlines(wire, wires, pass, false);
         {
           priceRoom();
-          // `priceRoom` fills the field, so the 5× discs around the chain
-          // edges `constrainByFeedlines` stamped are gone with it; they go
-          // back on top, which is the order the prototype stamps them in
-          // (`compute_corridor_proximity_decay`, then
-          // `compute_proximity_grid`).
+          // `priceRoom` fills the whole field, so the 5× discs around the
+          // chain edges go on top of it, which is the order the prototype
+          // stamps them in (`compute_corridor_proximity_decay`, then
+          // `compute_proximity_grid`). `constrainByFeedlines` leaves them
+          // out: the fill would only overwrite them.
           priceTheEdges(wire, wires, pass);
           // Under `length_point_soft` the bands `closeLengthBands` left
           // open, priced on top of the room: a wire still pressed against a
@@ -4469,7 +4469,7 @@ public:
             fence(wire, {&wires[members[(slot + pair) % total]]});
           }
           closeLengthBands(wire, {&before, &after}, pass);
-          constrainByFeedlines(wire, wires, pass);
+          constrainByFeedlines(wire, wires, pass, false);
           priceRoom();
           priceTheEdges(wire, wires, pass);
           priceLengthBands(wire, {&before, &after}, pass);
@@ -24247,19 +24247,22 @@ public:
     ++crossingSerial_;
   }
 
+  /// Whether the relaxation level being built has let go of this wire.
+  [[nodiscard]] bool isLetGo(const std::uint32_t key) const {
+    return std::ranges::find(letGo_, key) != letGo_.end();
+  }
+
   /// Fence a search by the feedlines and price the room around them, as
   /// the prototype's feedline routing does: every edge inflated by the
   /// clearance stands in the way, except the edge a conventional wire
   /// bridges, which it may cross once at a right angle, and the edges of a
   /// resonator's own coupler, which the meeting leaves open. The room
   /// around every edge costs five times the wire price.
-  /// Whether the relaxation level being built has let go of this wire.
-  [[nodiscard]] bool isLetGo(const std::uint32_t key) const {
-    return std::ranges::find(letGo_, key) != letGo_.end();
-  }
-
+  /// @param priced Whether the room around the edges is priced here
+  /// (`priceTheEdges`). A caller that fills the whole price field
+  /// afterwards prices it after that fill instead.
   void constrainByFeedlines(const Wire& wire, const std::vector<Wire>& wires,
-                            const Pass& pass) {
+                            const Pass& pass, const bool priced = true) {
     feedlineWires_ = pass.feedlines ? &wires : nullptr;
     if (!pass.feedlines) {
       router_.setSingleCrossingFeedline(nullptr, 0, 1);
@@ -24362,7 +24365,9 @@ public:
     if (wire.feedline) {
       openTheRunsOut(wire, wires);
     }
-    priceTheEdges(wire, wires, pass);
+    if (priced) {
+      priceTheEdges(wire, wires, pass);
+    }
   }
 
   /// The room around an edge, five times the price of the room around any
@@ -24378,7 +24383,7 @@ public:
   /// treats a launcher run as free ground (user, 2026-09-30).
   ///
   /// Its own method because the refinement builds the room price after the
-  /// constraints and so has to stamp these again on top of it.
+  /// constraints and stamps these on top of it.
   void priceTheEdges(const Wire& wire, const std::vector<Wire>& wires,
                      const Pass& pass) {
     if (!pass.feedlines) {
