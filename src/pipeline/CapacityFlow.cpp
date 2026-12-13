@@ -93,18 +93,17 @@ edgesAround(const std::uint32_t chambers, const std::vector<FlowEdge>& edges) {
 }
 
 /// The group of edges to cross each edge is in for one demand, or
-/// `NO_GROUP`.
+/// `NO_GROUP`; `groupsOf` writes it over `group`.
 constexpr std::uint32_t NO_GROUP = std::numeric_limits<std::uint32_t>::max();
 
-std::vector<std::uint32_t> groupsOf(const std::size_t edges,
-                                    const FlowDemand& wanted) {
-  std::vector<std::uint32_t> group(edges, NO_GROUP);
+void groupsOf(const std::size_t edges, const FlowDemand& wanted,
+              std::vector<std::uint32_t>& group) {
+  group.assign(edges, NO_GROUP);
   for (std::uint32_t at = 0; at < wanted.crossings.size(); ++at) {
     for (const auto edge : wanted.crossings[at]) {
       group[edge] = at;
     }
   }
-  return group;
 }
 
 /// Whether an edge entered from chamber `from` leads into chamber `to`: by
@@ -140,7 +139,8 @@ fewestEdges(const std::uint32_t chambers, const std::vector<FlowEdge>& edges,
             const std::vector<std::vector<std::uint32_t>>& around,
             const FlowDemand& wanted, const std::uint32_t demand,
             const Usable& usable) {
-  const auto group = groupsOf(edges.size(), wanted);
+  std::vector<std::uint32_t> group;
+  groupsOf(edges.size(), wanted, group);
   const auto masks = std::size_t{1} << wanted.crossings.size();
   const auto all = masks - 1;
   const auto stateOf = [masks](const std::uint32_t chamber,
@@ -225,22 +225,89 @@ double apart(const FlowPoint a, const FlowPoint b) {
   return std::hypot(a.x - b.x, a.y - b.y);
 }
 
+/// An entry of the queue of `shortestWay`: a state and the length of the
+/// way to it.
+struct WayEntry {
+  double cost;
+  std::size_t state;
+  bool operator>(const WayEntry& other) const { return cost > other.cost; }
+};
+
+/// The edges of one check as `shortestWay` walks them, and the memory of a
+/// search, kept from search to search of the check. A place is an edge and
+/// one of its chambers, the one a way leaves it into: the places of an edge
+/// follow each other in the order of its chambers, and the edges in theirs.
+struct Places {
+  Places(const std::vector<FlowEdge>& edgesIn,
+         const std::vector<std::vector<std::uint32_t>>& aroundIn)
+      : edges(edgesIn), around(aroundIn), first(edgesIn.size() + 1, 0) {
+    centres.reserve(edges.size());
+    for (std::size_t index = 0; index < edges.size(); ++index) {
+      centres.push_back(centreOf(edges[index]));
+      first[index + 1] = first[index] + edges[index].chambers.size();
+      for (const auto chamber : edges[index].chambers) {
+        edgeOf.push_back(static_cast<std::uint32_t>(index));
+        chamberOf.push_back(chamber);
+        stepsFrom.push_back(steps.size());
+        steps.resize(steps.size() + around[chamber].size());
+      }
+    }
+    measured.assign(edgeOf.size(), 0);
+  }
+
+  /// From the centre of the edge of a place to the centre of each edge at
+  /// its chamber, in the order of `around`; measured when first asked for.
+  [[nodiscard]] const double* stepsOf(const std::size_t place) {
+    auto* lengths = steps.data() + stepsFrom[place];
+    if (measured[place] == 0) {
+      const auto& centre = centres[edgeOf[place]];
+      const auto& next = around[chamberOf[place]];
+      for (std::size_t k = 0; k < next.size(); ++k) {
+        lengths[k] = apart(centre, centres[next[k]]);
+      }
+      measured[place] = 1;
+    }
+    return lengths;
+  }
+
+  const std::vector<FlowEdge>& edges;
+  /// The edges at every chamber.
+  const std::vector<std::vector<std::uint32_t>>& around;
+  /// Per edge, the centre of its line (`centreOf`).
+  std::vector<FlowPoint> centres;
+  /// Per edge, its first place, and one entry more: the number of places.
+  std::vector<std::size_t> first;
+  /// Per place, its edge, its chamber, and where its lengths (`stepsOf`)
+  /// start in `steps`.
+  std::vector<std::uint32_t> edgeOf;
+  std::vector<std::uint32_t> chamberOf;
+  std::vector<std::size_t> stepsFrom;
+  std::vector<double> steps;
+  std::vector<std::uint8_t> measured;
+  /// The memory of a search: the groups of the demand, per state the
+  /// shortest length known and the state before, and the queue as a heap.
+  std::vector<std::uint32_t> group;
+  std::vector<double> best;
+  std::vector<std::size_t> before;
+  std::vector<WayEntry> pending;
+};
+
 /// The way of one demand whose length is shortest — from its start to the
 /// centre of the first edge it passes, from centre to centre, and from the
 /// last centre to its end (user, 2026-10-13) — over the edges open to it
 /// that `usable` lets it take, and that length; nothing when there is none.
 ///
-/// A state of the search is an edge, the chamber the way left it into, and
-/// the groups of edges to cross so far, as in `fewestEdges`: where a way
-/// stands depends on the edge it came through, so a chamber alone is not a
-/// state.
+/// A state of the search is a place (`Places`) and the groups of edges to
+/// cross so far, as in `fewestEdges`: where a way stands depends on the
+/// edge it came through, so a chamber alone is not a state.
 template <typename Usable>
 std::optional<std::pair<std::vector<std::uint32_t>, double>>
-shortestWay(const std::vector<FlowEdge>& edges,
-            const std::vector<std::vector<std::uint32_t>>& around,
-            const FlowDemand& wanted, const std::uint32_t demand,
-            const Usable& usable) {
-  const auto group = groupsOf(edges.size(), wanted);
+shortestWay(Places& places, const FlowDemand& wanted,
+            const std::uint32_t demand, const Usable& usable) {
+  const auto& edges = places.edges;
+  const auto& around = places.around;
+  auto& group = places.group;
+  groupsOf(edges.size(), wanted, group);
   const auto masks = std::size_t{1} << wanted.crossings.size();
   const auto all = masks - 1;
   const auto length = [](const FlowPoint a, const FlowPoint b) {
@@ -253,21 +320,22 @@ shortestWay(const std::vector<FlowEdge>& edges,
     return std::pair{std::vector<std::uint32_t>{},
                      length(wanted.start, wanted.end)};
   }
-  // Every state an index: the edge, which of its chambers, the mask.
-  std::vector<std::size_t> first(edges.size() + 1, 0);
-  for (std::size_t index = 0; index < edges.size(); ++index) {
-    first[index + 1] = first[index] + edges[index].chambers.size();
-  }
+  // Every state an index: the place, the mask.
+  const auto& first = places.first;
   const auto states = first.back() * masks;
   const auto FINISH = states;
-  std::vector<double> best(states + 1, std::numeric_limits<double>::max());
-  std::vector<std::size_t> before(states + 1, FINISH);
-  struct Entry {
-    double cost;
-    std::size_t state;
-    bool operator>(const Entry& other) const { return cost > other.cost; }
+  auto& best = places.best;
+  auto& before = places.before;
+  best.assign(states + 1, std::numeric_limits<double>::max());
+  before.assign(states + 1, FINISH);
+  // The queue as `std::priority_queue` keeps it, over the memory of the
+  // searches before.
+  auto& pending = places.pending;
+  pending.clear();
+  const auto push = [&pending](const WayEntry entry) {
+    pending.push_back(entry);
+    std::push_heap(pending.begin(), pending.end(), std::greater<>{});
   };
-  std::priority_queue<Entry, std::vector<Entry>, std::greater<>> pending;
   // Into edge `index` from `chamber`, at `cost` so far and `mask` crossed:
   // a state for every other chamber of it.
   const auto enter = [&](const std::uint32_t index, const std::uint32_t chamber,
@@ -296,7 +364,7 @@ shortestWay(const std::vector<FlowEdge>& edges,
       if (cost < best[state]) {
         best[state] = cost;
         before[state] = from;
-        pending.push({cost, state});
+        push({cost, state});
       }
       if (loop) {
         break;
@@ -305,45 +373,42 @@ shortestWay(const std::vector<FlowEdge>& edges,
   };
   for (const auto chamber : wanted.from) {
     for (const auto index : around[chamber]) {
-      enter(index, chamber, 0, apart(wanted.start, centreOf(edges[index])),
+      enter(index, chamber, 0, apart(wanted.start, places.centres[index]),
             FINISH);
     }
   }
   while (!pending.empty()) {
-    const auto [cost, state] = pending.top();
-    pending.pop();
+    const auto [cost, state] = pending.front();
+    std::pop_heap(pending.begin(), pending.end(), std::greater<>{});
+    pending.pop_back();
     if (cost > best[state]) {
       continue;
     }
     if (state == FINISH) {
       std::vector<std::uint32_t> way;
       for (auto at = before[FINISH]; at != FINISH; at = before[at]) {
-        const auto slot = at / masks;
-        const auto index = static_cast<std::uint32_t>(
-            std::ranges::upper_bound(first, slot) - first.begin() - 1);
-        way.push_back(index);
+        way.push_back(places.edgeOf[at / masks]);
       }
       std::ranges::reverse(way);
       return std::pair{std::move(way), cost};
     }
-    const auto slot = state / masks;
+    const auto place = state / masks;
     const auto mask = state % masks;
-    const auto index = static_cast<std::uint32_t>(
-        std::ranges::upper_bound(first, slot) - first.begin() - 1);
-    const auto chamber = edges[index].chambers[slot - first[index]];
+    const auto index = places.edgeOf[place];
+    const auto chamber = places.chamberOf[place];
     if (mask == all && ends(chamber)) {
-      const auto done = cost + apart(wanted.end, centreOf(edges[index]));
+      const auto done = cost + apart(wanted.end, places.centres[index]);
       if (done < best[FINISH]) {
         best[FINISH] = done;
         before[FINISH] = state;
-        pending.push({done, FINISH});
+        push({done, FINISH});
       }
     }
-    for (const auto next : around[chamber]) {
-      if (next != index) {
-        enter(next, chamber, mask,
-              cost + apart(centreOf(edges[index]), centreOf(edges[next])),
-              state);
+    const auto& next = around[chamber];
+    const auto* steps = places.stepsOf(place);
+    for (std::size_t k = 0; k < next.size(); ++k) {
+      if (next[k] != index) {
+        enter(next[k], chamber, mask, cost + steps[k], state);
       }
     }
   }
@@ -365,6 +430,7 @@ FlowCheck checkInTurn(const std::uint32_t chambers,
                       const double detour, const InTurnRules rules) {
   checkNames(chambers, edges, demands);
   const auto around = edgesAround(chambers, edges);
+  Places places(edges, around);
   FlowCheck check;
   check.ways.assign(demands.size(), std::nullopt);
   check.load.assign(edges.size(), 0);
@@ -393,9 +459,9 @@ FlowCheck checkInTurn(const std::uint32_t chambers,
       // The shortest way within the capacities, else the shortest at all;
       // either only when it is short enough.
       for (const bool withinCapacity : {true, false}) {
-        const auto found =
-            withinCapacity ? shortestWay(edges, around, wanted, demand, free)
-                           : shortestWay(edges, around, wanted, demand, any);
+        const auto found = withinCapacity
+                               ? shortestWay(places, wanted, demand, free)
+                               : shortestWay(places, wanted, demand, any);
         if (!found.has_value()) {
           continue;
         }
@@ -415,15 +481,15 @@ FlowCheck checkInTurn(const std::uint32_t chambers,
       // else that shortest; and when every way passes such a gate, the
       // shortest at all.
       auto shortest = rules.detourOverTakers
-                          ? shortestWay(edges, around, wanted, demand, takes)
-                          : shortestWay(edges, around, wanted, demand, any);
+                          ? shortestWay(places, wanted, demand, takes)
+                          : shortestWay(places, wanted, demand, any);
       if (!shortest.has_value()) {
-        shortest = shortestWay(edges, around, wanted, demand, any);
+        shortest = shortestWay(places, wanted, demand, any);
       }
       if (!shortest.has_value()) {
         return std::nullopt;
       }
-      const auto near = shortestWay(edges, around, wanted, demand, free);
+      const auto near = shortestWay(places, wanted, demand, free);
       if (near.has_value() &&
           near->second <= (detour * shortest->second) + 1e-9) {
         within = true;

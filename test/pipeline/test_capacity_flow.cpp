@@ -336,6 +336,91 @@ TEST(InTurn, MeasuresAWayFromCentreToCentreOfTheEdgesItPasses) {
   EXPECT_DOUBLE_EQ(check.lengths[0], 2.0 * std::hypot(10.0, 50.0));
 }
 
+/// Two wires pass chamber 1, each in by another gate and out by gate 2:
+/// each way runs on from the centre of the gate it came in by.
+TEST(InTurn, MeasuresEachWayOnFromTheCentreOfTheEdgeItCameThrough) {
+  const std::vector<FlowEdge> edges = {{.chambers = {0, 1},
+                                        .capacity = 1,
+                                        .users = std::nullopt,
+                                        .from = {.x = 0.0, .y = 0.0},
+                                        .to = {.x = 0.0, .y = 10.0}},
+                                       {.chambers = {2, 1},
+                                        .capacity = 1,
+                                        .users = std::nullopt,
+                                        .from = {.x = 40.0, .y = 0.0},
+                                        .to = {.x = 40.0, .y = 10.0}},
+                                       {.chambers = {1, 3},
+                                        .capacity = 2,
+                                        .users = std::nullopt,
+                                        .from = {.x = 10.0, .y = 20.0},
+                                        .to = {.x = 10.0, .y = 30.0}}};
+  const FlowDemand left{.from = {0},
+                        .to = {3},
+                        .crossings = {},
+                        .longest = 1000.0,
+                        .start = {.x = -5.0, .y = 5.0},
+                        .end = {.x = 10.0, .y = 35.0}};
+  const FlowDemand right{.from = {2},
+                         .to = {3},
+                         .crossings = {},
+                         .longest = 1000.0,
+                         .start = {.x = 45.0, .y = 5.0},
+                         .end = {.x = 10.0, .y = 35.0}};
+  const auto check = checkInTurn(4, edges, {left, right});
+
+  ASSERT_TRUE(check.ways[0].has_value());
+  EXPECT_EQ(*check.ways[0], (std::vector<std::uint32_t>{0, 2}));
+  EXPECT_DOUBLE_EQ(check.lengths[0], 5.0 + std::hypot(10.0, 20.0) + 10.0);
+  ASSERT_TRUE(check.ways[1].has_value());
+  EXPECT_EQ(*check.ways[1], (std::vector<std::uint32_t>{1, 2}));
+  EXPECT_DOUBLE_EQ(check.lengths[1], 5.0 + std::hypot(30.0, 20.0) + 10.0);
+}
+
+/// A wire with no way finds none, also after a wire of the same check whose
+/// search found its way and left the far gate 3 unsearched: chamber 5,
+/// where the second wire ends, lies beyond that gate only.
+TEST(InTurn, AWireWithNoWayFindsNoneAfterAWireThatFoundItsWay) {
+  const std::vector<FlowEdge> edges = {{.chambers = {0, 1},
+                                        .capacity = 1,
+                                        .users = std::nullopt,
+                                        .from = {.x = 0.0, .y = 0.0},
+                                        .to = {.x = 0.0, .y = 10.0}},
+                                       {.chambers = {1, 2},
+                                        .capacity = 1,
+                                        .users = std::nullopt,
+                                        .from = {.x = 10.0, .y = 0.0},
+                                        .to = {.x = 10.0, .y = 10.0}},
+                                       {.chambers = {3, 4},
+                                        .capacity = 1,
+                                        .users = std::nullopt,
+                                        .from = {.x = 0.0, .y = 90.0},
+                                        .to = {.x = 0.0, .y = 110.0}},
+                                       {.chambers = {1, 5},
+                                        .capacity = 1,
+                                        .users = std::nullopt,
+                                        .from = {.x = 500.0, .y = 0.0},
+                                        .to = {.x = 500.0, .y = 10.0}}};
+  const FlowDemand found{.from = {0},
+                         .to = {2},
+                         .crossings = {},
+                         .longest = 1000.0,
+                         .start = {.x = -5.0, .y = 5.0},
+                         .end = {.x = 15.0, .y = 5.0}};
+  const FlowDemand lost{.from = {3},
+                        .to = {5},
+                        .crossings = {},
+                        .longest = 1000.0,
+                        .start = {.x = 0.0, .y = 100.0},
+                        .end = {.x = 500.0, .y = 100.0}};
+  const auto check = checkInTurn(6, edges, {found, lost});
+
+  ASSERT_TRUE(check.ways[0].has_value());
+  EXPECT_EQ(*check.ways[0], (std::vector<std::uint32_t>{0, 1}));
+  EXPECT_DOUBLE_EQ(check.lengths[0], 20.0);
+  EXPECT_FALSE(check.ways[1].has_value());
+  EXPECT_EQ(check.load[3], 0U);
+}
+
 TEST(InTurn, AWireWhoseShortWayIsFullGoesNoFurtherThanItsDetour) {
   // The short way through edges 1 and 2 is 30 long and takes one wire,
   // which the first wire is; the way round through edge 0 is 2 x 101. With
