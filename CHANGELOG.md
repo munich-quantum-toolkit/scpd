@@ -461,11 +461,17 @@ releases may include breaking changes.
   (`routing::pathsCross`). A meander is built cell by cell, and only up to the
   first cell it may not enter. The coupler insertion writes the corridor of a
   feedline edge inside the box of the edge only (`pipeline::writeEdgeBox`), and
-  its chain search checks every step on one copy of the chip's wires. On one
-  thread the Final stage of 9q goes from 39.7 s to 9.8 s, 17q from 44.1 s to
-  13.0 s, 21q from 148.8 s to 39.5 s, 33q from 187 s to 71.3 s, 45q from 419 s
-  to 158 s, 57q from 473 s to 190 s and 69q from 1327 s to 588 s, with the same
-  output byte for byte on every one of them ([#XXX]) ([**@FeldmeierMichael**])
+  its chain search checks every step on one copy of the chip's wires. Where the
+  build targets AVX-512 with VNNI, the expansion without the walk judges the
+  moves of a state in the lanes of one vector: gathers read the records of the
+  cells that the moves sweep and end on, and dot products of bytes add the
+  static penalties of the swept cells. The push and the pop of the open list are
+  inline, except for the scan to the next bucket that holds an entry and the
+  refill from the coarse level. On one thread the Final stage of 9q goes from
+  39.7 s to 9.8 s, 17q from 44.1 s to 13.0 s, 21q from 148.8 s to 39.5 s, 33q
+  from 187 s to 71.3 s, 45q from 419 s to 158 s, 57q from 473 s to 190 s and 69q
+  from 1327 s to 588 s, with the same output byte for byte on every one of them
+  ([#XXX]) ([**@FeldmeierMichael**])
 - ⚡ Add `[stages.final] refinement_band_margin`, `1` by default: after a wire's
   first refinement search of a pass, a refinement round searches the wire within
   twice its last move plus the margin, in wire spacings, and in the whole band
