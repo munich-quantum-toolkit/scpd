@@ -67,6 +67,11 @@ inline void prefetchForRead([[maybe_unused]] const void* address) {
 #endif
 }
 
+/// Where the fields of a cell record lie in the record read as 64 bits.
+constexpr uint32_t WIRE_SHIFT = 32;
+constexpr uint32_t PENALTY_SHIFT = 48;
+constexpr uint32_t ALLOWED_SHIFT = 56;
+
 #if MQT_SCPD_ROUTING_LANES
 /// Eight lanes of 32 bits from an array.
 template <typename T>
@@ -865,6 +870,9 @@ void DubinsRouter::relinkTables(const uint32_t stride) {
       const TriePrimitive& p = tprims[li];
       table.endLinear[lane] = p.endLinear;
       table.endState[lane] = p.endState;
+      table.endDx[lane] = p.endDx;
+      table.endDy[lane] = p.endDy;
+      table.exitBit[lane] = uint64_t{1} << (ALLOWED_SHIFT + p.exit);
       table.costBend[lane] = p.costBend;
       table.exit[lane] = p.exit;
       table.turn[lane] = p.turn;
@@ -1653,13 +1661,13 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
       bool expanded = false;
       if (interior) {
 #if MQT_SCPD_ROUTING_LANES
-        expanded =
-            lanes_[current.heading & 7U].fits
-                ? expandLanes<USE_PENALTY>(current, currentIndex / NUM_HEADINGS,
-                                           bendLb_, onlyStraight)
-                : expandInterior<USE_PENALTY, false>(
-                      current, currentIndex / NUM_HEADINGS, objective, bendLb_,
-                      onlyStraight);
+        expanded = lanes_[current.heading & 7U].fits
+                       ? expandLanes<USE_PENALTY, false>(
+                             current, currentIndex / NUM_HEADINGS, objective,
+                             bendLb_, onlyStraight)
+                       : expandInterior<USE_PENALTY, false>(
+                             current, currentIndex / NUM_HEADINGS, objective,
+                             bendLb_, onlyStraight);
 #else
         expanded = expandInterior<USE_PENALTY, false>(
             current, currentIndex / NUM_HEADINGS, objective, bendLb_,
@@ -2014,9 +2022,10 @@ bool DubinsRouter::expandInterior(
 }
 
 #if MQT_SCPD_ROUTING_LANES
-template <bool USE_PENALTY>
+template <bool USE_PENALTY, bool ORTHOGONAL>
 bool DubinsRouter::expandLanes(
     const OpenState& current, const uint32_t currentLocal,
+    [[maybe_unused]] const RoutingObjective& objective,
     const std::array<uint32_t, NUM_HEADINGS>& turning,
     const bool onlyStraight) {
   const uint32_t heading = current.heading & 7U;
@@ -2032,17 +2041,52 @@ bool DubinsRouter::expandLanes(
   const uint32_t stateBase = currentLocal * NUM_HEADINGS;
   const auto lanes = static_cast<__mmask8>(table.all);
   const __m512i none = _mm512_setzero_si512();
+  // A cell that a move may use, as its record reads in 64 bits: the stamp
+  // of this search and, in the orthogonal search, the bit of the current
+  // heading in `CellRecord::allowed`.
+  uint64_t usable = uint64_t{stamp} << FIELD_DISTANCE_BITS;
+  uint64_t usableBits = uint64_t{~FIELD_DISTANCE_MASK};
+  if constexpr (ORTHOGONAL) {
+    usable |= uint64_t{1} << (ALLOWED_SHIFT + heading);
+    usableBits |= uint64_t{1} << (ALLOWED_SHIFT + heading);
+  }
+  const __m512i usableV = _mm512_set1_epi64(static_cast<int64_t>(usable));
+  const __m512i usableBitsV =
+      _mm512_set1_epi64(static_cast<int64_t>(usableBits));
 
   // The candidates, as `expandInterior` picks them: the end of the move
-  // open, the bound not passed, and the end state not dominated.
+  // usable, the bound not passed, and the end state not dominated.
   const __m512i endRecords = _mm512_mask_i32gather_epi64(
       none, lanes, lanesOf(table.endLinear), here, sizeof(CellRecord));
-  const __m256i endField = _mm512_cvtepi64_epi32(endRecords);
-  const auto open = _mm256_mask_cmpeq_epi32_mask(
-      lanes, _mm256_srli_epi32(endField, FIELD_DISTANCE_BITS),
-      _mm256_set1_epi32(static_cast<int32_t>(stamp)));
-  const __m256i distance = _mm256_and_si256(
-      endField, _mm256_set1_epi32(static_cast<int32_t>(FIELD_DISTANCE_MASK)));
+  auto open = _mm512_mask_testn_epi64_mask(
+      lanes, _mm512_xor_si512(endRecords, usableV), usableBitsV);
+  __m256i distance;
+  if constexpr (ORTHOGONAL) {
+    // Under `exitCheck_` the end cell lets the exit heading out too.
+    if (exitCheck_) {
+      open = _mm512_mask_test_epi64_mask(
+          open, endRecords,
+          _mm512_loadu_si512(static_cast<const void*>(table.exitBit.data())));
+    }
+    // The octile distance from the end of the move to the target.
+    const __m256i dx = _mm256_abs_epi32(_mm256_add_epi32(
+        _mm256_set1_epi32(static_cast<int32_t>(cx) -
+                          static_cast<int32_t>(objective.target.x)),
+        lanesOf(table.endDx)));
+    const __m256i dy = _mm256_abs_epi32(_mm256_add_epi32(
+        _mm256_set1_epi32(static_cast<int32_t>(cy) -
+                          static_cast<int32_t>(objective.target.y)),
+        lanesOf(table.endDy)));
+    distance = _mm256_add_epi32(
+        _mm256_mullo_epi32(_mm256_max_epu32(dx, dy),
+                           _mm256_set1_epi32(STRAIGHT_COST)),
+        _mm256_mullo_epi32(_mm256_min_epu32(dx, dy),
+                           _mm256_set1_epi32(DIAGONAL_COST - STRAIGHT_COST)));
+  } else {
+    distance = _mm256_and_si256(
+        _mm512_cvtepi64_epi32(endRecords),
+        _mm256_set1_epi32(static_cast<int32_t>(FIELD_DISTANCE_MASK)));
+  }
   const __m256i owed =
       _mm256_permutexvar_epi32(lanesOf(table.exit), lanesOf(turning));
   const __m256i bend =
@@ -2076,12 +2120,8 @@ bool DubinsRouter::expandLanes(
     return true;
   }
 
-  // The swept cells, eight slots a gather: a bit for every slot that is not
-  // open, and the static penalty of every slot.
-  const __m512i stampBits =
-      _mm512_set1_epi64(static_cast<int64_t>(~FIELD_DISTANCE_MASK));
-  const __m512i stampHigh =
-      _mm512_set1_epi64(static_cast<int64_t>(stamp) << FIELD_DISTANCE_BITS);
+  // The swept cells, eight slots a gather: a bit for every slot that a move
+  // may not use, and the static penalty of every slot.
   uint32_t closedSlots = 0;
   alignas(32) std::array<uint8_t, LaneTable::SLOTS> penalty{};
   for (uint32_t first = 0; first < table.slots; first += 8) {
@@ -2093,11 +2133,12 @@ bool DubinsRouter::expandLanes(
             reinterpret_cast<const __m256i*>(table.slotLinear.data() + first)),
         here, sizeof(CellRecord));
     closedSlots |= uint32_t{_mm512_mask_test_epi64_mask(
-                       active, _mm512_xor_si512(records, stampHigh), stampBits)}
+                       active, _mm512_xor_si512(records, usableV), usableBitsV)}
                    << first;
     if constexpr (USE_PENALTY) {
-      _mm512_mask_cvtepi64_storeu_epi8(penalty.data() + first, 0xFFU,
-                                       _mm512_srli_epi64(records, 48));
+      _mm512_mask_cvtepi64_storeu_epi8(
+          penalty.data() + first, 0xFFU,
+          _mm512_srli_epi64(records, PENALTY_SHIFT));
     }
   }
   const __m256i turns =
@@ -2133,9 +2174,10 @@ bool DubinsRouter::expandLanes(
               reinterpret_cast<const __m256i*>(table.weights[group].data())));
     }
     const __m256i endHigh =
-        _mm512_cvtepi64_epi32(_mm512_srli_epi64(endRecords, 32));
-    const __m256i endPenalty = _mm256_and_si256(_mm256_srli_epi32(endHigh, 16),
-                                                _mm256_set1_epi32(0xFF));
+        _mm512_cvtepi64_epi32(_mm512_srli_epi64(endRecords, WIRE_SHIFT));
+    const __m256i endPenalty =
+        _mm256_and_si256(_mm256_srli_epi32(endHigh, PENALTY_SHIFT - WIRE_SHIFT),
+                         _mm256_set1_epi32(0xFF));
     const __m256i endWire =
         _mm256_and_si256(endHigh, _mm256_set1_epi32(0xFFFF));
     sum = _mm256_add_epi32(
@@ -2155,15 +2197,19 @@ bool DubinsRouter::expandLanes(
       _mm256_add_epi32(_mm256_add_epi32(tentative, distance), owed);
   const auto pushed =
       static_cast<__mmask8>(keep & _mm256_cmple_epu32_mask(priority, bound));
-  boundWindow_.passed = std::max(boundWindow_.passed,
-                                 _mm512_reduce_max_epu32(_mm512_zextsi256_si512(
-                                     _mm256_maskz_mov_epi32(passing, turns))));
+  if constexpr (!ORTHOGONAL) {
+    boundWindow_.passed = std::max(
+        boundWindow_.passed, _mm512_reduce_max_epu32(_mm512_zextsi256_si512(
+                                 _mm256_maskz_mov_epi32(passing, turns))));
+  }
   if (keep == 0U) {
     return true;
   }
-  boundWindow_.kept = std::max(boundWindow_.kept,
-                               _mm512_reduce_max_epu32(_mm512_zextsi256_si512(
-                                   _mm256_maskz_mov_epi32(keep, turns))));
+  if constexpr (!ORTHOGONAL) {
+    boundWindow_.kept = std::max(boundWindow_.kept,
+                                 _mm512_reduce_max_epu32(_mm512_zextsi256_si512(
+                                     _mm256_maskz_mov_epi32(keep, turns))));
+  }
   std::array<uint32_t, LaneTable::LANES> tentatives{};
   std::array<uint32_t, LaneTable::LANES> priorities{};
   std::array<uint32_t, LaneTable::LANES> turnsOf{};
@@ -2382,9 +2428,23 @@ Path DubinsRouter::searchOrthogonal(const RoutingObjective& objective,
           current.heading == objective.target.heading) {
         return assemble(reconstruct(currentIndex, startIndex), source, target);
       }
-      if (!interior || !expandInterior<USE_PENALTY, true>(
-                           current, currentIndex / NUM_HEADINGS, objective,
-                           turning, onlyStraight)) {
+      bool expanded = false;
+      if (interior) {
+#if MQT_SCPD_ROUTING_LANES
+        expanded = lanes_[current.heading & 7U].fits
+                       ? expandLanes<USE_PENALTY, true>(
+                             current, currentIndex / NUM_HEADINGS, objective,
+                             turning, onlyStraight)
+                       : expandInterior<USE_PENALTY, true>(
+                             current, currentIndex / NUM_HEADINGS, objective,
+                             turning, onlyStraight);
+#else
+        expanded = expandInterior<USE_PENALTY, true>(
+            current, currentIndex / NUM_HEADINGS, objective, turning,
+            onlyStraight);
+#endif
+      }
+      if (!expanded) {
         expandOrthogonal<USE_PENALTY>(current, objective, onlyStraight);
       }
     }

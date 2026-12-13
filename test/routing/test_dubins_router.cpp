@@ -1186,6 +1186,81 @@ TEST(DubinsRouter, TheExpansionWithoutTheWalkExpandsWhatTheWalkExpands) {
   EXPECT_GE(compared, 10U);
 }
 
+/// The same for the orthogonal search, which reports its way only: around
+/// walls, under a wire price that changes from cell to cell, near a priced
+/// obstacle, and across a straight and a diagonal feedline whose halos a way
+/// may cross at a right angle only. The straight feedline is either one more
+/// wire of the crossing constraints or the one feedline the way may cross
+/// once; the test of the exit heading is on or off.
+TEST(DubinsRouter, TheOrthogonalExpansionWithoutTheWalkFindsWhatTheWalkFinds) {
+  constexpr int16_t LIMIT = 1000;
+  const std::array objectives{
+      ACROSS,
+      RoutingObjective{{.x = 30, .y = 60, .heading = 6, .primitive = 0},
+                       {.x = 260, .y = 140, .heading = 6, .primitive = 0}},
+      RoutingObjective{{.x = 250, .y = 30, .heading = 3, .primitive = 0},
+                       {.x = 40, .y = 170, .heading = 2, .primitive = 0}},
+      RoutingObjective{{.x = 100, .y = 20, .heading = 4, .primitive = 0},
+                       {.x = 20, .y = 100, .heading = 4, .primitive = 0}}};
+  std::size_t compared = 0;
+  for (const RoutingObjective& objective : objectives) {
+    for (const bool usePenalty : {false, true}) {
+      for (const bool onlyStraight : {false, true}) {
+        for (const bool exitCheck : {false, true}) {
+          for (const bool singleCrossing : {false, true}) {
+            Fixture f;
+            for (uint32_t y = 0; y < HEIGHT; ++y) {
+              for (uint32_t x = 0; x < WIDTH; ++x) {
+                f.wire[(static_cast<std::size_t>(y) * WIDTH) + x] =
+                    static_cast<uint16_t>(((x / 3) + (y / 4) + ((x * y) % 7)) %
+                                          9);
+              }
+            }
+            f.block(120, 60, 180, 110);
+            f.block(200, 0, 210, 70);
+            f.block(60, 140, 70, HEIGHT - 1);
+            f.obstacles.setCell(90, 130);
+            f.router.attachObstacles(&f.obstacles);
+            f.router.computeStaticProximity(12, 30);
+            Path straight;
+            for (uint32_t y = 90; y < 190; ++y) {
+              straight.push_back({.x = 230,
+                                  .y = y,
+                                  .heading = 4,
+                                  .primitive = f.primitives->straight(4)});
+            }
+            Path diagonal;
+            for (uint32_t k = 0; k < 90; ++k) {
+              diagonal.push_back({.x = 20 + k,
+                                  .y = 10 + k,
+                                  .heading = 5,
+                                  .primitive = f.primitives->straight(5)});
+            }
+            if (singleCrossing) {
+              f.router.buildOrthogonalConstraints({diagonal}, {false}, 3);
+              f.router.setSingleCrossingFeedline(&straight, 19, 1);
+            } else {
+              f.router.buildOrthogonalConstraints({straight, diagonal},
+                                                  {false, false}, 3);
+            }
+            f.router.setOrthogonalExitCheck(exitCheck);
+            const Path free =
+                f.router.routeOrthogonal(objective, usePenalty, onlyStraight);
+            f.router.setMaxTurns(LIMIT);
+            EXPECT_EQ(
+                f.router.routeOrthogonal(objective, usePenalty, onlyStraight),
+                free)
+                << objective.source.x << "," << objective.source.y << " "
+                << usePenalty << onlyStraight << exitCheck << singleCrossing;
+            compared += free.empty() ? 0U : 1U;
+          }
+        }
+      }
+    }
+  }
+  EXPECT_GE(compared, 60U);
+}
+
 TEST(DubinsRouter, ATurnLimitNoWayReachesChangesNothing) {
   // More eighth-turns than a state can record.
   constexpr int16_t LIMIT = 1000;

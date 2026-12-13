@@ -623,13 +623,14 @@ private:
                       const RoutingObjective& objective,
                       const std::array<uint32_t, NUM_HEADINGS>& turning,
                       bool onlyStraight);
-  /// `expandInterior` of the free search with the primitives of the heading
-  /// in the lanes of one vector (`LaneTable`): the same pushes in the same
-  /// order. Only where the build targets AVX-512 with VNNI and the heading
-  /// fits the lanes (`LaneTable::fits`). False, with nothing done, when a
-  /// move of the state leaves the grid.
-  template <bool USE_PENALTY>
+  /// `expandInterior` with the primitives of the heading in the lanes of
+  /// one vector (`LaneTable`): the same pushes in the same order. Only where
+  /// the build targets AVX-512 with VNNI and the heading fits the lanes
+  /// (`LaneTable::fits`). False, with nothing done, when a move of the state
+  /// leaves the grid.
+  template <bool USE_PENALTY, bool ORTHOGONAL>
   bool expandLanes(const OpenState& current, uint32_t currentLocal,
+                   const RoutingObjective& objective,
                    const std::array<uint32_t, NUM_HEADINGS>& turning,
                    bool onlyStraight);
 
@@ -761,6 +762,10 @@ private:
     alignas(32) std::array<int32_t, SLOTS> slotLinear{};
     alignas(32) std::array<int32_t, LANES> endLinear{};
     alignas(32) std::array<int32_t, LANES> endState{};
+    /// The end of the move as an offset from its origin, for the octile
+    /// distance of the orthogonal search.
+    alignas(32) std::array<int32_t, LANES> endDx{};
+    alignas(32) std::array<int32_t, LANES> endDy{};
     alignas(32) std::array<uint32_t, LANES> costBend{};
     alignas(32) std::array<uint32_t, LANES> exit{};
     alignas(32) std::array<uint32_t, LANES> turn{};
@@ -771,6 +776,9 @@ private:
     alignas(32) std::array<uint32_t, LANES> origin{};
     /// One bit per slot the primitive sweeps.
     alignas(32) std::array<uint32_t, LANES> swept{};
+    /// The bit of the exit heading in a record read as 64 bits
+    /// (`CellRecord::allowed`), for the crossing rule of the end cell.
+    alignas(64) std::array<uint64_t, LANES> exitBit{};
     /// Per group of four slots, four bytes per lane: how often the
     /// primitive of the lane sweeps each slot of the group.
     alignas(32) std::array<std::array<uint8_t, 4 * LANES>, SLOTS / 4> weights{};
