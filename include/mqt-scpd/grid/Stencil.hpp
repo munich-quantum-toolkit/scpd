@@ -12,6 +12,7 @@
 
 #include "mqt-scpd/grid/mqt_scpd_grid_export.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -150,6 +151,143 @@ void forEachRunNear(const std::span<const Cell> path, const std::int64_t reach,
     }
     visit(at, end);
     at = end;
+  }
+}
+
+/**
+ * @brief The cells within the discs around the cells of a path, as runs along
+ * the rows of the grid, each cell once.
+ *
+ * `alongDisc` reaches a cell once for every step whose disc newly holds it,
+ * so a cell that two parts of a path come near is reached twice. A cover
+ * reaches every cell that some disc holds exactly once: it grows a run per row
+ * from the discs of consecutive cells of the path and joins the runs of a row
+ * that meet. The memory of the runs stays with the cover, so a later call
+ * allocates little.
+ */
+class MQT_SCPD_GRID_EXPORT DiscCover {
+public:
+  /// The cells of row `y` with `from <= x <= to`.
+  struct Run {
+    std::int64_t y = 0;
+    std::int64_t from = 0;
+    std::int64_t to = -1;
+    [[nodiscard]] bool empty() const { return to < from; }
+  };
+
+  /// The cover of the disc of `stencil`.
+  explicit DiscCover(const Stencil& stencil);
+
+  /**
+   * @brief Call `visit` with every run of cells of a grid that lie within the
+   * disc around some cell of a path.
+   *
+   * Each such cell lies in exactly one run. The runs come row by row from the
+   * top and along a row from the left, and no two runs of a row meet.
+   *
+   * @param path The cells of the path: anything with an `x` and a `y`, in
+   * any order.
+   * @param width The number of columns of the grid. Cells off the grid are
+   * left out.
+   * @param height The number of rows of the grid.
+   * @param visit Called with each `Run`.
+   */
+  template <typename Cell, typename Visit>
+  void forEachRun(std::span<const Cell> path, std::int64_t width,
+                  std::int64_t height, Visit&& visit);
+
+private:
+  /// The disc as runs of offsets, a run per row of offsets: `y` is the
+  /// offset across the rows, `from` and `to` along them.
+  std::vector<Run> disc_;
+  /// How far the disc reaches across the rows.
+  std::int64_t reach_ = 0;
+  /// Per row the discs of the path reach, the run it grows.
+  std::vector<Run> open_;
+  /// The runs a run of another place in the row cut off, row by row.
+  std::vector<Run> cut_;
+};
+
+template <typename Cell, typename Visit>
+void DiscCover::forEachRun(const std::span<const Cell> path,
+                           const std::int64_t width, const std::int64_t height,
+                           Visit&& visit) {
+  if (path.empty() || disc_.empty() || width <= 0 || height <= 0) {
+    return;
+  }
+  auto top = static_cast<std::int64_t>(path.front().y);
+  auto bottom = top;
+  for (const auto& cell : path) {
+    top = std::min(top, static_cast<std::int64_t>(cell.y));
+    bottom = std::max(bottom, static_cast<std::int64_t>(cell.y));
+  }
+  top = std::max<std::int64_t>(0, top - reach_);
+  bottom = std::min(height - 1, bottom + reach_);
+  if (top > bottom) {
+    return;
+  }
+  open_.assign(static_cast<std::size_t>(bottom - top + 1), Run{});
+  cut_.clear();
+  // The disc of each cell grows the run of every row it reaches, where the
+  // two meet; where they do not, the run grown so far is cut off and the
+  // disc starts a new one.
+  for (const auto& cell : path) {
+    const auto x = static_cast<std::int64_t>(cell.x);
+    const auto y = static_cast<std::int64_t>(cell.y);
+    for (const auto& part : disc_) {
+      const auto row = y + part.y;
+      if (row < top || row > bottom) {
+        continue;
+      }
+      const auto from = std::max<std::int64_t>(0, x + part.from);
+      const auto to = std::min(width - 1, x + part.to);
+      if (from > to) {
+        continue;
+      }
+      auto& open = open_[static_cast<std::size_t>(row - top)];
+      if (!open.empty() && from <= open.to + 1 && to + 1 >= open.from) {
+        open.from = std::min(open.from, from);
+        open.to = std::max(open.to, to);
+        continue;
+      }
+      if (!open.empty()) {
+        cut_.push_back(open);
+      }
+      open = {.y = row, .from = from, .to = to};
+    }
+  }
+  // Each row's runs in order along it, the runs that meet joined.
+  std::ranges::sort(cut_, [](const Run& a, const Run& b) {
+    return a.y != b.y ? a.y < b.y : a.from < b.from;
+  });
+  Run joined;
+  const auto take = [&](const Run& run) {
+    if (!joined.empty() && run.from <= joined.to + 1) {
+      joined.to = std::max(joined.to, run.to);
+      return;
+    }
+    if (!joined.empty()) {
+      visit(joined);
+    }
+    joined = run;
+  };
+  std::size_t next = 0;
+  for (auto row = top; row <= bottom; ++row) {
+    auto open = open_[static_cast<std::size_t>(row - top)];
+    for (; next < cut_.size() && cut_[next].y == row; ++next) {
+      if (!open.empty() && open.from < cut_[next].from) {
+        take(open);
+        open = {};
+      }
+      take(cut_[next]);
+    }
+    if (!open.empty()) {
+      take(open);
+    }
+    if (!joined.empty()) {
+      visit(joined);
+      joined = {};
+    }
   }
 }
 

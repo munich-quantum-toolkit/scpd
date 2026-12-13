@@ -10,8 +10,10 @@
 
 #include "mqt-scpd/grid/Stencil.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 
 namespace mqt::scpd::grid {
 
@@ -46,6 +48,23 @@ Stencil stencilOf(const std::uint32_t reach, const double radius) {
     }
   }
   return stencil;
+}
+
+DiscCover::DiscCover(const Stencil& stencil) {
+  // The offsets row by row, in order along each row, and each row's
+  // offsets that follow one another as one run.
+  auto offsets = stencil.full;
+  std::ranges::sort(offsets, [](const auto& a, const auto& b) {
+    return a.second != b.second ? a.second < b.second : a.first < b.first;
+  });
+  for (const auto& [dx, dy] : offsets) {
+    reach_ = std::max<std::int64_t>(reach_, std::abs(dy));
+    if (!disc_.empty() && disc_.back().y == dy && dx <= disc_.back().to + 1) {
+      disc_.back().to = std::max<std::int64_t>(disc_.back().to, dx);
+      continue;
+    }
+    disc_.push_back({.y = dy, .from = dx, .to = dx});
+  }
 }
 
 } // namespace mqt::scpd::grid

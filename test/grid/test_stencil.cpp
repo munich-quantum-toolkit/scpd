@@ -223,4 +223,101 @@ TEST(Stencil, TheRunsNearABoxGiveItWhatTheWholePathGivesIt) {
   }
 }
 
+/// The runs a cover gives for a path, in the order it gives them.
+[[nodiscard]] std::vector<DiscCover::Run>
+coverOf(DiscCover& cover, const std::vector<PathCell>& path) {
+  std::vector<DiscCover::Run> runs;
+  cover.forEachRun(std::span<const PathCell>(path), WIDTH, HEIGHT,
+                   [&](const DiscCover::Run& run) { runs.push_back(run); });
+  return runs;
+}
+
+/// A path that runs out and comes back over itself is covered once: the
+/// cells within the disc of a cell of it, each in one run.
+TEST(DiscCover, CoversAPathThatComesBackOverItselfOnce) {
+  const auto stencil = stencilOf(2, 2.0);
+  DiscCover cover(stencil);
+  std::vector<PathCell> path;
+  for (std::int64_t x = 10; x <= 14; ++x) {
+    path.push_back({.x = x, .y = 10});
+  }
+  for (std::int64_t x = 14; x >= 10; --x) {
+    path.push_back({.x = x, .y = 10});
+  }
+  const auto runs = coverOf(cover, path);
+  // Rows 8 and 12 hold the tips of the discs, rows 9 to 11 their sides.
+  const std::vector<
+      std::pair<std::int64_t, std::pair<std::int64_t, std::int64_t>>>
+      expected{{8, {10, 14}},
+               {9, {9, 15}},
+               {10, {8, 16}},
+               {11, {9, 15}},
+               {12, {10, 14}}};
+  ASSERT_EQ(runs.size(), expected.size());
+  for (std::size_t at = 0; at < runs.size(); ++at) {
+    EXPECT_EQ(runs[at].y, expected[at].first);
+    EXPECT_EQ(runs[at].from, expected[at].second.first);
+    EXPECT_EQ(runs[at].to, expected[at].second.second);
+  }
+}
+
+/// Random paths of steps, repeats and jumps, partly off the grid: the runs
+/// of the cover hold every cell of the grid within the disc of a cell of the
+/// path once, and no other cell. They come row by row and along each row,
+/// and no two runs of a row meet.
+TEST(DiscCover, HoldsEveryCellWithinTheDiscsOnceInOrder) {
+  std::mt19937 random(20261214);
+  const auto below = [&](const std::int64_t bound) {
+    return static_cast<std::int64_t>(random() %
+                                     static_cast<std::uint64_t>(bound));
+  };
+  for (int trial = 0; trial < 300; ++trial) {
+    const auto reach = 1 + below(7);
+    const auto stencil = stencilOf(static_cast<std::uint32_t>(reach),
+                                   static_cast<double>(reach) -
+                                       (0.1 * static_cast<double>(below(6))));
+    DiscCover cover(stencil);
+    std::vector<PathCell> path{
+        {.x = below(WIDTH + 8) - 4, .y = below(HEIGHT + 8) - 4}};
+    const auto length = 1 + below(150);
+    for (std::int64_t at = 1; at < length; ++at) {
+      const auto& last = path.back();
+      if (below(20) == 0) {
+        path.push_back({.x = below(WIDTH + 8) - 4, .y = below(HEIGHT + 8) - 4});
+        continue;
+      }
+      path.push_back({.x = last.x + below(3) - 1, .y = last.y + below(3) - 1});
+    }
+    std::vector<int> expected(static_cast<std::size_t>(WIDTH * HEIGHT), 0);
+    for (const auto& cell : path) {
+      for (const auto& [dx, dy] : stencil.full) {
+        const auto x = cell.x + dx;
+        const auto y = cell.y + dy;
+        if (x >= 0 && y >= 0 && x < WIDTH && y < HEIGHT) {
+          expected[static_cast<std::size_t>((y * WIDTH) + x)] = 1;
+        }
+      }
+    }
+    std::vector<int> counts(expected.size(), 0);
+    const auto runs = coverOf(cover, path);
+    for (std::size_t at = 0; at < runs.size(); ++at) {
+      const auto& run = runs[at];
+      ASSERT_FALSE(run.empty()) << "trial " << trial;
+      ASSERT_TRUE(run.y >= 0 && run.y < HEIGHT && run.from >= 0 &&
+                  run.to < WIDTH)
+          << "trial " << trial;
+      if (at > 0) {
+        const auto& before = runs[at - 1];
+        EXPECT_TRUE(before.y < run.y ||
+                    (before.y == run.y && before.to + 1 < run.from))
+            << "trial " << trial << ", run " << at;
+      }
+      for (auto x = run.from; x <= run.to; ++x) {
+        ++counts[static_cast<std::size_t>((run.y * WIDTH) + x)];
+      }
+    }
+    ASSERT_EQ(counts, expected) << "trial " << trial;
+  }
+}
+
 } // namespace

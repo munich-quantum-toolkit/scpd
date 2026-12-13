@@ -1396,9 +1396,9 @@ using grid::Stencil;
 class Field {
 public:
   Field(const grid::GridMetrics& router, const Tuning& tuning)
-      : stencil_(clearanceStencilOf(tuning)), width_(router.width),
-        height_(router.height), guard_(router.cells(), 0),
-        owner_(router.cells(), NO_OWNER), stamp_(router.cells(), 0) {}
+      : stencil_(clearanceStencilOf(tuning)), cover_(stencil_),
+        width_(router.width), height_(router.height), guard_(router.cells(), 0),
+        owner_(router.cells(), NO_OWNER) {}
 
   [[nodiscard]] bool guarded(const std::size_t cell) const {
     return guard_[cell] != 0;
@@ -1458,9 +1458,8 @@ public:
   /// Stop recording rows.
   void untrack() { tracking_ = false; }
 
-  /// Copy back from `from` every row written since `track`, and the pass
-  /// counter. When this field equalled `from` at `track`, it equals `from`
-  /// again, cell for cell.
+  /// Copy back from `from` every row written since `track`. When this field
+  /// equalled `from` at `track`, it equals `from` again, cell for cell.
   void restoreRowsFrom(const Field& from) {
     if (dirtyHi_ >= dirtyLo_) {
       const auto begin = static_cast<std::ptrdiff_t>(dirtyLo_ * width_);
@@ -1469,17 +1468,13 @@ public:
                 guard_.begin() + begin);
       std::copy(from.owner_.begin() + begin, from.owner_.begin() + end,
                 owner_.begin() + begin);
-      std::copy(from.stamp_.begin() + begin, from.stamp_.begin() + end,
-                stamp_.begin() + begin);
     }
-    pass_ = from.pass_;
     track();
   }
 
-  /// Whether two fields hold the same room, copper and stamps.
+  /// Whether two fields hold the same room and copper.
   [[nodiscard]] bool sameAs(const Field& other) const {
-    return guard_ == other.guard_ && owner_ == other.owner_ &&
-           stamp_ == other.stamp_ && pass_ == other.pass_;
+    return guard_ == other.guard_ && owner_ == other.owner_;
   }
 
 private:
@@ -1502,77 +1497,30 @@ private:
 
   /// Apply a change to every cell within the rule of the path, once each.
   ///
-  /// The stamp is what makes it once each: the leading edges of the steps
-  /// overlap wherever a path turns, and a path that comes back on itself
-  /// covers the same cells twice. Charging a cell twice for one wire would
-  /// leave it guarded after the wire is gone.
+  /// The cover is what makes it once each (`grid::DiscCover`): the discs of
+  /// the steps overlap wherever a path turns, and a path that comes back on
+  /// itself covers the same cells twice. Charging a cell twice for one wire
+  /// would leave it guarded after the wire is gone.
   void walk(const Path& path, const int by) {
     if (path.empty()) {
       return;
     }
     note(path, reach_);
-    beginPass();
-    bool started = false;
-    std::int64_t lastX = 0;
-    std::int64_t lastY = 0;
-    for (const auto& point : path) {
-      const auto x = static_cast<std::int64_t>(point.x);
-      const auto y = static_cast<std::int64_t>(point.y);
-      if (started) {
-        const auto sx = x - lastX;
-        const auto sy = y - lastY;
-        if (sx == 0 && sy == 0) {
-          continue;
-        }
-        if (sx >= -1 && sx <= 1 && sy >= -1 && sy <= 1) {
-          stamp(stencil_.edge[static_cast<std::size_t>(sy + 1)]
-                             [static_cast<std::size_t>(sx + 1)],
-                x, y, by);
-          lastX = x;
-          lastY = y;
-          continue;
-        }
-      }
-      stamp(stencil_.full, x, y, by);
-      started = true;
-      lastX = x;
-      lastY = y;
-    }
-  }
-
-  void beginPass() {
-    if (++pass_ == 0) {
-      std::ranges::fill(stamp_, 0);
-      pass_ = 1;
-      dirtyLo_ = 0;
-      dirtyHi_ = height_ - 1;
-    }
-  }
-
-  void stamp(const Stencil::Offsets& offsets, const std::int64_t cx,
-             const std::int64_t cy, const int by) {
-    for (const auto& [dx, dy] : offsets) {
-      const auto x = cx + dx;
-      const auto y = cy + dy;
-      if (x < 0 || y < 0 || x >= width_ || y >= height_) {
-        continue;
-      }
-      const auto cell = static_cast<std::size_t>((y * width_) + x);
-      if (stamp_[cell] == pass_) {
-        continue;
-      }
-      stamp_[cell] = pass_;
-      guard_[cell] = static_cast<std::uint16_t>(guard_[cell] + by);
-    }
+    cover_.forEachRun(std::span<const PathPoint>(path), width_, height_,
+                      [&](const grid::DiscCover::Run& run) {
+                        auto* const row = guard_.data() + (run.y * width_);
+                        for (auto x = run.from; x <= run.to; ++x) {
+                          row[x] = static_cast<std::uint16_t>(row[x] + by);
+                        }
+                      });
   }
 
   Stencil stencil_;
+  grid::DiscCover cover_;
   std::int64_t width_;
   std::int64_t height_;
   std::vector<std::uint16_t> guard_;
   std::vector<std::uint32_t> owner_;
-  std::vector<std::uint32_t> stamp_;
-  std::uint32_t pass_ = 0;
   /// The rows written since `track`, and how far the stencil reaches.
   bool tracking_ = false;
   std::int64_t reach_ = 0;
