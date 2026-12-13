@@ -52,13 +52,15 @@ enum class Heuristic : uint8_t {
 /// router per thread over the same grids is the threading model. The
 /// obstacle mask and the corridor are bit grids attached by pointer; the
 /// static proximity penalty is owned; the wire proximity penalty is a view.
-/// Each search first builds a distance field over the corridor from its
-/// target, and writes the field, the two penalties and the orthogonal
-/// crossing rule of every cell it reaches into one record of eight bytes,
-/// indexed within the box of the corridor. The search then reads only the
-/// records: a cell without a record of this search is blocked or cannot
-/// reach the target, so the records replace the corridor test, the
-/// penalty grids and the reachability check.
+/// Each search builds a distance field over the corridor from its target,
+/// and writes the field, the two penalties and the orthogonal crossing rule
+/// of every cell it reaches into one record of eight bytes, indexed within
+/// the box of the corridor. The search then reads only the records, and
+/// only once the field has grown as far as the cell it reads: a cell
+/// without a record of this search is then blocked or cannot reach the
+/// target, so the records replace the corridor test, the penalty grids and
+/// the reachability check. The free search grows its field only as far as
+/// its moves read; the orthogonal search builds the whole field first.
 ///
 /// A router and its scratch are one per-thread context: the scratch belongs
 /// to the caller and outlives the router, and nothing else a router reads is
@@ -536,13 +538,33 @@ private:
   /// them through open cells. See `setIncumbent`.
   template <bool USE_PENALTY, bool ORTHOGONAL>
   [[nodiscard]] uint32_t priceOfIncumbent(const RoutingObjective& objective,
-                                          bool onlyStraight) const;
+                                          bool onlyStraight);
   /// `freeStripAlong`, with a memo or without one.
   [[nodiscard]] CellBox freeStrip(PathPoint from, PathPoint to,
                                   FreeStripMemo* memo) const;
-  /// Builds the distance field of a search from its target and writes the
-  /// record of every cell the field reaches; see `CellRecord`.
-  void buildDistanceField(uint32_t tx, uint32_t ty, bool orthogonal);
+  struct CellRecord;
+  /// Starts the distance field of a search at its target: writes the
+  /// target's record (see `CellRecord`) and queues the target for
+  /// `extendDistanceField`.
+  void beginDistanceField(uint32_t tx, uint32_t ty, bool orthogonal);
+  /// Grows the distance field over every distance up to `limit`, or until
+  /// the record `until` holds the stamp of the field: each cell nearer to
+  /// the target than `fieldLevel_` then holds its record with its final
+  /// distance. A cell farther away may hold its record with a distance that
+  /// is still too high, or none yet.
+  void extendDistanceField(uint32_t limit, const CellRecord* until = nullptr);
+  /// Grows the field over every cell it can reach, in no order of distance:
+  /// each such cell holds its record with distance 0. Only a search that
+  /// reads no distance, the orthogonal search, may use the field after it.
+  void floodRecords();
+  /// Whether the cell at (x, y), within the search window, holds a record
+  /// of the field: the field grows until it reaches the cell or holds every
+  /// cell it can reach. The distance in the record may still be too high.
+  [[nodiscard]] bool fieldReaches(uint32_t x, uint32_t y);
+  /// Grows the field so that every cell a move from the cell at (x, y)
+  /// reads holds its record with its final distance, where the cells of the
+  /// move are open; see `moveReach_`.
+  void settleMovesFrom(uint32_t x, uint32_t y);
   bool beginSingleCrossingOverlay(const PathPoint& source,
                                   const PathPoint& target);
   void endSingleCrossingOverlay();
@@ -813,6 +835,23 @@ private:
   static constexpr uint32_t WINDOW_PAD = 8;
   bool fieldValid_ = false;
   std::array<std::vector<uint32_t>, FIELD_BUCKETS> fieldBuckets_;
+  /// The distance `extendDistanceField` takes next: every cell nearer to
+  /// the target holds its final distance.
+  uint32_t fieldLevel_ = 0;
+  /// The cells queued in `fieldBuckets_`. None once the field holds every
+  /// cell it can reach.
+  std::size_t fieldQueued_ = 0;
+  /// Whether the records of the current field carry the orthogonal
+  /// crossing rule.
+  bool fieldOrthogonal_ = false;
+  /// No bound on the cells a move reads: a move steps over a cell, so the
+  /// field must hold every cell before a search expands a state.
+  static constexpr uint32_t NO_MOVE_REACH = UINT32_MAX;
+  /// The longest way, in the steps and weights of the distance field, from
+  /// the origin of a move along its cells to any of them. A cell on a move
+  /// whose cells are all open lies at most this far beyond the origin in
+  /// the field. Set by `buildTables`.
+  uint32_t moveReach_ = NO_MOVE_REACH;
 
   BucketQueue<QueueEntry, QueueEntry::FINE_SIZE> open_;
   PathLoopScratch loopScratch_;

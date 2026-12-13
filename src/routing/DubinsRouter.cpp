@@ -829,6 +829,32 @@ void DubinsRouter::buildTables() {
     }
   }
   distinctEnds_ = distinct;
+  // The longest way along the cells of a move from its origin, with the
+  // steps of the distance field. A trie node lists its cell as an offset
+  // from the origin, and its parent is the node before it at one depth
+  // less; the roots follow the origin.
+  moveReach_ = 0;
+  for (const auto& tflat : trie_) {
+    std::array<std::array<int32_t, 3>, MAX_TRIE_DEPTH + 2> along{};
+    for (const TrieNode& tn : tflat) {
+      const auto& before = along[tn.depth];
+      const int32_t sx = std::abs(int32_t{tn.dx} - before[0]);
+      const int32_t sy = std::abs(int32_t{tn.dy} - before[1]);
+      if (std::max(sx, sy) != 1) {
+        // Not a step of the field: no bound on the cells a move reads.
+        moveReach_ = NO_MOVE_REACH;
+        break;
+      }
+      const auto way = before[2] + static_cast<int32_t>((sx != 0 && sy != 0)
+                                                            ? DIAGONAL_COST
+                                                            : STRAIGHT_COST);
+      along[tn.depth + 1U] = {tn.dx, tn.dy, way};
+      moveReach_ = std::max(moveReach_, static_cast<uint32_t>(way));
+    }
+    if (moveReach_ == NO_MOVE_REACH) {
+      break;
+    }
+  }
   relinkTables(static_cast<uint32_t>(w));
   tablesValid_ = true;
 }
@@ -942,9 +968,11 @@ void DubinsRouter::prefetchMoves(const uint32_t index) const {
 // --- Distance field
 // --------------------------------------------------------------
 
-void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty,
+void DubinsRouter::beginDistanceField(const uint32_t tx, const uint32_t ty,
                                       const bool orthogonal) {
   fieldValid_ = false;
+  fieldQueued_ = 0;
+  fieldLevel_ = 0;
   if (corridor_ == nullptr || tx >= width_ || ty >= height_) {
     return;
   }
@@ -954,10 +982,33 @@ void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty,
     std::fill(records_.begin(), records_.end(), CellRecord{});
     fieldStamp_ = 1;
   }
-  const uint32_t stampHigh = fieldStamp_ << FIELD_DISTANCE_BITS;
   for (auto& bucket : fieldBuckets_) {
     bucket.clear();
   }
+  fieldOrthogonal_ = orthogonal;
+  fieldValid_ = true;
+  const std::size_t targetCell = (static_cast<std::size_t>(ty) * width_) + tx;
+  if (corridor_->test(targetCell)) {
+    // A closed target has no record, so no cell has one: the search finds
+    // nothing to expand.
+    return;
+  }
+  CellRecord& r = records_[localCell(tx, ty)];
+  r.field = fieldStamp_ << FIELD_DISTANCE_BITS;
+  r.wire = wire_ != nullptr ? (*wire_)[targetCell] : uint16_t{0};
+  r.penalty = static_[targetCell];
+  r.allowed = orthogonal ? allowedMaskAt(tx, ty, targetCell) : uint8_t{0xFF};
+  fieldBuckets_[0].push_back((ty << 16U) | tx);
+  fieldQueued_ = 1;
+}
+
+void DubinsRouter::extendDistanceField(const uint32_t limit,
+                                       const CellRecord* until) {
+  if (fieldQueued_ == 0) {
+    return;
+  }
+  const uint32_t stampHigh = fieldStamp_ << FIELD_DISTANCE_BITS;
+  const bool orthogonal = fieldOrthogonal_;
   const grid::BitGrid& corridor = *corridor_;
   CellRecord* records = records_.data();
   const uint8_t* statics = static_.data();
@@ -980,16 +1031,6 @@ void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty,
     r.allowed = orthogonal ? allowedMaskAt(x, y, index) : uint8_t{0xFF};
     return true;
   };
-
-  const std::size_t targetCell = (static_cast<std::size_t>(ty) * width_) + tx;
-  if (corridor.test(targetCell)) {
-    // A closed target has no record, so no cell has one: the search finds
-    // nothing to expand.
-    fieldValid_ = true;
-    return;
-  }
-  touch(targetCell, tx, ty, 0);
-  fieldBuckets_[0].push_back((ty << 16U) | tx);
   // The eight neighbours of a cell in the order the loops below visit
   // them, row by row: the step in the grid, in the records and in a packed
   // cell, and the weight.
@@ -1006,9 +1047,9 @@ void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty,
   constexpr std::array<uint32_t, 8> WEIGHT{
       DIAGONAL_COST, STRAIGHT_COST, DIAGONAL_COST, STRAIGHT_COST,
       STRAIGHT_COST, DIAGONAL_COST, STRAIGHT_COST, DIAGONAL_COST};
-  std::size_t pending = 1;
-  uint32_t d = 0;
-  while (pending != 0) {
+  std::size_t pending = fieldQueued_;
+  uint32_t d = fieldLevel_;
+  while (pending != 0 && d <= limit) {
     auto& bucket = fieldBuckets_[d % FIELD_BUCKETS];
     while (!bucket.empty()) {
       const uint32_t packed = bucket.back();
@@ -1087,8 +1128,140 @@ void DubinsRouter::buildDistanceField(const uint32_t tx, const uint32_t ty,
       }
     }
     ++d;
+    if (until != nullptr &&
+        (until->field >> FIELD_DISTANCE_BITS) == fieldStamp_) {
+      break;
+    }
   }
-  fieldValid_ = true;
+  fieldQueued_ = pending;
+  fieldLevel_ = d;
+}
+
+void DubinsRouter::floodRecords() {
+  if (fieldQueued_ == 0) {
+    return;
+  }
+  const uint32_t stampHigh = fieldStamp_ << FIELD_DISTANCE_BITS;
+  const bool orthogonal = fieldOrthogonal_;
+  const grid::BitGrid& corridor = *corridor_;
+  CellRecord* records = records_.data();
+  const uint8_t* statics = static_.data();
+  const uint16_t* wire = wire_ != nullptr ? wire_->data() : nullptr;
+  const auto write = [&](CellRecord& r, const std::size_t index,
+                         const uint32_t x, const uint32_t y) {
+    r.field = stampHigh;
+    r.wire = wire != nullptr ? wire[index] : uint16_t{0};
+    r.penalty = statics[index];
+    r.allowed = orthogonal ? allowedMaskAt(x, y, index) : uint8_t{0xFF};
+  };
+  // The cells queued so far, the target among them, stand on one stack: a
+  // cell is written and stacked when it is first reached.
+  auto& stack = fieldBuckets_[0];
+  for (uint32_t b = 1; b < FIELD_BUCKETS; ++b) {
+    stack.insert(stack.end(), fieldBuckets_[b].begin(), fieldBuckets_[b].end());
+    fieldBuckets_[b].clear();
+  }
+  const auto gridRow = static_cast<std::ptrdiff_t>(width_);
+  const auto boxRow = static_cast<std::ptrdiff_t>(boxW_);
+  const std::array<std::ptrdiff_t, 8> gridStep{
+      -gridRow - 1, -gridRow, -gridRow + 1, -1, 1,
+      gridRow - 1,  gridRow,  gridRow + 1};
+  const std::array<std::ptrdiff_t, 8> recordStep{
+      -boxRow - 1, -boxRow, -boxRow + 1, -1, 1, boxRow - 1, boxRow, boxRow + 1};
+  constexpr std::array<int32_t, 8> PACKED_STEP{
+      -(1 << 16) - 1, -(1 << 16), -(1 << 16) + 1, -1, 1,
+      (1 << 16) - 1,  1 << 16,    (1 << 16) + 1};
+  while (!stack.empty()) {
+    const uint32_t packed = stack.back();
+    stack.pop_back();
+    const uint32_t x = packed & 0xFFFFU;
+    const uint32_t y = packed >> 16U;
+    if (x >= 1 && x + 1 < width_ && y >= 1 && y + 1 < height_) {
+      // Away from the border of the grid every neighbour lies in the
+      // window, which pads the open cells.
+      CellRecord* here = records + localCell(x, y);
+      const std::size_t index = (static_cast<std::size_t>(y) * width_) + x;
+      for (std::size_t k = 0; k < 8; ++k) {
+        CellRecord& r = here[recordStep[k]];
+        if ((r.field >> FIELD_DISTANCE_BITS) == fieldStamp_) {
+          continue;
+        }
+        const auto nIndex = static_cast<std::size_t>(
+            static_cast<std::ptrdiff_t>(index) + gridStep[k]);
+        if (corridor.test(nIndex)) {
+          continue;
+        }
+        write(r, nIndex, static_cast<uint32_t>(nIndex % width_),
+              static_cast<uint32_t>(nIndex / width_));
+        stack.push_back(static_cast<uint32_t>(static_cast<int32_t>(packed) +
+                                              PACKED_STEP[k]));
+      }
+      continue;
+    }
+    const uint32_t x0 = (x == 0) ? 0 : x - 1;
+    const uint32_t x1 = (x + 1 >= width_) ? width_ - 1 : x + 1;
+    const uint32_t y0 = (y == 0) ? 0 : y - 1;
+    const uint32_t y1 = (y + 1 >= height_) ? height_ - 1 : y + 1;
+    for (uint32_t ny = y0; ny <= y1; ++ny) {
+      const std::size_t row = static_cast<std::size_t>(ny) * width_;
+      for (uint32_t nx = x0; nx <= x1; ++nx) {
+        CellRecord& r = records[localCell(nx, ny)];
+        if ((nx == x && ny == y) ||
+            (r.field >> FIELD_DISTANCE_BITS) == fieldStamp_ ||
+            corridor.test(row + nx)) {
+          continue;
+        }
+        write(r, row + nx, nx, ny);
+        stack.push_back((ny << 16U) | nx);
+      }
+    }
+  }
+  fieldQueued_ = 0;
+}
+
+bool DubinsRouter::fieldReaches(const uint32_t x, const uint32_t y) {
+  const CellRecord& r = records_[localCell(x, y)];
+  const std::size_t index = (static_cast<std::size_t>(y) * width_) + x;
+  if ((r.field >> FIELD_DISTANCE_BITS) == fieldStamp_) {
+    return true;
+  }
+  // A closed cell gets no record, and a whole field gives no more.
+  if (fieldQueued_ == 0 || corridor_->test(index)) {
+    return false;
+  }
+  extendDistanceField(UINT32_MAX, &r);
+  return (r.field >> FIELD_DISTANCE_BITS) == fieldStamp_;
+}
+
+void DubinsRouter::settleMovesFrom(const uint32_t x, const uint32_t y) {
+  if (moveReach_ == NO_MOVE_REACH) {
+    extendDistanceField(UINT32_MAX);
+    return;
+  }
+  // Every cell a move reads lies on the way from the origin along the
+  // move's cells. Where they are all open, the field is at most
+  // `moveReach_` higher at the cell than at the origin, or at the open cell
+  // next to it the move enters first when the origin is closed (the source
+  // of a search may lie on a closed cell). A distance that is still too
+  // high only grows the field further.
+  uint32_t from = 0;
+  if (fieldReaches(x, y)) {
+    from = records_[localCell(x, y)].field & FIELD_DISTANCE_MASK;
+  } else {
+    for (uint32_t ny = y - 1; ny != y + 2; ++ny) {
+      for (uint32_t nx = x - 1; nx != x + 2; ++nx) {
+        if (nx < width_ && ny < height_ && (nx != x || ny != y) &&
+            fieldReaches(nx, ny)) {
+          from = std::max(from, records_[localCell(nx, ny)].field &
+                                    FIELD_DISTANCE_MASK);
+        }
+      }
+    }
+  }
+  const uint32_t limit = from + moveReach_;
+  if (limit >= fieldLevel_) {
+    extendDistanceField(limit);
+  }
 }
 
 // --- States and paths
@@ -1199,17 +1372,7 @@ uint8_t DubinsRouter::allowedMaskAt(const uint32_t x, const uint32_t y,
       mask = static_cast<uint8_t>(1U << (side & 7U));
     }
   }
-  if (constraints_.empty()) {
-    return mask;
-  }
-  uint8_t out = 0;
-  for (uint32_t heading = 0; heading < NUM_HEADINGS; ++heading) {
-    if (((mask >> heading) & 1U) != 0U &&
-        constraints_.allowed(x, y, static_cast<Heading>(heading))) {
-      out = static_cast<uint8_t>(out | (1U << heading));
-    }
-  }
-  return out;
+  return static_cast<uint8_t>(mask & constraints_.allowedHeadings(x, y));
 }
 
 uint32_t DubinsRouter::parentState(const uint32_t index) const {
@@ -1332,22 +1495,22 @@ bool DubinsRouter::targetBoxedIn(const RoutingObjective& objective,
   if (sourceIndex == targetIndex) {
     return false;
   }
-  const uint32_t stamp = fieldStamp_;
-  const CellRecord* records = records_.data();
   const auto inWindow = [&](const int64_t x, const int64_t y) {
     return x >= boxX0_ && y >= boxY0_ && x < boxX0_ + boxW_ &&
            y < boxY0_ + boxH_;
   };
-  // A cell a move may use: within the window, and stamped by the field.
+  // A cell a move may use: within the window, and reached by the field.
   // Every cell a move from a reached state touches lies within the window,
   // so a cell outside it belongs to no move the search makes.
   const auto usable = [&](const int64_t x, const int64_t y) {
     if (!inWindow(x, y)) {
       return false;
     }
-    const CellRecord& r =
-        records[localCell(static_cast<uint32_t>(x), static_cast<uint32_t>(y))];
-    return (r.field >> FIELD_DISTANCE_BITS) == stamp;
+    const auto cx = static_cast<uint32_t>(x);
+    const auto cy = static_cast<uint32_t>(y);
+    return (records_[localCell(cx, cy)].field >> FIELD_DISTANCE_BITS) ==
+               fieldStamp_ ||
+           fieldReaches(cx, cy);
   };
   // The states the walk reached, as a bit per state of the window. The bits
   // are cleared again when the walk ends, so that a walk costs the states it
@@ -1434,7 +1597,7 @@ template <typename Search> Path DubinsRouter::guarded(Search&& search) {
 
 template <bool USE_PENALTY, bool ORTHOGONAL>
 uint32_t DubinsRouter::priceOfIncumbent(const RoutingObjective& objective,
-                                        const bool onlyStraight) const {
+                                        const bool onlyStraight) {
   if (incumbent_ == nullptr || maxTurns_ >= 0) {
     return NO_BOUND;
   }
@@ -1512,7 +1675,8 @@ uint32_t DubinsRouter::priceOfIncumbent(const RoutingObjective& objective,
     for (const CellOffset& c : tpaths[taken]) {
       const auto cx = static_cast<uint32_t>(static_cast<int64_t>(x) + c.dx);
       const auto cy = static_cast<uint32_t>(static_cast<int64_t>(y) + c.dy);
-      if (cx >= width_ || cy >= height_ || !inWindow(cx, cy)) {
+      if (cx >= width_ || cy >= height_ || !inWindow(cx, cy) ||
+          !fieldReaches(cx, cy)) {
         return NO_BOUND;
       }
       const CellRecord& r = records[localCell(cx, cy)];
@@ -1598,8 +1762,9 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
   }
   windowSearch(objective.source, objective.target);
   // The field gives every cell the search can use its record, and the
-  // heuristic when the field is the heuristic.
-  buildDistanceField(objective.target.x, objective.target.y, false);
+  // heuristic when the field is the heuristic. It grows as the search
+  // expands states: see `settleMovesFrom`.
+  beginDistanceField(objective.target.x, objective.target.y, false);
   if (!fieldValid_) {
     return {};
   }
@@ -1657,6 +1822,14 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
           current.heading == objective.target.heading) {
         lastCost_ = current.g;
         return assemble(reconstruct(currentIndex, startIndex), source, target);
+      }
+      // The field grows as the search needs it: see `settleMovesFrom`.
+      if (fieldQueued_ != 0) {
+        const uint32_t own = records_[localCell(current.x, current.y)].field;
+        if ((own >> FIELD_DISTANCE_BITS) != fieldStamp_ ||
+            uint64_t{own & FIELD_DISTANCE_MASK} + moveReach_ >= fieldLevel_) {
+          settleMovesFrom(current.x, current.y);
+        }
       }
       bool expanded = false;
       if (interior) {
@@ -2370,8 +2543,11 @@ Path DubinsRouter::searchOrthogonal(const RoutingObjective& objective,
     turnGoals_.push_back(objective.target);
   }
   windowSearch(objective.source, objective.target);
-  // The field gives every cell the search can use its record.
-  buildDistanceField(objective.target.x, objective.target.y, true);
+  // The field gives every cell the search can use its record. The search
+  // measures to the target by the octile distance, so the records need no
+  // distance.
+  beginDistanceField(objective.target.x, objective.target.y, true);
+  floodRecords();
   if (!fieldValid_) {
     return {};
   }

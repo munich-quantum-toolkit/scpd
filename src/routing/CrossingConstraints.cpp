@@ -184,6 +184,45 @@ bool CrossingConstraints::allowed(const uint32_t x, const uint32_t y,
   return true;
 }
 
+namespace {
+
+/// The headings a route may enter a cell under, for each mask of a cell: a
+/// heading at a right angle to every straight run the mask holds. A free
+/// cell allows every heading; `CURVE_ZONE` holds every run, so it allows
+/// none.
+constexpr std::array<uint8_t, 256> ALLOWED_BY_MASK = [] {
+  std::array<uint8_t, 256> table{};
+  for (uint32_t mask = 0; mask < 256; ++mask) {
+    uint8_t headings = 0;
+    for (Heading heading = 0; heading < NUM_HEADINGS; ++heading) {
+      bool crosses = true;
+      for (Heading run = 0; run < NUM_HEADINGS; ++run) {
+        if (((mask >> run) & 1U) != 0U && !isOrthogonal(run, heading)) {
+          crosses = false;
+        }
+      }
+      if (crosses) {
+        headings = static_cast<uint8_t>(headings | (1U << heading));
+      }
+    }
+    table[mask] = headings;
+  }
+  return table;
+}();
+
+} // namespace
+
+uint8_t CrossingConstraints::allowedHeadings(const uint32_t x,
+                                             const uint32_t y) const {
+  if (masks_.empty()) {
+    return 0xFFU;
+  }
+  if (x >= width_ || y >= height_) {
+    return 0U;
+  }
+  return ALLOWED_BY_MASK[masks_[(static_cast<std::size_t>(y) * width_) + x]];
+}
+
 bool CrossingConstraints::allowedArriving(const uint32_t x, const uint32_t y,
                                           const Heading heading,
                                           const Heading arrivedWith) const {

@@ -68,6 +68,10 @@ public:
   /// Whether a route may enter a cell under a heading.
   [[nodiscard]] bool allowed(uint32_t x, uint32_t y, Heading heading) const;
 
+  /// The headings under which a route may enter a cell, as a bit per
+  /// heading: bit `h` is set where `allowed(x, y, h)` holds.
+  [[nodiscard]] uint8_t allowedHeadings(uint32_t x, uint32_t y) const;
+
   /// Whether a cell of a way keeps the rule: on its own heading, or on
   /// `arrivedWith`, the heading of the cell before it.
   ///

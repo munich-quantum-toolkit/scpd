@@ -238,6 +238,84 @@ TEST(DubinsRouter, TheOctileHeuristicFindsAPathOfTheSameCost) {
   EXPECT_EQ(f.router.heuristic(), Heuristic::Octile);
 }
 
+TEST(DubinsRouter, ASearchFromAClosedCellLeavesThroughItsOpenNeighbours) {
+  // The search may start on a closed cell, which the field never reaches:
+  // the moves out of it run over its open neighbours. The way costs what
+  // the search with the octile distance finds.
+  Fixture f;
+  f.block(120, 60, 180, 140);
+  // The fixture's start stub is ten cells long: the search starts at its
+  // end.
+  f.corridor.setCell(ACROSS.source.x + 10, ACROSS.source.y);
+  f.router.attachCorridor(&f.corridor);
+  ASSERT_FALSE(f.router.route(ACROSS).empty());
+  const auto cost = f.router.lastSearchCost();
+  f.router.setHeuristic(Heuristic::Octile);
+  ASSERT_FALSE(f.router.route(ACROSS).empty());
+  EXPECT_EQ(f.router.lastSearchCost(), cost);
+}
+
+TEST(DubinsRouter, AWayThatTurnsFarFromTheTargetIsFound) {
+  // The source faces away from the target in a channel too narrow to turn
+  // in. Behind the source, a zigzag of cells joins the channel to the room
+  // of the target: the field passes it, a move does not. The way runs to a
+  // room at the far end of the channel, turns there and comes back through
+  // a second channel. The search reads the field far beyond the source, and
+  // the way costs what the search with the octile distance finds.
+  Fixture f;
+  f.block(0, 0, WIDTH - 1, HEIGHT - 1);
+  const auto open = [&](const uint32_t x0, const uint32_t y0, const uint32_t x1,
+                        const uint32_t y1) {
+    for (uint32_t y = y0; y <= y1; ++y) {
+      for (uint32_t x = x0; x <= x1; ++x) {
+        f.corridor.setCell(x, y, false);
+        f.obstacles.setCell(x, y, false);
+      }
+    }
+  };
+  open(20, 20, 80, 180);
+  open(250, 20, 290, 180);
+  open(96, 97, 249, 103);
+  open(81, 30, 249, 38);
+  for (uint32_t x = 81; x < 96; ++x) {
+    open(x, 100 + ((x - 81) % 2), x, 100 + ((x - 81) % 2));
+  }
+  f.router.attachCorridor(&f.corridor);
+  const RoutingObjective back{
+      {.x = 100, .y = 100, .heading = 6, .primitive = 0},
+      {.x = 40, .y = 100, .heading = 2, .primitive = 0}};
+  const Path way = f.router.route(back);
+  ASSERT_FALSE(way.empty());
+  EXPECT_TRUE(avoids(way, f.corridor));
+  EXPECT_TRUE(std::any_of(way.begin(), way.end(),
+                          [](const PathPoint& p) { return p.x >= 250; }));
+  const auto cost = f.router.lastSearchCost();
+  f.router.setHeuristic(Heuristic::Octile);
+  ASSERT_FALSE(f.router.route(back).empty());
+  EXPECT_EQ(f.router.lastSearchCost(), cost);
+}
+
+TEST(DubinsRouter, BothSearchesFindAWayAlongTheEdgeOfTheGrid) {
+  // A corridor of one row on the edge of the grid: the field reaches the
+  // source over cells on the edge only.
+  Fixture f;
+  f.block(0, 0, WIDTH - 1, HEIGHT - 1);
+  for (uint32_t x = 10; x < WIDTH - 10; ++x) {
+    f.corridor.setCell(x, 0, false);
+    f.obstacles.setCell(x, 0, false);
+  }
+  f.router.attachCorridor(&f.corridor);
+  const RoutingObjective along{
+      {.x = 20, .y = 0, .heading = 6, .primitive = 0},
+      {.x = WIDTH - 20, .y = 0, .heading = 6, .primitive = 0}};
+  const Path free = f.router.route(along);
+  ASSERT_FALSE(free.empty());
+  EXPECT_TRUE(avoids(free, f.corridor));
+  const Path orthogonal = f.router.routeOrthogonal(along);
+  ASSERT_FALSE(orthogonal.empty());
+  EXPECT_TRUE(avoids(orthogonal, f.corridor));
+}
+
 TEST(DubinsRouter, WireProximitySteersThePathAway) {
   Fixture f;
   const Path plain = f.router.route(ACROSS, true);

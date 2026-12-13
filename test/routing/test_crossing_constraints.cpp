@@ -130,6 +130,38 @@ TEST(CrossingConstraints, MasksFollowTheRuleCellByCell) {
   }
 }
 
+// The headings a cell allows, read at once, are the headings it allows one
+// by one: with no rule, in free cells, near straight runs of every heading,
+// where runs overlap, in curve zones and outside the grid.
+TEST(CrossingConstraints, TheAllowedHeadingsAreThoseAllowedOneByOne) {
+  constexpr uint32_t WIDTH = 90;
+  constexpr uint32_t HEIGHT = 80;
+  CrossingConstraints rule;
+  const auto oneByOne = [&](const uint32_t x, const uint32_t y) {
+    uint8_t headings = 0;
+    for (Heading heading = 0; heading < NUM_HEADINGS; ++heading) {
+      if (rule.allowed(x, y, heading)) {
+        headings = static_cast<uint8_t>(headings | (1U << heading));
+      }
+    }
+    return headings;
+  };
+  EXPECT_EQ(rule.allowedHeadings(10, 10), 0xFFU);
+  rule.build(WIDTH, HEIGHT,
+             {wayOf(40, 30, {6, 5, 4, 3, 2, 1, 0, 7}, 7),
+              wayOf(2, 3, {6, 5, 4, 6}, 9), wayOf(60, 70, {1, 2, 0, 7}, 8),
+              wayOf(88, 5, {4, 3, 2}, 12)},
+             {}, 6, 3);
+  for (uint32_t y = 0; y < HEIGHT; ++y) {
+    for (uint32_t x = 0; x < WIDTH; ++x) {
+      ASSERT_EQ(rule.allowedHeadings(x, y), oneByOne(x, y))
+          << "cell (" << x << ", " << y << ")";
+    }
+  }
+  EXPECT_EQ(rule.allowedHeadings(WIDTH, 0), oneByOne(WIDTH, 0));
+  EXPECT_EQ(rule.allowedHeadings(0, HEIGHT), oneByOne(0, HEIGHT));
+}
+
 // A way left out by `skip` marks nothing.
 TEST(CrossingConstraints, SkippedWayMarksNothing) {
   CrossingConstraints rule;
