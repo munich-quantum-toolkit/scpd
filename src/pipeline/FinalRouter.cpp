@@ -13740,22 +13740,40 @@ public:
       }
       const auto width = static_cast<std::int64_t>(scene_.router.width);
       const auto height = static_cast<std::int64_t>(scene_.router.height);
+      const auto atX = static_cast<std::int64_t>(at.x);
+      const auto atY = static_cast<std::int64_t>(at.y);
+      const auto fromX = std::max<std::int64_t>(atX - reachNear, 0);
+      const auto toX = std::min<std::int64_t>(atX + reachNear, width - 1);
+      // A feedline edge's wall lies on cells the pass drew (`Walls::drawn`),
+      // so each row within reach is read from the grid of the drawn cells,
+      // 64 cells at a time, and only its drawn cells are looked at.
       for (std::int64_t dy = -reachNear; dy <= reachNear; ++dy) {
-        for (std::int64_t dx = -reachNear; dx <= reachNear; ++dx) {
-          const auto x = static_cast<std::int64_t>(at.x) + dx;
-          const auto y = static_cast<std::int64_t>(at.y) + dy;
-          if (x < 0 || y < 0 || x >= width || y >= height ||
-              static_cast<double>((dx * dx) + (dy * dy)) >= near * near) {
-            continue;
+        const auto y = atY + dy;
+        if (y < 0 || y >= height) {
+          continue;
+        }
+        const auto row = static_cast<std::size_t>(y * width);
+        for (auto first = fromX; first <= toX; first += 64) {
+          auto bits = walls.drawn.bitsAt(row + static_cast<std::size_t>(first));
+          if (const auto cells = toX - first + 1; cells < 64) {
+            bits &= (std::uint64_t{1} << static_cast<unsigned>(cells)) - 1;
           }
-          const auto wall = walls.of[static_cast<std::size_t>((y * width) + x)];
-          // A terminal edge kept as a wall covers no port: it is laid again.
-          if (wall >= walls.list.size() ||
-              walls.list[wall].kind != WallKind::Feedline ||
-              terminalEdges.contains(walls.list[wall].wire)) {
-            continue;
+          for (; bits != 0; bits &= bits - 1) {
+            const auto x = first + std::countr_zero(bits);
+            const auto dx = x - atX;
+            if (static_cast<double>((dx * dx) + (dy * dy)) >= near * near) {
+              continue;
+            }
+            const auto wall = walls.of[row + static_cast<std::size_t>(x)];
+            // A terminal edge kept as a wall covers no port: it is laid
+            // again.
+            if (wall >= walls.list.size() ||
+                walls.list[wall].kind != WallKind::Feedline ||
+                terminalEdges.contains(walls.list[wall].wire)) {
+              continue;
+            }
+            return true;
           }
-          return true;
         }
       }
       return false;

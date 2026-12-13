@@ -2144,6 +2144,96 @@ TEST(CouplerSession, KeepsTheFeedlinesOffAWiresStubs) {
   EXPECT_EQ(lost, isBad(routed, "5"));
 }
 
+/// The capacity check takes a port out of its chamber when a feedline edge
+/// comes within the rule of it: when a cell of the edge's wall lies nearer to
+/// the port's cell than the clearance less the inflation of the walls. At a
+/// resonator's lead end the line of an edge of its own coupler counts as
+/// well. The capacity graph takes the terminal edges as wires, so every
+/// feedline wall in it is an edge between couplers. On 4q, as each coupler
+/// takes each of its options in turn, a port with such a wall cell within
+/// reach lies in no chamber, and any other port whose cell lies in a chamber
+/// keeps it, the lead ends aside.
+TEST(CouplerSession, TakesAPortWithinTheRuleOfAFeedlineEdgeOutOfItsChamber) {
+  const auto benchmark = fourQubit();
+  const auto planned = plan(benchmark);
+  CouplerSession session(benchmark.chip, planned.global, planned.assignment,
+                         planned.detail, benchmark.config);
+
+  std::size_t kept = 0;
+  const auto judge = [&session, &kept] {
+    const auto graph = nlohmann::json::parse(session.graph());
+    const auto width = graph.at("width").get<std::int64_t>();
+    const auto height = graph.at("height").get<std::int64_t>();
+    const auto near = std::max(0.0, graph.at("clearance").get<double>() -
+                                        graph.at("inflation").get<double>());
+    const auto reach = static_cast<std::int64_t>(std::floor(near));
+    const auto& kinds = graph.at("wallKinds");
+    const auto feedline = static_cast<std::size_t>(
+        std::ranges::find(kinds, "feedline") - kinds.begin() + 1);
+    // The raster, run-length coded: 6 and up is a chamber.
+    std::vector<std::size_t> code;
+    code.reserve(static_cast<std::size_t>(width * height));
+    const auto& raster = graph.at("raster");
+    for (std::size_t at = 0; at + 1 < raster.size(); at += 2) {
+      code.insert(code.end(), raster[at + 1].get<std::size_t>(),
+                  raster[at].get<std::size_t>());
+    }
+    ASSERT_EQ(code.size(), static_cast<std::size_t>(width * height));
+    const auto nearAnEdge = [&](const std::int64_t x, const std::int64_t y) {
+      for (std::int64_t dy = -reach; dy <= reach; ++dy) {
+        for (std::int64_t dx = -reach; dx <= reach; ++dx) {
+          if (x + dx < 0 || y + dy < 0 || x + dx >= width || y + dy >= height ||
+              static_cast<double>((dx * dx) + (dy * dy)) >= near * near) {
+            continue;
+          }
+          if (code[static_cast<std::size_t>(((y + dy) * width) + x + dx)] ==
+              feedline) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    for (const auto& wire : graph.at("wires")) {
+      if (wire.at("terminal").get<bool>()) {
+        continue;
+      }
+      for (const std::string end : {"source", "target"}) {
+        const auto& port = wire.at(end);
+        const auto x = port.at("cell")[0].get<std::int64_t>();
+        const auto y = port.at("cell")[1].get<std::int64_t>();
+        if (nearAnEdge(x, y)) {
+          EXPECT_TRUE(port.at("chambers").empty())
+              << wire.at("name") << " at its " << end;
+          EXPECT_EQ(wire.at("status"), "port in no chamber") << wire.at("name");
+        } else if (code[static_cast<std::size_t>((y * width) + x)] >= 6 &&
+                   !(wire.at("resonator").get<bool>() && end == "source")) {
+          EXPECT_FALSE(port.at("chambers").empty())
+              << wire.at("name") << " at its " << end;
+          ++kept;
+        }
+      }
+    }
+  };
+
+  judge();
+  const auto couplers =
+      nlohmann::json::parse(session.couplers()).at("couplers");
+  for (const auto& entry : couplers) {
+    const auto coupler = entry.at("index").get<std::uint32_t>();
+    const auto chosen = entry.at("chosen").get<std::uint32_t>();
+    const auto options = entry.at("options").size();
+    for (std::uint32_t option = 0; option < options; ++option) {
+      if (option != chosen) {
+        static_cast<void>(session.setOption(coupler, option));
+        judge();
+      }
+    }
+    static_cast<void>(session.setOption(coupler, chosen));
+  }
+  EXPECT_GT(kept, couplers.size());
+}
+
 /// A resonator crosses no feedline edge between couplers after the feedline
 /// routing, the edges of its own coupler included, or the routing counts it
 /// as bad. On 4q this walk puts an edge of resonator 4's own coupler in
