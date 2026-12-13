@@ -4233,6 +4233,47 @@ TEST(CouplerSession, RebuildsTheStepChecksOfTheChainSearch) {
   EXPECT_EQ(session->chains(), before);
 }
 
+/// The chain search judges every step on the chip of that step alone,
+/// whatever steps it checked before: on the committed options of the
+/// 17-qubit chip, where the search checks steps that leave a wire without
+/// a way among steps that leave none, every recorded step check gives the
+/// verdict and the lost wires of the coupler session's step check, which
+/// judges the step with no other step checked before it.
+TEST(CouplerSession, JudgesEveryCommittedStepAsTheStepAlone) {
+  const auto benchmark = withDebugPages(
+      seventeenQubit(), [](auto& debug) { debug.local_sat = true; });
+  const auto planned = plan(benchmark);
+  std::unique_ptr<CouplerSession> session;
+  const auto records = sessionRecordsOf(benchmark, planned, session);
+  const auto steps = ofKind(records, "step-check");
+  ASSERT_TRUE(std::ranges::any_of(steps, [](const nlohmann::json& step) {
+    return step.at("verdict") == "UNSAT";
+  }));
+
+  const auto chains = nlohmann::json::parse(session->chains()).at("chains");
+  std::size_t onCommit = 0;
+  for (const auto& recorded : steps) {
+    const auto chain = recorded.at("chain").get<std::uint32_t>();
+    const auto step = recorded.at("step").get<std::size_t>();
+    const auto options = recorded.at("options").get<std::vector<std::size_t>>();
+    const auto committed =
+        chains.at(chain).at("options").get<std::vector<std::size_t>>();
+    if (!std::equal(options.begin(),
+                    options.begin() + static_cast<std::ptrdiff_t>(step + 2),
+                    committed.begin())) {
+      continue;
+    }
+    ++onCommit;
+    const auto alone =
+        nlohmann::json::parse(session->stepCheck(chain, step, options));
+    EXPECT_EQ(alone.at("verdict"), recorded.at("verdict"))
+        << "chain " << chain << " step " << step;
+    EXPECT_EQ(alone.at("lost"), recorded.at("lost"))
+        << "chain " << chain << " step " << step;
+  }
+  EXPECT_GT(onCommit, chains.size());
+}
+
 /// The index asks for what every phase came to: one record per phase, in
 /// the order the phases run, with the wires and the fails counted.
 TEST(FinalRouter, RecordsWhatEveryPhaseCameToForTheIndex) {

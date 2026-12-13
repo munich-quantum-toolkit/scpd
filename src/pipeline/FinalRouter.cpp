@@ -17193,9 +17193,12 @@ public:
     const auto slotSecondsBefore = slotSeconds_;
     const auto edgeSecondsBefore = edgeSeconds_;
     const auto firstSlot = firstEdgeSlotOf(chain);
+    // The state every step check of this search is written over
+    // (`stepStateOver`): `wires` does not change while the search runs.
+    InsertionState stepState;
     if (stepSettled_ != nullptr) {
       unchained = capacityVerdictOf(
-          stepStateOf(wires, *stepSettled_, chain, {}, {}, 0));
+          stepStateOver(stepState, wires, *stepSettled_, chain, {}, {}, 0));
     }
 
     // Three goes, as a rule: the plain options, then the jogs opened at the
@@ -17680,8 +17683,8 @@ public:
           ways[at - 1] = &before;
         }
         ways[at] = &way;
-        const auto state =
-            stepStateOf(wires, *stepSettled_, chain, options, ways, at + 2);
+        const auto& state = stepStateOver(stepState, wires, *stepSettled_,
+                                          chain, options, ways, at + 2);
         auto verdict = capacityVerdictOf(state);
         const auto parent = checked.find(key);
         const auto& was = (at == 0 || parent == checked.end())
@@ -18329,8 +18332,9 @@ public:
             options[layer] = open[layer][mine[layer - at]];
           }
           ways[at] = &way;
-          const auto backState = stepStateOf(wires, *stepSettled_, chain,
-                                             options, ways, layers, at);
+          const auto& backState =
+              stepStateOver(stepState, wires, *stepSettled_, chain, options,
+                            ways, layers, at);
           auto verdict = capacityVerdictOf(backState);
           const auto parent = checkedBack.find(key);
           const auto closed =
@@ -22036,13 +22040,33 @@ public:
           const std::vector<const Path*>* ways = nullptr,
           const std::size_t standing = std::numeric_limits<std::size_t>::max(),
           const std::size_t first = 0) const {
-    InsertionState state{.wires = wires,
-                         .edges = {},
-                         .placed = std::vector<bool>(couplers_.size(), false)};
+    InsertionState state{.wires = wires};
+    standChains(state, wires, in, chain, options, ways, standing, first);
+    return state;
+  }
+
+  /// What `stateOf` makes of `wires`, written into `state`, whose wires are
+  /// `wires` as they are and nothing more. Every other member of `state` is
+  /// written anew. Of the wires of `wires`, only the resonators of the
+  /// couplers change: their lead, their source, `couplerAtSource` and
+  /// `feasible`; `stepStateOver` puts back these and no more.
+  void standChains(
+      InsertionState& state, const std::vector<Wire>& wires,
+      const std::vector<bool>& in, const std::uint32_t chain = NO_OWNER,
+      const std::vector<std::size_t>* options = nullptr,
+      const std::vector<const Path*>* ways = nullptr,
+      const std::size_t standing = std::numeric_limits<std::size_t>::max(),
+      const std::size_t first = 0) const {
+    state.edges.clear();
+    state.placed.assign(couplers_.size(), false);
+    state.terminalsAsWires = false;
+    state.terminalChain = NO_OWNER;
+    state.options.clear();
     state.options.reserve(couplers_.size());
     for (const auto& coupler : couplers_) {
       state.options.push_back(coupler.chosen);
     }
+    state.regionChain = NO_OWNER;
     // With ring neighbours in the local checks (`localRingNeighbours`), a
     // check of a chain without the other chains standing sees the chip only
     // inside the region of its wires (`regionCellsOf`): the other chains'
@@ -22146,7 +22170,6 @@ public:
       }
       wire.feasible = false;
     }
-    return state;
   }
 
   /// The corners of a drawn way as the line of `SlotGraph::Wire::line`.
@@ -22428,9 +22451,60 @@ public:
               const std::vector<std::size_t>& options,
               const std::vector<const Path*>& ways, const std::size_t standing,
               const std::size_t first = 0) const {
-    auto state = standing == 0 ? stateOf(wires, settled)
-                               : stateOf(wires, settled, chain, &options, &ways,
-                                         standing, first);
+    InsertionState state{.wires = wires};
+    standStep(state, wires, settled, chain, options, ways, standing, first);
+    return state;
+  }
+
+  /// `stepStateOf`, written over `state`: a state with no wires, or one that
+  /// an earlier call built on the same `wires`. Of the wires it copies, a
+  /// state changes only the resonators of the couplers (`standChains`), and
+  /// it appends the feedline edges; so the edges of the state before are
+  /// dropped, those resonators are put back as `wires` holds them, and no
+  /// other wire is copied again. The chain search checks its steps this
+  /// way: a thousand checks and more on 45q, where a copy of the chip's
+  /// wires takes some megabytes.
+  [[nodiscard]] const InsertionState&
+  stepStateOver(InsertionState& state, const std::vector<Wire>& wires,
+                const std::vector<bool>& settled, const std::uint32_t chain,
+                const std::vector<std::size_t>& options,
+                const std::vector<const Path*>& ways,
+                const std::size_t standing, const std::size_t first = 0) const {
+    if (state.wires.size() < wires.size()) {
+      state.wires = wires;
+    } else {
+      state.wires.erase(state.wires.begin() +
+                            static_cast<std::ptrdiff_t>(wires.size()),
+                        state.wires.end());
+      for (const auto& coupler : couplers_) {
+        if (coupler.wire >= wires.size()) {
+          continue;
+        }
+        auto& wire = state.wires[coupler.wire];
+        const auto& was = wires[coupler.wire];
+        wire.arc = was.arc;
+        wire.objective = was.objective;
+        wire.couplerAtSource = was.couplerAtSource;
+        wire.feasible = was.feasible;
+      }
+    }
+    standStep(state, wires, settled, chain, options, ways, standing, first);
+    return state;
+  }
+
+  /// What `stepStateOf` makes of `wires`, written into `state` as
+  /// `standChains` writes it.
+  void standStep(InsertionState& state, const std::vector<Wire>& wires,
+                 const std::vector<bool>& settled, const std::uint32_t chain,
+                 const std::vector<std::size_t>& options,
+                 const std::vector<const Path*>& ways,
+                 const std::size_t standing, const std::size_t first) const {
+    if (standing == 0) {
+      standChains(state, wires, settled);
+    } else {
+      standChains(state, wires, settled, chain, &options, &ways, standing,
+                  first);
+    }
     state.terminalsAsWires = true;
     state.terminalChain = chain;
     for (const auto& edge : state.edges) {
@@ -22439,7 +22513,6 @@ public:
         state.wires[edge.wire].feasible = false;
       }
     }
-    return state;
   }
 
   /// `names` with the terminal edges of chain `chain` added, by the names
