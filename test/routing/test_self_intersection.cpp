@@ -8,11 +8,13 @@
  * Licensed under the MIT License
  */
 
+#include "../SplitMix.hpp"
 #include "mqt-scpd/routing/Path.hpp"
 #include "mqt-scpd/routing/SelfIntersection.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -236,6 +238,126 @@ TEST(StampedMap, AStructValueStartsValueInitialized) {
   EXPECT_EQ(visit.mask, 0U);
   EXPECT_EQ(visit.at[0], 0U);
   EXPECT_EQ(visit.at[1], 0U);
+}
+
+TEST(PathsCross, PathsThatShareACellCross) {
+  std::vector<std::pair<uint32_t, uint32_t>> across;
+  std::vector<std::pair<uint32_t, uint32_t>> down;
+  for (uint32_t at = 0; at <= 20; ++at) {
+    across.emplace_back(at, 10);
+    down.emplace_back(10, at);
+  }
+  EXPECT_TRUE(pathsCross(pathOf(across), pathOf(down)));
+  EXPECT_TRUE(pathsCross(pathOf(down), pathOf(across)));
+}
+
+TEST(PathsCross, TwoDiagonalStepsThroughOneBlockCross) {
+  // The two steps share no cell and still pass through each other.
+  const auto rising = pathOf({{8, 8}, {9, 9}, {10, 10}, {11, 11}, {12, 12}});
+  const auto falling = pathOf({{12, 8}, {11, 9}, {10, 10}});
+  EXPECT_TRUE(pathsCross(rising, falling));
+  const auto one = pathOf({{9, 9}, {10, 10}});
+  const auto two = pathOf({{10, 9}, {9, 10}});
+  EXPECT_TRUE(pathsCross(one, two));
+  EXPECT_TRUE(pathsCross(two, one));
+}
+
+TEST(PathsCross, NeighbouringPathsDoNotCross) {
+  // Side by side, one cell apart.
+  std::vector<std::pair<uint32_t, uint32_t>> lower;
+  std::vector<std::pair<uint32_t, uint32_t>> upper;
+  for (uint32_t at = 0; at <= 20; ++at) {
+    lower.emplace_back(at, 10);
+    upper.emplace_back(at, 11);
+  }
+  EXPECT_FALSE(pathsCross(pathOf(lower), pathOf(upper)));
+  // Two diagonals that lean the same way through neighbouring blocks.
+  const auto one = pathOf({{9, 9}, {10, 10}, {11, 11}});
+  const auto two = pathOf({{10, 9}, {11, 10}, {12, 11}});
+  EXPECT_FALSE(pathsCross(one, two));
+  // Two diagonals that lean the other way round, through two blocks that
+  // share one corner cell.
+  const auto rising = pathOf({{9, 9}, {10, 10}});
+  const auto falling = pathOf({{11, 10}, {10, 11}});
+  EXPECT_FALSE(pathsCross(rising, falling));
+}
+
+TEST(PathsCross, PathsFarApartOrEmptyDoNotCross) {
+  const auto near = pathOf({{1, 1}, {2, 2}, {3, 3}});
+  const auto far = pathOf({{100, 100}, {101, 101}, {102, 100}});
+  EXPECT_FALSE(pathsCross(near, far));
+  EXPECT_FALSE(pathsCross(near, Path{}));
+  EXPECT_FALSE(pathsCross(Path{}, near));
+}
+
+TEST(PathsCross, AgreesWithEveryPairOfPointsAndSteps) {
+  // Random walks of king moves on a small board, so that they meet often,
+  // against a test of every pair of points and every pair of steps. Half of
+  // the walks step diagonally only, so that two walks cross between cells
+  // often enough.
+  mqt::scpd::test::SplitMix random(20261213);
+  const auto walk = [&random](const bool diagonal) {
+    Path path;
+    auto x = static_cast<uint32_t>(random.between(0, 9));
+    auto y = static_cast<uint32_t>(random.between(0, 9));
+    const auto steps = random.between(0, 16);
+    path.push_back({.x = x, .y = y, .heading = 0, .primitive = 0});
+    const auto move = [&random, diagonal]() {
+      return diagonal ? (2 * random.between(0, 1)) - 1 : random.between(-1, 1);
+    };
+    for (int64_t step = 0; step < steps; ++step) {
+      x = static_cast<uint32_t>(
+          std::clamp<int64_t>(static_cast<int64_t>(x) + move(), 0, 9));
+      y = static_cast<uint32_t>(
+          std::clamp<int64_t>(static_cast<int64_t>(y) + move(), 0, 9));
+      path.push_back({.x = x, .y = y, .heading = 0, .primitive = 0});
+    }
+    return path;
+  };
+  const auto share = [](const Path& one, const Path& two) {
+    return std::ranges::any_of(one, [&two](const PathPoint& a) {
+      return std::ranges::any_of(
+          two, [&a](const PathPoint& b) { return a.samePlace(b); });
+    });
+  };
+  // A step from (x, y) to (x + 1, y + 1) and one from (x + 1, y) to
+  // (x, y + 1), either way along each.
+  const auto diagonalsCross = [](const Path& one, const Path& two) {
+    const auto diagonal = [](const PathPoint& a, const PathPoint& b) {
+      return std::abs(static_cast<int64_t>(a.x) - b.x) == 1 &&
+             std::abs(static_cast<int64_t>(a.y) - b.y) == 1;
+    };
+    for (std::size_t i = 0; i + 1 < one.size(); ++i) {
+      for (std::size_t j = 0; j + 1 < two.size(); ++j) {
+        const auto& a = one[i];
+        const auto& b = one[i + 1];
+        const auto& c = two[j];
+        const auto& d = two[j + 1];
+        if (diagonal(a, b) && diagonal(c, d) &&
+            ((c.x == a.x && c.y == b.y && d.x == b.x && d.y == a.y) ||
+             (c.x == b.x && c.y == a.y && d.x == a.x && d.y == b.y))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  std::size_t crossed = 0;
+  std::size_t crossedBetweenCells = 0;
+  for (int pair = 0; pair < 4000; ++pair) {
+    const auto one = walk(pair % 2 == 0);
+    const auto two = walk(pair % 4 < 2);
+    const bool shared = share(one, two);
+    const bool expected = shared || diagonalsCross(one, two);
+    ASSERT_EQ(pathsCross(one, two), expected) << "pair " << pair;
+    ASSERT_EQ(pathsCross(two, one), expected) << "pair " << pair;
+    crossed += expected ? 1 : 0;
+    crossedBetweenCells += expected && !shared ? 1 : 0;
+  }
+  // Both answers came up often, and some pairs crossed with no cell shared.
+  EXPECT_GT(crossed, 400U);
+  EXPECT_LT(crossed, 3600U);
+  EXPECT_GT(crossedBetweenCells, 20U);
 }
 
 } // namespace

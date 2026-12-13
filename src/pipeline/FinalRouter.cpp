@@ -26190,7 +26190,7 @@ public:
                   });
         for (const auto member : members) {
           if (!window.contains(member) && !wires[member].way.empty() &&
-              waysCross(way, wires[member].way)) {
+              routing::pathsCross(way, wires[member].way)) {
             window.insert(member);
           }
         }
@@ -27388,7 +27388,8 @@ private:
         return true;
       }
       const auto& bridge = wires[wire.bridged];
-      return !bridge.drawn || bridge.way.empty() || waysCross(way, bridge.way);
+      return !bridge.drawn || bridge.way.empty() ||
+             routing::pathsCross(way, bridge.way);
     };
     const auto refuseTheDetour = [&](const std::string& phase) {
       if (found.empty() || crossesItsBridge(found)) {
@@ -28784,10 +28785,10 @@ private:
       if (!other.drawn || other.way.empty()) {
         continue;
       }
-      if ((!head.empty() && waysCross(head, other.way)) ||
-          (!tail.empty() && waysCross(tail, other.way)) ||
+      if ((!head.empty() && routing::pathsCross(head, other.way)) ||
+          (!tail.empty() && routing::pathsCross(tail, other.way)) ||
           (!edge.terminal && !searched.empty() &&
-           waysCross(searched, other.way))) {
+           routing::pathsCross(searched, other.way))) {
         return true;
       }
     }
@@ -28795,8 +28796,9 @@ private:
   }
 
   /// Whether a feedline edge crosses another edge of its own chain
-  /// (`waysCross`). The rule does not bind between two edges at the coupler
-  /// they share (`meetAt`), so `conflictsOf` does not see such a crossing.
+  /// (`routing::pathsCross`). The rule does not bind between two edges at the
+  /// coupler they share (`meetAt`), so `conflictsOf` does not see such a
+  /// crossing.
   [[nodiscard]] bool crossesItsChain(const Wire& wire,
                                      const std::vector<Wire>& wires) const {
     if (!wire.feedline || !wire.drawn || wire.edge >= edges_.size()) {
@@ -28809,61 +28811,8 @@ private:
       }
       const auto& other = wires[edge.wire];
       return other.key != wire.key && other.drawn &&
-             waysCross(wire.way, other.way);
+             routing::pathsCross(wire.way, other.way);
     });
-  }
-
-  /// Whether two ways cross: they share a cell, or they are two diagonal
-  /// steps through one unit square the other way round.
-  ///
-  /// The second case shares no cell at all — a step from (x,y) to
-  /// (x+1,y+1) and one from (x+1,y) to (x,y+1) pass through each other
-  /// without ever standing on the same pixel — and a test that only
-  /// compares cells reports such a pair as clear.
-  [[nodiscard]] static bool waysCross(const Path& one, const Path& two) {
-    std::unordered_set<std::uint64_t> cells;
-    cells.reserve(one.size() * 2);
-    const auto cellKey = [](const PathPoint& at) {
-      return (static_cast<std::uint64_t>(at.x) << 32U) | at.y;
-    };
-    for (const auto& at : one) {
-      cells.insert(cellKey(at));
-    }
-    for (const auto& at : two) {
-      if (cells.contains(cellKey(at))) {
-        return true;
-      }
-    }
-    // The diagonals of each unit square a way steps across, by the square's
-    // lower-left corner and which way the step leans.
-    const auto diagonals = [](const Path& way) {
-      std::unordered_set<std::uint64_t> seen;
-      for (std::size_t at = 0; at + 1 < way.size(); ++at) {
-        const auto fromX = static_cast<std::int64_t>(way[at].x);
-        const auto fromY = static_cast<std::int64_t>(way[at].y);
-        const auto dx = static_cast<std::int64_t>(way[at + 1].x) - fromX;
-        const auto dy = static_cast<std::int64_t>(way[at + 1].y) - fromY;
-        if (dx == 0 || dy == 0 || dx * dx != 1 || dy * dy != 1) {
-          continue;
-        }
-        const auto cornerX = std::min(fromX, fromX + dx);
-        const auto cornerY = std::min(fromY, fromY + dy);
-        const std::uint64_t lean = (dx * dy > 0) ? 1U : 0U;
-        seen.insert((static_cast<std::uint64_t>(cornerX) << 33U) |
-                    (static_cast<std::uint64_t>(cornerY) << 1U) | lean);
-      }
-      return seen;
-    };
-    const auto mine = diagonals(one);
-    if (mine.empty()) {
-      return false;
-    }
-    for (const auto key : diagonals(two)) {
-      if (mine.contains(key ^ 1U)) {
-        return true;
-      }
-    }
-    return false;
   }
 
   /// Whether any feedline edge crosses a resonator.
@@ -28895,7 +28844,7 @@ private:
         const Path tail(way.begin() +
                             static_cast<std::ptrdiff_t>(option.arc.size()),
                         way.end());
-        if (!waysCross(feedline.way, tail)) {
+        if (!routing::pathsCross(feedline.way, tail)) {
           continue;
         }
         ++pairs;
@@ -28934,7 +28883,7 @@ private:
         const auto& one = wires[edges[at]];
         const auto& two = wires[edges[at + 1]];
         if (one.way.empty() || two.way.empty() ||
-            !waysCross(one.way, two.way)) {
+            !routing::pathsCross(one.way, two.way)) {
           continue;
         }
         ++pairs;
@@ -29128,7 +29077,8 @@ private:
   /// `checkCouplerCrossings`'s business where they meet at a coupler and the
   /// clearance rule's elsewhere; two edges of different chains have no
   /// business meeting at all. Prefiltered by the boxes the two ways span, so
-  /// 69q's 81 edges are 3240 box tests and a handful of `waysCross`.
+  /// 69q's 81 edges are 3240 box tests and a handful of
+  /// `routing::pathsCross`.
   [[nodiscard]] std::vector<std::pair<std::size_t, std::size_t>>
   feedlineCrossingPairs(const std::vector<Wire>& wires) const {
     std::vector<std::pair<std::size_t, std::size_t>> pairs;
@@ -29148,7 +29098,8 @@ private:
       for (std::size_t j = i + 1; j < edges_.size(); ++j) {
         if (!drawn[j] || edges_[j].chain == edges_[i].chain ||
             !boxes[i].meets(boxes[j]) ||
-            !waysCross(wires[edges_[i].wire].way, wires[edges_[j].wire].way)) {
+            !routing::pathsCross(wires[edges_[i].wire].way,
+                                 wires[edges_[j].wire].way)) {
           continue;
         }
         pairs.emplace_back(i, j);
@@ -29165,8 +29116,8 @@ private:
   /// each and no line said so (`artifacts/logs/fcross.py`, R4 of the room
   /// rules). `SCPD_EDGE_SEES_CHAINS` is off, so the insertion never routes
   /// an edge against another chain; this is where that shows. The same
-  /// `waysCross` the coupler check uses, which finds the two diagonals
-  /// through one unit square as well as a shared cell.
+  /// `routing::pathsCross` the coupler check uses, which finds the two
+  /// diagonals through one unit square as well as a shared cell.
   ///
   /// Said twice: at the end of the insertion, where the four 69q pairs
   /// stand, and at the end of phase 4 after the repair (`feedline routing:`),
@@ -29198,8 +29149,8 @@ private:
   /// `checkCouplerCrossings` at the two edges that meet at a coupler; this
   /// is every other pair of one chain. On 69q chain 2's f13 and f15 shared
   /// two cells while the terminal edges were fenced only for their
-  /// neighbours, and no line said so. The same `waysCross` as the check of
-  /// different chains, prefiltered by the boxes the two ways span.
+  /// neighbours, and no line said so. The same `routing::pathsCross` as the
+  /// check of different chains, prefiltered by the boxes the two ways span.
   ///
   /// @returns How many pairs of edges of one chain cross.
   [[nodiscard]] std::uint32_t checkChainCrossings(
@@ -29218,7 +29169,7 @@ private:
             wires[two.wire].way.empty() || one.to == two.from ||
             two.to == one.from ||
             !reachOf(wires[one.wire].way).meets(reachOf(wires[two.wire].way)) ||
-            !waysCross(wires[one.wire].way, wires[two.wire].way)) {
+            !routing::pathsCross(wires[one.wire].way, wires[two.wire].way)) {
           continue;
         }
         ++pairs;

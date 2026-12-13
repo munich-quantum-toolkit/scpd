@@ -13,10 +13,13 @@
 #include "mqt-scpd/routing/Path.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
+#include <span>
 #include <vector>
 
 namespace mqt::scpd::routing {
@@ -26,6 +29,26 @@ namespace {
 uint64_t cellKey(const int32_t x, const int32_t y) {
   return (static_cast<uint64_t>(static_cast<uint32_t>(x)) << 32U) |
          static_cast<uint32_t>(y);
+}
+
+/// The box of the points of a path: the least and the greatest coordinate
+/// along each axis.
+struct PointBox {
+  uint32_t minX = std::numeric_limits<uint32_t>::max();
+  uint32_t minY = std::numeric_limits<uint32_t>::max();
+  uint32_t maxX = 0;
+  uint32_t maxY = 0;
+};
+
+PointBox boxOf(const std::span<const PathPoint> path) {
+  PointBox box;
+  for (const auto& at : path) {
+    box.minX = std::min(box.minX, at.x);
+    box.minY = std::min(box.minY, at.y);
+    box.maxX = std::max(box.maxX, at.x);
+    box.maxY = std::max(box.maxY, at.y);
+  }
+  return box;
 }
 
 } // namespace
@@ -190,6 +213,77 @@ bool pathSelfIntersects(const Path& path, const uint32_t width,
     *first = one.front();
   }
   return n != 0;
+}
+
+bool pathsCross(const std::span<const PathPoint> one,
+                const std::span<const PathPoint> two) {
+  if (one.empty() || two.empty()) {
+    return false;
+  }
+  // The box the boxes of the two paths share. A shared cell lies in it, and
+  // so do both ends of two crossing diagonal steps.
+  const auto a = boxOf(one);
+  const auto b = boxOf(two);
+  const PointBox shared{.minX = std::max(a.minX, b.minX),
+                        .minY = std::max(a.minY, b.minY),
+                        .maxX = std::min(a.maxX, b.maxX),
+                        .maxY = std::min(a.maxY, b.maxY)};
+  if (shared.minX > shared.maxX || shared.minY > shared.maxY) {
+    return false;
+  }
+  const auto inside = [&shared](const PathPoint& at) {
+    return at.x >= shared.minX && at.x <= shared.maxX && at.y >= shared.minY &&
+           at.y <= shared.maxY;
+  };
+  const auto key = [](const uint32_t x, const uint32_t y) {
+    return (static_cast<uint64_t>(x) << 32U) | y;
+  };
+  std::vector<uint64_t> cells;
+  for (const auto& at : one) {
+    if (inside(at)) {
+      cells.push_back(key(at.x, at.y));
+    }
+  }
+  std::ranges::sort(cells);
+  for (const auto& at : two) {
+    if (inside(at) && std::ranges::binary_search(cells, key(at.x, at.y))) {
+      return true;
+    }
+  }
+  // Calls `visit(block, lean)` for every diagonal step of a path in the
+  // shared box: the block by its lower-left cell, and whether the step
+  // leans up to the right.
+  const auto forEachDiagonal = [&](const std::span<const PathPoint> path,
+                                   auto&& visit) {
+    for (std::size_t at = 0; at + 1 < path.size(); ++at) {
+      const auto& from = path[at];
+      const auto& to = path[at + 1];
+      const auto dx = static_cast<int64_t>(to.x) - from.x;
+      const auto dy = static_cast<int64_t>(to.y) - from.y;
+      if ((dx != 1 && dx != -1) || (dy != 1 && dy != -1) || !inside(from) ||
+          !inside(to)) {
+        continue;
+      }
+      if (visit(key(std::min(from.x, to.x), std::min(from.y, to.y)),
+                dx == dy)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  std::array<std::vector<uint64_t>, 2> leaning;
+  forEachDiagonal(one, [&](const uint64_t block, const bool up) {
+    leaning[up ? 1 : 0].push_back(block);
+    return false;
+  });
+  if (leaning[0].empty() && leaning[1].empty()) {
+    return false;
+  }
+  std::ranges::sort(leaning[0]);
+  std::ranges::sort(leaning[1]);
+  return forEachDiagonal(two, [&](const uint64_t block, const bool up) {
+    return std::ranges::binary_search(leaning[up ? 0 : 1], block);
+  });
 }
 
 } // namespace mqt::scpd::routing

@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -224,5 +225,17 @@ MQT_SCPD_ROUTING_EXPORT bool pathSelfIntersects(const Path& path,
                                                 uint32_t width, uint32_t height,
                                                 PathLoopScratch& scratch,
                                                 PathLoopHit* first = nullptr);
+
+/// Whether two paths cross: they share a cell, or a diagonal step of one and
+/// a diagonal step of the other cross inside one 2 by 2 block.
+///
+/// The second shape shares no cell: a step from (x, y) to (x + 1, y + 1) and
+/// one from (x + 1, y) to (x, y + 1) pass through each other without ever
+/// standing on the same cell. Only the points of the paths count, not the
+/// cells a longer step sweeps, and a diagonal step moves one cell along each
+/// axis. Both shapes lie in the box that the boxes of the two paths share, so
+/// two paths whose boxes do not overlap are clear without a cell compared.
+[[nodiscard]] MQT_SCPD_ROUTING_EXPORT bool
+pathsCross(std::span<const PathPoint> one, std::span<const PathPoint> two);
 
 } // namespace mqt::scpd::routing
