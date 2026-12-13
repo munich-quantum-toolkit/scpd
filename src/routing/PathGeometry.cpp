@@ -15,6 +15,8 @@
 #include "mqt-scpd/routing/Primitives.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -86,6 +88,120 @@ namespace {
   }
   return std::hypot(dx, dy);
 }
+
+/// `stepLength` that keeps the length of every step it computes, by the bits
+/// of its two legs: the steps of a rendered path repeat the same few legs
+/// (a straight cell renders as ten equal steps), and a lookup costs less
+/// than `std::hypot`. A slot holds the step seen last of those that share
+/// it; a step along an axis takes no slot.
+class StepLengths {
+public:
+  [[nodiscard]] double operator()(const double dx, const double dy) {
+    if (dy == 0.0) {
+      return std::abs(dx);
+    }
+    if (dx == 0.0) {
+      return std::abs(dy);
+    }
+    const auto keyX = std::bit_cast<std::uint64_t>(dx);
+    const auto keyY = std::bit_cast<std::uint64_t>(dy);
+    auto& slot = slots_[static_cast<std::size_t>(
+        ((keyX * 0x9e3779b97f4a7c15ULL) ^ (keyY * 0xc2b2ae3d27d4eb4fULL)) >>
+        (64U - SLOT_BITS))];
+    if (slot.keyX != keyX || slot.keyY != keyY) {
+      // No step that reaches here has a leg of zero, so the zero keys of an
+      // empty slot never match.
+      slot = {.keyX = keyX, .keyY = keyY, .length = std::hypot(dx, dy)};
+    }
+    return slot.length;
+  }
+
+private:
+  static constexpr unsigned SLOT_BITS = 10;
+  struct Slot {
+    std::uint64_t keyX = 0;
+    std::uint64_t keyY = 0;
+    double length = 0.0;
+  };
+  std::array<Slot, std::size_t{1} << SLOT_BITS> slots_{};
+};
+
+/// The points `samplePath` renders a path to, cell by cell, and the length
+/// `polylineLength` gives them, summed in the same order.
+class LengthWalk {
+public:
+  LengthWalk(const PathPoint& start, StepLengths& lengths)
+      : xCurrent_(static_cast<double>(start.x)),
+        yCurrent_(static_cast<double>(start.y)), xBefore_(xCurrent_),
+        yBefore_(yCurrent_), lengths_(lengths) {}
+
+  /// Renders a cell with the samples of `move` after the origin, moved to
+  /// the cell before and bent onto the cell by the error at the last sample,
+  /// spread over the samples in equal parts. A cell the error takes further
+  /// than the taper, or a move without samples, renders as the cell alone.
+  void render(const PathPoint& cell, const Primitive* move) {
+    constexpr double maxTaper = 20.0;
+    constexpr double zeroDisplacement = 1e-6;
+    const auto trueX = static_cast<double>(cell.x);
+    const auto trueY = static_cast<double>(cell.y);
+    if (std::abs(trueX - xCurrent_) < zeroDisplacement &&
+        std::abs(trueY - yCurrent_) < zeroDisplacement) {
+      return;
+    }
+    // The sum, the last point and the cell before as locals, which the
+    // compiler keeps in registers: the members would go through memory at
+    // every point.
+    double total = total_;
+    double xBefore = xBefore_;
+    double yBefore = yBefore_;
+    const double xFrom = xCurrent_;
+    const double yFrom = yCurrent_;
+    const auto step = [&](const double x, const double y) {
+      total += lengths_(x - xBefore, y - yBefore);
+      xBefore = x;
+      yBefore = y;
+    };
+    const std::size_t added = move != nullptr && !move->samples.empty()
+                                  ? move->samples.size() - 1
+                                  : 0;
+    if (added == 0) {
+      step(trueX, trueY);
+    } else {
+      const auto& samples = move->samples;
+      const double errX = trueX - (xFrom + samples[added].x());
+      const double errY = trueY - (yFrom + samples[added].y());
+      if (std::sqrt((errX * errX) + (errY * errY)) > maxTaper) {
+        step(trueX, trueY);
+      } else {
+        for (std::size_t k = 0; k < added; ++k) {
+          const double t =
+              static_cast<double>(k + 1) / static_cast<double>(added);
+          step((xFrom + samples[k + 1].x()) + (t * errX),
+               (yFrom + samples[k + 1].y()) + (t * errY));
+        }
+      }
+    }
+    total_ = total;
+    xBefore_ = xBefore;
+    yBefore_ = yBefore;
+    xCurrent_ = trueX;
+    yCurrent_ = trueY;
+  }
+
+  /// The length of the points rendered so far.
+  [[nodiscard]] double total() const { return total_; }
+
+private:
+  /// The sum so far.
+  double total_ = 0.0;
+  /// The last cell rendered.
+  double xCurrent_;
+  double yCurrent_;
+  /// The last point rendered.
+  double xBefore_;
+  double yBefore_;
+  StepLengths& lengths_;
+};
 
 /// The rendering shared by both samplers.
 std::vector<Point> render(const MovePrimitives& primitives, const Path& path,
@@ -208,64 +324,17 @@ double renderedLength(const MovePrimitives& primitives, const Path& path) {
   // from the one before, so the sum is the polyline's to the last bit. A
   // straight segment renders each cell as it comes; a turn renders once, on
   // the last cell it sweeps, so a turn waits until the next segment begins.
-  double total = 0.0;
-  double xCurrent = path.front().x;
-  double yCurrent = path.front().y;
-  double xBefore = xCurrent;
-  double yBefore = yCurrent;
-  constexpr double maxTaper = 20.0;
-  constexpr double zeroDisplacement = 1e-6;
-  std::vector<Point> unit;
-  const auto render = [&](const PathPoint& cell, const Heading heading,
-                          const uint16_t primitive) {
-    const auto trueX = static_cast<double>(cell.x);
-    const auto trueY = static_cast<double>(cell.y);
-    if (std::abs(trueX - xCurrent) < zeroDisplacement &&
-        std::abs(trueY - yCurrent) < zeroDisplacement) {
-      return;
-    }
-    unit.clear();
-    if (const Primitive* move = primitives.find(heading, primitive);
-        move != nullptr) {
-      // The first sample is the origin and is skipped.
-      for (std::size_t k = 1; k < move->samples.size(); ++k) {
-        const Point& s = move->samples[k];
-        unit.emplace_back(xCurrent + s.x(), yCurrent + s.y());
-      }
-    }
-    if (unit.empty()) {
-      unit.emplace_back(trueX, trueY);
-    } else {
-      const double errX = trueX - unit.back().x();
-      const double errY = trueY - unit.back().y();
-      if (std::sqrt((errX * errX) + (errY * errY)) > maxTaper) {
-        unit.clear();
-        unit.emplace_back(trueX, trueY);
-      } else {
-        const std::size_t added = unit.size();
-        for (std::size_t k = 0; k < added; ++k) {
-          const double t =
-              static_cast<double>(k + 1) / static_cast<double>(added);
-          Point& p = unit[k];
-          p = Point(p.x() + (t * errX), p.y() + (t * errY));
-        }
-      }
-    }
-    xCurrent = trueX;
-    yCurrent = trueY;
-    for (const Point& p : unit) {
-      total += stepLength(p.x() - xBefore, p.y() - yBefore);
-      xBefore = p.x();
-      yBefore = p.y();
-    }
-  };
+  thread_local StepLengths stepLengths;
+  LengthWalk walk(path.front(), stepLengths);
   // The segment state of `reconstructSegments`, over the path with its
-  // consecutive repeats of a cell dropped.
+  // consecutive repeats of a cell dropped, and the move of the segment.
   bool started = false;
   Heading heading = 0;
   uint16_t primitive = 0;
   uint32_t x = 0;
   uint32_t y = 0;
+  const Primitive* move = nullptr;
+  bool straight = false;
   const PathPoint* turnEnd = nullptr;
   const PathPoint* kept = nullptr;
   for (const PathPoint& point : path) {
@@ -275,7 +344,7 @@ double renderedLength(const MovePrimitives& primitives, const Path& path) {
     kept = &point;
     if (!started || heading != point.heading || primitive != point.primitive) {
       if (turnEnd != nullptr) {
-        render(*turnEnd, heading, primitive);
+        walk.render(*turnEnd, move);
         turnEnd = nullptr;
       }
       started = true;
@@ -283,25 +352,27 @@ double renderedLength(const MovePrimitives& primitives, const Path& path) {
       primitive = point.primitive;
       x = point.x;
       y = point.y;
-      if (primitives.isStraight(heading, primitive)) {
-        render(point, heading, primitive);
+      move = primitives.find(heading, primitive);
+      straight = primitives.isStraight(heading, primitive);
+      if (straight) {
+        walk.render(point, move);
       } else {
         turnEnd = &point;
       }
     } else if (!(x == point.x && y == point.y)) {
       x = point.x;
       y = point.y;
-      if (primitives.isStraight(heading, primitive)) {
-        render(point, heading, primitive);
+      if (straight) {
+        walk.render(point, move);
       } else {
         turnEnd = &point;
       }
     }
   }
   if (turnEnd != nullptr) {
-    render(*turnEnd, heading, primitive);
+    walk.render(*turnEnd, move);
   }
-  return total;
+  return walk.total();
 }
 
 uint32_t countBends(const Path& path) {

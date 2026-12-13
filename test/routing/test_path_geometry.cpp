@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
+#include <random>
 #include <utility>
 #include <vector>
 
@@ -171,6 +172,72 @@ TEST(PathGeometry, TheRenderedLengthIsThePolylineLengthOfTheSampling) {
     EXPECT_EQ(renderedLength(PRIMITIVES, piece), sampled) << "cut " << cut;
   }
   EXPECT_EQ(renderedLength(PRIMITIVES, Path{}), 0.0);
+}
+
+TEST(PathGeometry, TheRenderedLengthOfLongWalksIsThePolylineLength) {
+  // Walks over every move of every heading, across the grid of the largest
+  // chips, with steps off the moves (bent onto their cell, or past the taper)
+  // and repeated cells: the one-pass length is the sampled polyline's, bit
+  // for bit, over walks that take thousands of different steps.
+  std::mt19937 random(7);
+  const auto below = [&random](const uint32_t bound) {
+    return static_cast<uint32_t>(random() % bound);
+  };
+  for (int walk = 0; walk < 40; ++walk) {
+    Path path;
+    auto heading = static_cast<Heading>(below(8));
+    int64_t x = 30 + below(5900);
+    int64_t y = 30 + below(5900);
+    const auto at = [&path](const int64_t cellX, const int64_t cellY,
+                            const Heading on, const uint16_t id) {
+      path.push_back({.x = static_cast<uint32_t>(cellX),
+                      .y = static_cast<uint32_t>(cellY),
+                      .heading = on,
+                      .primitive = id});
+    };
+    at(x, y, heading, PRIMITIVES.straight(heading));
+    for (int move = 0; move < 300; ++move) {
+      // Back to the middle before a move can leave the grid.
+      if (x < 60 || y < 60 || x > 5940 || y > 5940) {
+        x = 3000;
+        y = 3000;
+        at(x, y, heading, PRIMITIVES.straight(heading));
+      }
+      const auto moves = PRIMITIVES.of(heading);
+      const Primitive& next = moves[below(static_cast<uint32_t>(moves.size()))];
+      const auto roll = below(20);
+      if (roll == 0) {
+        // A step off the moves: within the taper or past it.
+        const uint32_t reach = below(2) == 0 ? 9 : 40;
+        x += static_cast<int64_t>(below((2 * reach) + 1)) -
+             static_cast<int64_t>(reach);
+        y += static_cast<int64_t>(below((2 * reach) + 1)) -
+             static_cast<int64_t>(reach);
+        at(x, y, heading, next.id);
+      } else if (roll == 1) {
+        path.push_back(path.back());
+      } else if (next.exitHeading == heading) {
+        const auto [dx, dy] = headingVector(heading);
+        for (uint32_t cell = below(12); cell-- > 0;) {
+          x += dx;
+          y += dy;
+          at(x, y, heading, next.id);
+        }
+      } else {
+        for (const CellOffset& cell : next.swept) {
+          at(x + cell.dx, y + cell.dy, heading, next.id);
+        }
+        x += next.dx;
+        y += next.dy;
+        heading = next.exitHeading;
+      }
+    }
+    Path copy = path;
+    std::vector<PathSegment> segments;
+    const double sampled =
+        polylineLength(samplePath(PRIMITIVES, copy, copy.front(), segments));
+    EXPECT_EQ(renderedLength(PRIMITIVES, path), sampled) << "walk " << walk;
+  }
 }
 
 TEST(PathGeometry, SamplingSnapsEveryStepOntoItsGridCell) {
