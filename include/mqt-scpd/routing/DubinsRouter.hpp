@@ -611,7 +611,10 @@ private:
   /// the budget says nothing, and the search runs as it would have.
   [[nodiscard]] bool targetBoxedIn(const RoutingObjective& objective,
                                    bool onlyStraight);
-  template <bool USE_PENALTY>
+  /// The free search. With `TURNS` it keeps the turn bounds of
+  /// `setMaxTurns` and `setTurnLowerBound`; without them the expansion has
+  /// no turn count to check.
+  template <bool USE_PENALTY, bool TURNS>
   Path searchFree(const RoutingObjective& objective, const PathPoint& source,
                   const PathPoint& target, bool onlyStraight);
   template <bool USE_PENALTY>
@@ -649,8 +652,9 @@ private:
   /// one vector (`LaneTable`): the same pushes in the same order. Only where
   /// the build targets AVX-512 with VNNI and the heading fits the lanes
   /// (`LaneTable::fits`). False, with nothing done, when a move of the state
-  /// leaves the grid.
-  template <bool USE_PENALTY, bool ORTHOGONAL>
+  /// leaves the grid. With `TURNS`, the free search keeps its turn bounds
+  /// (`setMaxTurns`, `setTurnLowerBound`) as `expandFree` keeps them.
+  template <bool USE_PENALTY, bool ORTHOGONAL, bool TURNS = false>
   bool expandLanes(const OpenState& current, uint32_t currentLocal,
                    const RoutingObjective& objective,
                    const std::array<uint32_t, NUM_HEADINGS>& turning,

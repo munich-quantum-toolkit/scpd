@@ -1128,6 +1128,15 @@ struct Placed {
   Path way;
   uint32_t cost = 0;
   uint64_t expansions = 0;
+  bool cutOff = false;
+  DubinsRouter::BoundWindow window;
+};
+
+/// The turn bounds of a free search: see `DubinsRouter::setMaxTurns` and
+/// `DubinsRouter::setTurnLowerBound`.
+struct TurnBounds {
+  int16_t maxTurns = -1;
+  bool lowerBound = false;
 };
 
 constexpr uint32_t ROOM_WIDTH = 90;
@@ -1137,8 +1146,8 @@ constexpr uint32_t ROOM_HEIGHT = 60;
 /// outside it closed: a wall to go round, a wire price that varies across
 /// the room and, for the orthogonal search, a wire to cross. The search runs
 /// from the west side of the room to the east side.
-Placed solveInRoom(const uint32_t ox, const uint32_t oy,
-                   const bool orthogonal) {
+Placed solveInRoom(const uint32_t ox, const uint32_t oy, const bool orthogonal,
+                   const TurnBounds turns = {}) {
   Fixture f;
   for (uint32_t y = 0; y < HEIGHT; ++y) {
     for (uint32_t x = 0; x < WIDTH; ++x) {
@@ -1173,9 +1182,13 @@ Placed solveInRoom(const uint32_t ox, const uint32_t oy,
     f.router.buildOrthogonalConstraints({wire}, {false}, 6);
     placed.way = f.router.routeOrthogonal(objective, true);
   } else {
+    f.router.setMaxTurns(turns.maxTurns);
+    f.router.setTurnLowerBound(turns.lowerBound);
     placed.way = f.router.route(objective, true);
     placed.cost = f.router.lastSearchCost();
     placed.expansions = f.router.lastSearchExpansions();
+    placed.cutOff = f.router.lastSearchCutOff();
+    placed.window = f.router.lastBoundWindow();
   }
   for (PathPoint& point : placed.way) {
     point.x -= ox;
@@ -1209,20 +1222,61 @@ TEST(DubinsRouter, TheWayDoesNotDependOnWhereTheProblemLies) {
   }
 }
 
+TEST(DubinsRouter, TheTurnBoundsDoNotDependOnWhereTheProblemLies) {
+  // The problem of `TheWayDoesNotDependOnWhereTheProblemLies` under turn
+  // bounds. Where the build targets AVX-512 with VNNI, a state whose moves
+  // stay in the grid counts its turns in the lanes of one vector, and a
+  // state near the edge of the grid counts them in the walk of the cell
+  // trie. Every placement finds the same way at the same cost after the
+  // same expansions, and reports the same cut-off and the same window of
+  // bounds.
+  const std::array<std::array<uint32_t, 2>, 4> corners{
+      {{0, 0},
+       {WIDTH - ROOM_WIDTH, 0},
+       {0, HEIGHT - ROOM_HEIGHT},
+       {WIDTH - ROOM_WIDTH, HEIGHT - ROOM_HEIGHT}}};
+  std::size_t found = 0;
+  std::size_t cutOff = 0;
+  for (const int16_t maxTurns : {-1, 2, 4, 6, 8, 12}) {
+    for (const bool lowerBound : {false, true}) {
+      const TurnBounds turns{.maxTurns = maxTurns, .lowerBound = lowerBound};
+      const Placed inside = solveInRoom(110, 70, false, turns);
+      found += inside.way.empty() ? 0U : 1U;
+      cutOff += inside.cutOff ? 1U : 0U;
+      for (const auto& [ox, oy] : corners) {
+        const Placed corner = solveInRoom(ox, oy, false, turns);
+        const auto where = ::testing::Message() << maxTurns << ' ' << lowerBound
+                                                << ' ' << ox << ' ' << oy;
+        EXPECT_EQ(corner.way, inside.way) << where;
+        EXPECT_EQ(corner.cost, inside.cost) << where;
+        EXPECT_EQ(corner.expansions, inside.expansions) << where;
+        EXPECT_EQ(corner.cutOff, inside.cutOff) << where;
+        EXPECT_EQ(corner.window.kept, inside.window.kept) << where;
+        EXPECT_EQ(corner.window.passed, inside.window.passed) << where;
+        EXPECT_EQ(corner.window.below, inside.window.below) << where;
+      }
+    }
+  }
+  // Some bounds leave a way, and some cut moves off.
+  EXPECT_GT(found, 0U);
+  EXPECT_GT(cutOff, 0U);
+}
+
 /// A turn limit that no way reaches changes nothing: the search finds the
 /// same way, and the free search at the same cost after the same
-/// expansions. The search without a limit takes its own expansion for the
-/// states whose moves stay in the grid; under a limit every state takes the
-/// expansion that counts the turns.
+/// expansions. The search without a limit takes the expansion without the
+/// turn count for the states whose moves stay in the grid; under a limit
+/// those states take the expansion that counts the turns.
 TEST(DubinsRouter, TheExpansionWithoutTheWalkExpandsWhatTheWalkExpands) {
   // A state whose moves stay inside the grid skips the walk of the cell
   // trie; where the build targets AVX-512 with VNNI, the moves of such a
-  // state are judged in the lanes of one vector. A turn limit that no way
-  // reaches makes every state take the walk. Both find the same way at the
-  // same cost with the same number of expansions: around walls, under a
-  // wire price that changes from cell to cell, near obstacles whose static
-  // proximity prices the cells around them, with and without the penalties,
-  // and with the diagonal headings forbidden.
+  // state are judged in the lanes of one vector, which count the turns
+  // under a limit. Without those lanes, a turn limit that no way reaches
+  // makes every state take the walk. All find the same way at the same cost
+  // with the same number of expansions: around walls, under a wire price
+  // that changes from cell to cell, near obstacles whose static proximity
+  // prices the cells around them, with and without the penalties, and with
+  // the diagonal headings forbidden.
   constexpr int16_t LIMIT = 1000;
   const std::array objectives{
       ACROSS,

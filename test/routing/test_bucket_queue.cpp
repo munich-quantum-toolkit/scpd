@@ -121,6 +121,35 @@ TEST(BucketQueue, EntriesOfOnePriorityComeOutLastPushedFirst) {
   EXPECT_TRUE(queue.empty());
 }
 
+TEST(BucketQueue, ABucketKeepsTheOrderOfAnyNumberOfEntries) {
+  // A search pushes thousands of states with one priority; the bucket grows
+  // to hold them and still gives them back last pushed first, in the fine
+  // level and in the coarse level.
+  BucketQueue<Entry> queue;
+  constexpr uint32_t MANY = 5000;
+  for (uint32_t k = 0; k < MANY; ++k) {
+    queue.push({.f = 7, .payload = k}, 7);
+    queue.push({.f = 9000, .payload = MANY + k}, 9000);
+  }
+  // Half of the fine bucket out, then as many in again.
+  for (uint32_t k = MANY; k > MANY / 2; --k) {
+    ASSERT_EQ(queue.pop().payload, k - 1);
+  }
+  for (uint32_t k = 0; k < MANY / 2; ++k) {
+    queue.push({.f = 7, .payload = (2 * MANY) + k}, 7);
+  }
+  for (uint32_t k = MANY / 2; k > 0; --k) {
+    ASSERT_EQ(queue.pop().payload, (2 * MANY) + k - 1);
+  }
+  for (uint32_t k = MANY / 2; k > 0; --k) {
+    ASSERT_EQ(queue.pop().payload, k - 1);
+  }
+  for (uint32_t k = MANY; k > 0; --k) {
+    ASSERT_EQ(queue.pop().payload, MANY + k - 1);
+  }
+  EXPECT_TRUE(queue.empty());
+}
+
 TEST(BucketQueue, AnEntryNeedsOnlyItsPriorityModuloTheFineSize) {
   // The search packs an entry into eight bytes and keeps only the low bits
   // of its priority: the queue sorts a block that moves into the fine level

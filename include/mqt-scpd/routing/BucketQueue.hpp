@@ -69,6 +69,34 @@ class BucketQueue {
   static constexpr uint32_t FINE_WORDS = FINE_SIZE / 64;
   static constexpr uint32_t COARSE_WORDS = COARSE_SIZE / 64;
 
+  /// The entries of one bucket. A push is a store and an increment, and only
+  /// the growth is a call: `std::vector::push_back` leaves that choice to
+  /// the compiler, which in a large search loop makes the whole push a call.
+  class Stack {
+  public:
+    MQT_SCPD_QUEUE_INLINE void push(Entry entry) {
+      if (size_ == slots_.size()) [[unlikely]] {
+        grow();
+      }
+      slots_[size_++] = std::move(entry);
+    }
+    MQT_SCPD_QUEUE_INLINE Entry pop() { return std::move(slots_[--size_]); }
+    [[nodiscard]] const Entry& top() const { return slots_[size_ - 1]; }
+    [[nodiscard]] bool empty() const { return size_ == 0; }
+    [[nodiscard]] std::size_t size() const { return size_; }
+    void clear() { size_ = 0; }
+    [[nodiscard]] Entry* begin() { return slots_.data(); }
+    [[nodiscard]] Entry* end() { return slots_.data() + size_; }
+
+  private:
+    MQT_SCPD_QUEUE_OUTLINE void grow() {
+      slots_.resize(std::max<std::size_t>(16, 2 * slots_.size()));
+    }
+    /// Every slot holds an entry; the first `size_` are the stack.
+    std::vector<Entry> slots_;
+    std::size_t size_ = 0;
+  };
+
 public:
   BucketQueue() : stacks_(FINE_SIZE), coarse_(COARSE_SIZE) {}
 
@@ -107,11 +135,11 @@ public:
     }
     if ((priority / FINE_SIZE) == (currentMin_ / FINE_SIZE)) {
       const uint32_t index = priority & FINE_MASK;
-      stacks_[index].push_back(std::move(entry));
+      stacks_[index].push(std::move(entry));
       fineMask_[index >> 6U] |= (uint64_t{1} << (index & 63U));
     } else {
       const uint32_t index = (priority / FINE_SIZE) & COARSE_MASK;
-      coarse_[index].push_back(std::move(entry));
+      coarse_[index].push(std::move(entry));
       coarseMask_[index >> 6U] |= (uint64_t{1} << (index & 63U));
     }
     ++size_;
@@ -140,7 +168,7 @@ public:
     }
     const auto& stack = stacks_[index];
     if (!stack.empty()) {
-      return &stack.back();
+      return &stack.top();
     }
     return &sorted_[rangeEnd_[index] - 1];
   }
@@ -157,8 +185,7 @@ private:
     const uint32_t index = currentMin_ & FINE_MASK;
     auto& stack = stacks_[index];
     if (!stack.empty()) {
-      entry = std::move(stack.back());
-      stack.pop_back();
+      entry = stack.pop();
       if (stack.empty() && rangeEnd_[index] == rangeBegin_[index]) {
         fineMask_[index >> 6U] &= ~(uint64_t{1} << (index & 63U));
       }
@@ -268,8 +295,8 @@ private:
   }
 
   /// The entries pushed into the fine block, one stack per priority.
-  std::vector<std::vector<Entry>> stacks_;
-  std::vector<std::vector<Entry>> coarse_;
+  std::vector<Stack> stacks_;
+  std::vector<Stack> coarse_;
   /// The entries of the coarse block that moved in last, sorted by priority;
   /// a fine bucket's range is [rangeBegin_, rangeEnd_).
   std::vector<Entry> sorted_;

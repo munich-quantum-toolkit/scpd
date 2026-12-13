@@ -467,8 +467,13 @@ releases may include breaking changes.
   orthogonal search: gathers read the records of the cells that the moves sweep
   and end on, and dot products of bytes add the static penalties of the swept
   cells; the orthogonal search tests the crossing rule on the same records. The
-  push and the pop of the open list are inline, except for the scan to the next
-  bucket that holds an entry and the refill from the coarse level. The
+  lanes also keep the turn bounds of a free search (`setMaxTurns`,
+  `setTurnLowerBound`), which the edge searches of the coupler insertion set, so
+  those searches skip the walk too; a free search without a turn bound runs a
+  loop that counts no turns. The push and the pop of the open list are inline,
+  except for the scan to the next bucket that holds an entry, the refill from
+  the coarse level and the growth of a bucket: a bucket is a stack of the
+  queue's own, not a `std::vector`, whose push the compiler may make a call. The
   look-ahead of the open list (`routing::BucketQueue::peek`) finds the next pop
   in any bucket of the fine level, so the search loads the data of the next
   state ahead also where the bucket of the current state runs empty. The free

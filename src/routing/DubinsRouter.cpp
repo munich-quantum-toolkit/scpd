@@ -1737,15 +1737,24 @@ Path DubinsRouter::route(const RoutingObjective& objective,
   if (!inGrid(moved.source) || !inGrid(moved.target)) {
     return {};
   }
+  const bool turnBounded = maxTurns_ >= 0 || turnLowerBound_;
   return guarded([&] {
-    return usePenalty ? searchFree<true>(moved, objective.source,
+    if (turnBounded) {
+      return usePenalty
+                 ? searchFree<true, true>(moved, objective.source,
+                                          objective.target, onlyStraight)
+                 : searchFree<false, true>(moved, objective.source,
+                                           objective.target, onlyStraight);
+    }
+    return usePenalty
+               ? searchFree<true, false>(moved, objective.source,
                                          objective.target, onlyStraight)
-                      : searchFree<false>(moved, objective.source,
+               : searchFree<false, false>(moved, objective.source,
                                           objective.target, onlyStraight);
   });
 }
 
-template <bool USE_PENALTY>
+template <bool USE_PENALTY, bool TURNS>
 Path DubinsRouter::searchFree(const RoutingObjective& objective,
                               const PathPoint& source, const PathPoint& target,
                               const bool onlyStraight) {
@@ -1775,10 +1784,11 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
     return {};
   }
   const bool useField = heuristic_ == Heuristic::DistanceField;
-  // Without a turn bound and with the field as heuristic, the states whose
-  // moves stay in the grid take the expansion without the trie walk.
+  // With the field as heuristic, the states whose moves stay in the grid
+  // take the expansion without the trie walk; under a turn bound only the
+  // lanes keep the bound.
   const bool interior =
-      distinctEnds_ && useField && maxTurns_ < 0 && turnGoals_.empty();
+      distinctEnds_ && useField && (MQT_SCPD_ROUTING_LANES != 0 || !TURNS);
   const uint32_t startIndex = stateIndex(objective.source.x, objective.source.y,
                                          objective.source.heading);
   bound_ = priceOfIncumbent<USE_PENALTY, false>(objective, onlyStraight);
@@ -1834,13 +1844,15 @@ Path DubinsRouter::searchFree(const RoutingObjective& objective,
       bool expanded = false;
       if (interior) {
 #if MQT_SCPD_ROUTING_LANES
-        expanded = lanes_[current.heading & 7U].fits
-                       ? expandLanes<USE_PENALTY, false>(
-                             current, currentIndex / NUM_HEADINGS, objective,
-                             bendLb_, onlyStraight)
-                       : expandInterior<USE_PENALTY, false>(
-                             current, currentIndex / NUM_HEADINGS, objective,
-                             bendLb_, onlyStraight);
+        if (lanes_[current.heading & 7U].fits) {
+          expanded = expandLanes<USE_PENALTY, false, TURNS>(
+              current, currentIndex / NUM_HEADINGS, objective, bendLb_,
+              onlyStraight);
+        } else if constexpr (!TURNS) {
+          expanded = expandInterior<USE_PENALTY, false>(
+              current, currentIndex / NUM_HEADINGS, objective, bendLb_,
+              onlyStraight);
+        }
 #else
         expanded = expandInterior<USE_PENALTY, false>(
             current, currentIndex / NUM_HEADINGS, objective, bendLb_,
@@ -2195,7 +2207,7 @@ bool DubinsRouter::expandInterior(
 }
 
 #if MQT_SCPD_ROUTING_LANES
-template <bool USE_PENALTY, bool ORTHOGONAL>
+template <bool USE_PENALTY, bool ORTHOGONAL, bool TURNS>
 bool DubinsRouter::expandLanes(
     const OpenState& current, const uint32_t currentLocal,
     [[maybe_unused]] const RoutingObjective& objective,
@@ -2324,6 +2336,24 @@ bool DubinsRouter::expandLanes(
   if (passing == 0U) {
     return true;
   }
+  // Under `setMaxTurns`, a move that turns the way past the bound is
+  // dropped and noted, as in `expandFree`.
+  auto within = passing;
+  if constexpr (TURNS) {
+    if (maxTurns_ >= 0) {
+      within = static_cast<__mmask8>(
+          passing &
+          _mm256_cmple_epu32_mask(
+              turns, _mm256_set1_epi32(static_cast<int32_t>(maxTurns_))));
+      const auto cut = static_cast<__mmask8>(passing & ~within);
+      if (cut != 0U) {
+        cutOff_ = true;
+        boundWindow_.below = std::min(
+            boundWindow_.below,
+            _mm512_mask_reduce_min_epu32(cut, _mm512_zextsi256_si512(turns)));
+      }
+    }
+  }
 
   __m256i tentative = bend;
   if constexpr (USE_PENALTY) {
@@ -2364,24 +2394,62 @@ bool DubinsRouter::expandLanes(
   }
   const auto stale = static_cast<__mmask8>(
       reached & (closedEnd | _mm256_cmpge_epu32_mask(tentative, cost)));
-  const auto keep =
-      static_cast<__mmask8>(passing & static_cast<__mmask8>(~stale));
+  auto keep = static_cast<__mmask8>(within & static_cast<__mmask8>(~stale));
+  // The turns of the way after the move and, under `setTurnLowerBound`,
+  // the turns its end still owes; the heading term of the heuristic grows
+  // to the bends owed.
+  __m256i after = turns;
+  __m256i headingTerm = owed;
+  if constexpr (TURNS) {
+    if (!turnGoals_.empty() && keep != 0U) {
+      alignas(32) std::array<uint32_t, LaneTable::LANES> owedTurns{};
+      for (uint32_t left = keep; left != 0U; left &= left - 1U) {
+        const auto lane = static_cast<uint32_t>(std::countr_zero(left));
+        owedTurns[lane] = turnBoundOf(
+            static_cast<uint32_t>(static_cast<int32_t>(cx) + table.endDx[lane]),
+            static_cast<uint32_t>(static_cast<int32_t>(cy) + table.endDy[lane]),
+            static_cast<Heading>(table.exit[lane]));
+      }
+      const __m256i owedV = lanesOf(owedTurns);
+      after = _mm256_add_epi32(turns, owedV);
+      headingTerm = _mm256_max_epu32(
+          headingTerm,
+          _mm256_mullo_epi32(owedV, _mm256_set1_epi32(static_cast<int32_t>(
+                                        params_.bendPenalty))));
+    }
+    if (maxTurns_ >= 0) {
+      const auto over = static_cast<__mmask8>(
+          keep &
+          _mm256_cmpgt_epu32_mask(
+              after, _mm256_set1_epi32(static_cast<int32_t>(maxTurns_))));
+      if (over != 0U) {
+        cutOff_ = true;
+        boundWindow_.below = std::min(
+            boundWindow_.below,
+            _mm512_mask_reduce_min_epu32(over, _mm512_zextsi256_si512(after)));
+        keep = static_cast<__mmask8>(keep & ~over);
+      }
+    }
+  }
   const __m256i priority =
-      _mm256_add_epi32(_mm256_add_epi32(tentative, distance), owed);
+      _mm256_add_epi32(_mm256_add_epi32(tentative, distance), headingTerm);
   const auto pushed =
       static_cast<__mmask8>(keep & _mm256_cmple_epu32_mask(priority, bound));
   if constexpr (!ORTHOGONAL) {
     boundWindow_.passed = std::max(
         boundWindow_.passed, _mm512_reduce_max_epu32(_mm512_zextsi256_si512(
-                                 _mm256_maskz_mov_epi32(passing, turns))));
+                                 _mm256_maskz_mov_epi32(within, turns))));
   }
   if (keep == 0U) {
     return true;
   }
   if constexpr (!ORTHOGONAL) {
-    boundWindow_.kept = std::max(boundWindow_.kept,
-                                 _mm512_reduce_max_epu32(_mm512_zextsi256_si512(
-                                     _mm256_maskz_mov_epi32(keep, turns))));
+    const uint32_t kept = _mm512_reduce_max_epu32(
+        _mm512_zextsi256_si512(_mm256_maskz_mov_epi32(keep, after)));
+    boundWindow_.kept = std::max(boundWindow_.kept, kept);
+    if constexpr (TURNS) {
+      boundWindow_.passed = std::max(boundWindow_.passed, kept);
+    }
   }
   std::array<uint32_t, LaneTable::LANES> tentatives{};
   std::array<uint32_t, LaneTable::LANES> priorities{};
