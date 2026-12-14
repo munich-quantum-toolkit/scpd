@@ -495,11 +495,12 @@ TEST(ConfigValidation, FinalParametersFitTheirRanges) {
   params.coupler_max_shortfall = 1.5;
   params.coupler_shift = -1.0;
   params.coupler_jog = std::numeric_limits<double>::quiet_NaN();
+  params.threads = 65;
   const auto problems = validate(config);
   const auto names = [&problems](const std::string& problem) {
     return std::ranges::find(problems, problem) != problems.end();
   };
-  EXPECT_EQ(problems.size(), 19U);
+  EXPECT_EQ(problems.size(), 20U);
   EXPECT_TRUE(names("stages.final: rounds must be at least one"));
   EXPECT_TRUE(names("stages.final: inner_rounds must be at least one"));
   EXPECT_TRUE(
@@ -529,6 +530,7 @@ TEST(ConfigValidation, FinalParametersFitTheirRanges) {
       names("stages.final: coupler_max_shortfall must lie between 0 and 1"));
   EXPECT_TRUE(names("stages.final: coupler_shift must not be negative"));
   EXPECT_TRUE(names("stages.final: coupler_jog must be finite"));
+  EXPECT_TRUE(names("stages.final: threads must be at most 64, not 65"));
 }
 
 } // namespace

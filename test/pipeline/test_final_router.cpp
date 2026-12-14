@@ -54,6 +54,7 @@ using flatbuffers::artifacts::DetailWireT;
 using flatbuffers::artifacts::FinalVerdict;
 using flatbuffers::artifacts::FinalWireT;
 using flatbuffers::artifacts::GridExtentT;
+using flatbuffers::config::FinalParamsT;
 using flatbuffers::design::AssignedRole;
 using flatbuffers::design::ConnectionT;
 using flatbuffers::design::PortT;
@@ -638,6 +639,32 @@ TEST(FinalRouter, GivesTheSameAnswerTwice) {
   const auto second = routeMini(planned, spoken.report());
 
   EXPECT_TRUE(first == second);
+}
+
+TEST(FinalRouter, GivesTheSameAnswerForEveryNumberOfThreads) {
+  // At this target length both resonators of the fixture get a coupler, and
+  // the feedline insertion weighs their options in more than one run.
+  const auto configWith = [](const std::uint32_t threads) {
+    auto config = test::miniConfig();
+    config.rules->target_resonator_length = 650.0;
+    config.stages->final = std::make_unique<FinalParamsT>();
+    config.stages->final->threads = threads;
+    return config;
+  };
+  const auto planned = planMini(configWith(1));
+  const auto routeWith = [&](const std::uint32_t threads, Spoken& spoken) {
+    return routeMini(planned, spoken.report(), configWith(threads));
+  };
+  Spoken alone;
+  const auto first = routeWith(1, alone);
+  ASSERT_FALSE(first.couplers.empty());
+  for (const std::uint32_t threads : {2U, 4U}) {
+    Spoken spoken;
+    const auto routing = routeWith(threads, spoken);
+    EXPECT_TRUE(routing == first) << threads;
+    EXPECT_EQ(spoken.lines, alone.lines) << threads;
+    EXPECT_EQ(spoken.entries, alone.entries) << threads;
+  }
 }
 
 TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {

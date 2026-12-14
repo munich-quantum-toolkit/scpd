@@ -260,8 +260,21 @@ class FinalParams(object):
             return self._tab.Get(flatbuffers.number_types.Float64Flags, o + self._tab.Pos)
         return 200.0
 
+    # How many processes the feedline insertion runs at once. Each parallel
+    # task runs in a copy of the process forked off the state it starts from,
+    # and at most this many run together, nested tasks included. Zero takes
+    # the performance cores of the machine; one runs every task after the
+    # other. The result does not depend on it. At most 64. On Windows the tasks
+    # always run one after the other.
+    # FinalParams
+    def Threads(self):
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(54))
+        if o != 0:
+            return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
+        return 0
+
 def FinalParamsStart(builder: flatbuffers.Builder):
-    builder.StartObject(25)
+    builder.StartObject(26)
 
 def Start(builder: flatbuffers.Builder):
     FinalParamsStart(builder)
@@ -416,6 +429,12 @@ def FinalParamsAddCouplerJog(builder: flatbuffers.Builder, couplerJog: float):
 def AddCouplerJog(builder: flatbuffers.Builder, couplerJog: float):
     FinalParamsAddCouplerJog(builder, couplerJog)
 
+def FinalParamsAddThreads(builder: flatbuffers.Builder, threads: int):
+    builder.PrependUint32Slot(25, threads, 0)
+
+def AddThreads(builder: flatbuffers.Builder, threads: int):
+    FinalParamsAddThreads(builder, threads)
+
 def FinalParamsEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()
 
@@ -453,6 +472,7 @@ class FinalParamsT(object):
         couplerMaxShortfall = 0.3,
         couplerShift = 200.0,
         couplerJog = 200.0,
+        threads = 0,
     ):
         self.router = router  # type: Optional[str]
         self.corridorSpacings = corridorSpacings  # type: int
@@ -479,6 +499,7 @@ class FinalParamsT(object):
         self.couplerMaxShortfall = couplerMaxShortfall  # type: float
         self.couplerShift = couplerShift  # type: float
         self.couplerJog = couplerJog  # type: float
+        self.threads = threads  # type: int
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -528,6 +549,7 @@ class FinalParamsT(object):
         self.couplerMaxShortfall = finalParams.CouplerMaxShortfall()
         self.couplerShift = finalParams.CouplerShift()
         self.couplerJog = finalParams.CouplerJog()
+        self.threads = finalParams.Threads()
 
     # FinalParamsT
     def Pack(self, builder):
@@ -560,5 +582,6 @@ class FinalParamsT(object):
         FinalParamsAddCouplerMaxShortfall(builder, self.couplerMaxShortfall)
         FinalParamsAddCouplerShift(builder, self.couplerShift)
         FinalParamsAddCouplerJog(builder, self.couplerJog)
+        FinalParamsAddThreads(builder, self.threads)
         finalParams = FinalParamsEnd(builder)
         return finalParams

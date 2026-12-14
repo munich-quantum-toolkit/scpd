@@ -304,6 +304,7 @@ a Corridor failure.
 | `coupler_max_shortfall`         | `0.3`     | The share of `target_resonator_length` that the feedline insertion may leave a resonator short by; from 0 to 1                      |
 | `coupler_shift`                 | `200.0`   | How far the feedline insertion moves a merged pair of couplers off the middle between their resonators, in layout units             |
 | `coupler_jog`                   | `200.0`   | The straight of the second quarter turn of a jog of a coupler lead, in layout units; `0` offers no jog                              |
+| `threads`                       | `0`       | How many processes the feedline insertion runs at once; `0` takes the performance cores; at most 64                                 |
 
 Final draws every wire as a sequence of moves with a bend radius of five router
 cells, on the router grid of `router_cell_size` layout units. With snapping
@@ -426,6 +427,15 @@ searched again where that way no longer fits. An edge that then finds no way
 clear of the other chains is searched once more across their edges, so two
 chains can cross where they cannot reach their waypoints otherwise. The stage
 does not count such a crossing as a failure.
+
+The insertion runs its searches in parallel, at most `threads` processes at
+once. Each chain, and each chain that a round searches again, runs in its own
+process. Within a chain, a coupler with at least 16 other options weighs them in
+runs of at least eight consecutive options, each run in its own process. Every
+process is a copy of the stage forked off the state it starts from, so it sees
+no work of the other processes, and the stage takes the answers in a fixed
+order. So the result and the report do not depend on `threads`. On Windows,
+which has no fork, the searches run one after the other.
 
 Once the couplers are in, a resonator runs from its coupler to its qubit, and it
 is short when it misses `target_resonator_length` by more than

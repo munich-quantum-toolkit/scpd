@@ -22,6 +22,7 @@
 #include "mqt-scpd/grid/Rasterize.hpp"
 #include "mqt-scpd/grid/Stencil.hpp"
 #include "mqt-scpd/pipeline/CapacityPlanner.hpp"
+#include "mqt-scpd/pipeline/Forked.hpp"
 #include "mqt-scpd/pipeline/Report.hpp"
 #include "mqt-scpd/pipeline/Stages.hpp"
 #include "mqt-scpd/routing/CouplerInsertion.hpp"
@@ -40,6 +41,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <map>
@@ -184,6 +186,10 @@ constexpr std::uint64_t DOGLEG_PENALTY = 20'000;
 constexpr std::uint32_t GREEDY_PASSES = 5;
 constexpr std::uint32_t CHAIN_ROUNDS = 3;
 
+/// The fewest options that the greedy search weighs in one parallel run. A
+/// run costs a fork, tens of milliseconds, and an option a few edge searches.
+constexpr std::size_t GREEDY_RUN = 8;
+
 /// No cost: an option or a way that cannot be built.
 constexpr std::uint64_t UNREACHABLE = std::numeric_limits<std::uint64_t>::max();
 
@@ -271,6 +277,9 @@ struct Tuning {
   std::uint32_t terminalSlot = 0;
   std::uint32_t terminalStubExtra = 0;
   std::int64_t edgeBoxMargin = 0;
+  /// How many processes the greedy search of the feedline insertion runs at
+  /// once; zero takes the performance cores.
+  std::uint32_t threads = 0;
 };
 
 /// A price given against the extent of the grid, resolved to cells.
@@ -380,6 +389,7 @@ struct Tuning {
   tuning.terminalSlot = grid::cellsFor(TERMINAL_SLOT, router);
   tuning.terminalStubExtra = grid::cellsFor(TERMINAL_STUB_EXTRA, router);
   tuning.edgeBoxMargin = grid::cellsFor(EDGE_BOX_MARGIN, router);
+  tuning.threads = params.threads;
   return tuning;
 }
 
@@ -5718,12 +5728,58 @@ private:
     return out;
   }
 
+  static void putGreedyCost(forked::Writer& out, const GreedyCost& cost) {
+    out.put(cost.cost);
+    out.put(static_cast<std::uint64_t>(cost.firstEdge));
+    out.put(static_cast<std::uint64_t>(cost.ways.size()));
+    for (const auto& way : cost.ways) {
+      out.put(way);
+    }
+    out.put(cost.lost);
+  }
+
+  [[nodiscard]] static GreedyCost getGreedyCost(forked::Reader& in) {
+    GreedyCost cost;
+    cost.cost = in.get<std::uint64_t>();
+    cost.firstEdge = static_cast<std::size_t>(in.get<std::uint64_t>());
+    cost.ways.resize(static_cast<std::size_t>(in.get<std::uint64_t>()));
+    for (auto& way : cost.ways) {
+      way = in.vector<routing::PathPoint>();
+    }
+    cost.lost = in.get<std::uint32_t>();
+    return cost;
+  }
+
+  /// How many runs the greedy search weighs `count` options in at once: one
+  /// for fewer than two runs of GREEDY_RUN options or when the budget allows
+  /// one process only.
+  [[nodiscard]] static std::size_t greedyParts(const std::size_t count) {
+    const auto threads = static_cast<std::size_t>(forked::Budget::threads());
+    if (threads < 2 || count < 2 * GREEDY_RUN) {
+      return 1;
+    }
+    return std::min(threads, count / GREEDY_RUN);
+  }
+
+  /// The run `part` of `parts` over `count` options: consecutive, in order.
+  [[nodiscard]] static std::pair<std::size_t, std::size_t>
+  partOf(const std::size_t count, const std::size_t parts,
+         const std::size_t part) {
+    return {count * part / parts, count * (part + 1) / parts};
+  }
+
   /// The passes of the greedy search over one chain, until one moves no coupler
   /// or GREEDY_PASSES are done. In each pass every coupler of the chain is
   /// weighed on every option it offers, its own first, with its neighbors
   /// as they stand, and takes the cheapest valid one. A tie moves it too,
   /// so that the search can walk sideways off a plateau. The ways that the
   /// winner laid are the ways of their edges from then on.
+  ///
+  /// The other options of a coupler are weighed in runs of consecutive
+  /// options. Where there is more than one run, each runs in a task of its
+  /// own (runTasks()). A run hands back its cheapest valid option by the same
+  /// rule, and the runs are taken in order. So the winner is the option that
+  /// weighing the options one after the other finds.
   ///
   /// @return How many passes moved a coupler.
   std::uint32_t greedyPasses(const std::vector<Wire>& wires,
@@ -5741,15 +5797,50 @@ private:
         const auto current = coupler.chosen;
         auto best = greedyCostOf(wires, chain, standOf(chain, at, current));
         auto bestOption = current;
+        std::vector<std::size_t> others;
         for (const auto option : openOptionsOf(chain, at)) {
-          if (option == current) {
-            continue;
+          if (option != current) {
+            others.push_back(option);
           }
-          auto cost = greedyCostOf(wires, chain, standOf(chain, at, option));
+        }
+        const auto parts = greedyParts(others.size());
+        const auto weigh = [&](const std::size_t part) {
+          const auto routed = greedyRouted;
+          GreedyCost runBest;
+          std::size_t runOption = 0;
+          const auto [begin, end] = partOf(others.size(), parts, part);
+          for (auto k = begin; k < end; ++k) {
+            auto cost =
+                greedyCostOf(wires, chain, standOf(chain, at, others[k]));
+            if (cost.valid() &&
+                (!runBest.valid() || cost.cost <= runBest.cost)) {
+              runBest = std::move(cost);
+              runOption = others[k];
+            }
+          }
+          forked::Writer out;
+          out.put(static_cast<std::uint64_t>(runOption));
+          putGreedyCost(out, runBest);
+          out.put(greedyRouted - routed);
+          greedyRouted = routed;
+          return out.take();
+        };
+        const auto take = [&](const std::size_t /*part*/,
+                              const std::string& answer) {
+          forked::Reader in(answer);
+          const auto option = static_cast<std::size_t>(in.get<std::uint64_t>());
+          auto cost = getGreedyCost(in);
+          greedyRouted += in.get<std::uint64_t>();
           if (cost.valid() && (!best.valid() || cost.cost <= best.cost)) {
             best = std::move(cost);
             bestOption = option;
           }
+        };
+        // A single run is not worth a fork.
+        if (parts == 1) {
+          take(0, weigh(0));
+        } else {
+          runTasks(parts, weigh, take);
         }
         for (std::size_t k = 0; k < best.ways.size(); ++k) {
           chainEdgePaths[chain][best.firstEdge + k] = best.ways[k];
@@ -5793,6 +5884,24 @@ private:
       answer.chosen.push_back(point.fixed ? 0 : couplers[point.coupler].chosen);
     }
     answer.ways = chainEdgePaths[chain];
+    return answer;
+  }
+
+  static void putAnswer(forked::Writer& out, const ChainAnswer& answer) {
+    out.put(answer.chosen);
+    out.put(static_cast<std::uint64_t>(answer.ways.size()));
+    for (const auto& way : answer.ways) {
+      out.put(way);
+    }
+  }
+
+  [[nodiscard]] static ChainAnswer getAnswer(forked::Reader& in) {
+    ChainAnswer answer;
+    answer.chosen = in.vector<std::size_t>();
+    answer.ways.resize(static_cast<std::size_t>(in.get<std::uint64_t>()));
+    for (auto& way : answer.ways) {
+      way = in.vector<routing::PathPoint>();
+    }
     return answer;
   }
 
@@ -5863,6 +5972,117 @@ private:
     return false;
   }
 
+  // ------------------------------------------------ The parallel tasks
+
+  /// A line or an entry that a forked task reported, for the stage to report
+  /// again.
+  struct Spoken {
+    bool entry = false;
+    Detail detail = Detail::Summary;
+    std::string text;
+    std::vector<Figure> figures;
+  };
+
+  /// In a forked task: what the stage reports from now on goes into `said`,
+  /// at the level of the report of the stage, and nothing reaches the caller
+  /// of the stage.
+  void speakInto(const std::shared_ptr<std::vector<Spoken>>& said) {
+    std::optional<Detail> level;
+    for (const auto detail :
+         {Detail::Solver, Detail::Items, Detail::Steps, Detail::Summary}) {
+      if (report.wants(detail)) {
+        level = detail;
+        break;
+      }
+    }
+    if (!level) {
+      report = Report();
+      return;
+    }
+    report = Report(
+        *level,
+        Report::Sinks{
+            .line =
+                [said](const Detail detail, const std::string_view text) {
+                  said->push_back({.entry = false,
+                                   .detail = detail,
+                                   .text = std::string(text),
+                                   .figures = {}});
+                },
+            .entry =
+                [said](const Detail detail, const std::string_view label,
+                       const std::vector<Figure>& figures) {
+                  said->push_back({.entry = true,
+                                   .detail = detail,
+                                   .text = std::string(label),
+                                   .figures = figures});
+                },
+            .result = {},
+            .progress = {}});
+  }
+
+  /// Runs `work(i)` for every `i` below `count` and hands what each returns
+  /// to `done(i, bytes)`, in the order of `i`. With a budget for at least two
+  /// processes, every task runs in a copy of the stage forked off its state
+  /// now (forked::map()). Such a task reports into its answer, and the stage
+  /// reports it again before `done` takes the answer. Otherwise the tasks run
+  /// one after the other in the stage itself. So `work` must leave the state
+  /// of the stage as it found it, and the stage reports the same lines in the
+  /// same order either way.
+  void
+  runTasks(const std::size_t count,
+           const std::function<std::string(std::size_t)>& work,
+           const std::function<void(std::size_t, const std::string&)>& done) {
+    if (forked::Budget::threads() < 2) {
+      for (std::size_t index = 0; index < count; ++index) {
+        done(index, work(index));
+      }
+      return;
+    }
+    const auto inTask = [&](const std::size_t index) {
+      const auto said = std::make_shared<std::vector<Spoken>>();
+      speakInto(said);
+      const auto bytes = work(index);
+      forked::Writer out;
+      out.put(std::string_view(bytes));
+      out.put(static_cast<std::uint64_t>(said->size()));
+      for (const auto& spoken : *said) {
+        out.put(static_cast<std::uint8_t>(spoken.entry));
+        out.put(static_cast<std::uint8_t>(spoken.detail));
+        out.put(std::string_view(spoken.text));
+        out.put(static_cast<std::uint64_t>(spoken.figures.size()));
+        for (const auto& figure : spoken.figures) {
+          out.put(std::string_view(figure.text));
+          out.put(static_cast<std::uint8_t>(figure.tone));
+        }
+      }
+      return out.take();
+    };
+    forked::map(
+        count, inTask, [&](const std::size_t index, const std::string& answer) {
+          forked::Reader in(answer);
+          const auto bytes = in.text();
+          const auto said = in.get<std::uint64_t>();
+          for (std::uint64_t line = 0; line < said; ++line) {
+            const bool entry = in.get<std::uint8_t>() != 0;
+            const auto detail = static_cast<Detail>(in.get<std::uint8_t>());
+            const auto text = in.text();
+            std::vector<Figure> figures(
+                static_cast<std::size_t>(in.get<std::uint64_t>()));
+            for (auto& figure : figures) {
+              figure.text = in.text();
+              figure.tone = static_cast<Tone>(in.get<std::uint8_t>());
+            }
+            if (entry) {
+              report.entry(detail, text, figures);
+            } else {
+              report.line(detail, text);
+            }
+          }
+          done(index, bytes);
+        });
+  }
+
   /// The greedy search over every chain.
   ///
   /// Every chain is solved on its own, against the other chains as they
@@ -5872,15 +6092,17 @@ private:
   /// answered and the chains after it as they stood. The chains of one round
   /// are solved again against the same state, for up to CHAIN_ROUNDS rounds.
   /// So the answer of a chain does not depend on the order in which the
-  /// chains of one round are solved.
+  /// chains of one round are solved, and the chains of one round run at once,
+  /// each in a task of its own (runTasks()).
   void optimizeChainsGreedy(const std::vector<Wire>& wires) {
+    const forked::Budget budget(tuning.threads);
     const auto count = static_cast<std::uint32_t>(chains.size());
     std::vector<std::size_t> started(couplers.size());
     for (std::size_t index = 0; index < couplers.size(); ++index) {
       started[index] = couplers[index].chosen;
     }
     // Solves one chain from where it started and puts it back there. The
-    // answer is taken later.
+    // answer and the count of its edge searches are taken later.
     const auto solve = [&](const std::uint32_t chain) {
       const auto before = answerOf(chain);
       for (const auto& point : chains[chain]) {
@@ -5905,15 +6127,29 @@ private:
                       FIGURE_SEPARATOR, missing,
                       counted(answer.ways.size(), "edge")));
       takeAnswer(chain, before);
+      forked::Writer out;
+      putAnswer(out, answer);
+      out.put(greedyRouted - routed);
+      greedyRouted = routed;
+      return out.take();
+    };
+    const auto read = [&](const std::string& bytes) {
+      forked::Reader in(bytes);
+      auto answer = getAnswer(in);
+      greedyRouted += in.get<std::uint64_t>();
       return answer;
     };
-    std::vector<ChainAnswer> answers;
-    answers.reserve(count);
-    for (std::uint32_t chain = 0; chain < count; ++chain) {
-      report.progress("feedline insertion", "greedy", chain, count);
-      answers.push_back(solve(chain));
-    }
-    report.progress("feedline insertion", "greedy", count, count);
+    std::vector<ChainAnswer> answers(count);
+    report.progress("feedline insertion", "greedy", 0, count);
+    runTasks(
+        count,
+        [&](const std::size_t chain) {
+          return solve(static_cast<std::uint32_t>(chain));
+        },
+        [&](const std::size_t chain, const std::string& bytes) {
+          answers[chain] = read(bytes);
+          report.progress("feedline insertion", "greedy", chain + 1, count);
+        });
     for (std::uint32_t chain = 0; chain < count; ++chain) {
       takeAnswer(chain, answers[chain]);
     }
@@ -5937,12 +6173,18 @@ private:
       say(std::format("feedline insertion: round {}{}chains {} meet a chain "
                       "before them and are solved again",
                       round + 1, FIGURE_SEPARATOR, names));
-      std::vector<ChainAnswer> again;
-      for (const auto chain : meeting) {
-        const auto hidden = asAfter(chain, started);
-        again.push_back(solve(chain));
-        restoreLater(hidden);
-      }
+      std::vector<ChainAnswer> again(meeting.size());
+      runTasks(
+          meeting.size(),
+          [&](const std::size_t at) {
+            const auto hidden = asAfter(meeting[at], started);
+            auto bytes = solve(meeting[at]);
+            restoreLater(hidden);
+            return bytes;
+          },
+          [&](const std::size_t at, const std::string& bytes) {
+            again[at] = read(bytes);
+          });
       for (std::size_t at = 0; at < meeting.size(); ++at) {
         takeAnswer(meeting[at], again[at]);
       }

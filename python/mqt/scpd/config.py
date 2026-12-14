@@ -116,6 +116,7 @@ STAGE_DEFAULTS: dict[str, dict[str, object]] = {
         "coupler_max_shortfall": 0.3,
         "coupler_shift": 200.0,
         "coupler_jog": 200.0,
+        "threads": 0,
     },
 }
 
@@ -372,6 +373,7 @@ def _read_stages(table: dict[str, Any], problems: list[str]) -> StageParamsT:
     stages.final.couplerMaxShortfall = take(final, "coupler_max_shortfall", float)
     stages.final.couplerShift = take(final, "coupler_shift", float)
     stages.final.couplerJog = take(final, "coupler_jog", float)
+    stages.final.threads = take(final, "threads", int)
     final.finish()
 
     section.finish()
