@@ -106,8 +106,9 @@ TEST(Forked, RunsATaskThatDiesOnceMore) {
       2,
       [&marker](const std::size_t index) {
         if (index == 1 && !std::filesystem::exists(marker)) {
+          // The task ends without an error, but hands back no answer.
           std::ofstream(marker) << "died";
-          std::_Exit(1);
+          std::_Exit(0);
         }
         return std::to_string(index);
       },
@@ -121,6 +122,7 @@ TEST(Forked, RunsATaskThatDiesOnceMore) {
 
 TEST(Forked, ThrowsWhenATaskFailsTwice) {
   const Budget budget(2);
+  const auto start = std::chrono::steady_clock::now();
   EXPECT_THROW(
       map(
           2,
@@ -128,10 +130,14 @@ TEST(Forked, ThrowsWhenATaskFailsTwice) {
             if (index == 1) {
               throw std::runtime_error("no answer");
             }
+            // Still running when the other task fails for the second time.
+            std::this_thread::sleep_for(std::chrono::seconds(30));
             return "0";
           },
           [](const std::size_t /*index*/, const std::string& /*answer*/) {}),
       std::runtime_error);
+  // The failure ends the task that still runs.
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30));
 }
 #endif
 

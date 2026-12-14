@@ -40,6 +40,11 @@
 #include <sys/sysctl.h>
 #endif
 
+#ifdef MQT_SCPD_COVERAGE
+// The function of libgcov that writes the coverage counts.
+extern "C" void __gcov_dump();
+#endif
+
 namespace mqt::scpd::pipeline::forked {
 namespace {
 
@@ -113,6 +118,17 @@ void giveToken() {
   }
 }
 
+/// Ends a task without unwinding anything of the caller. A coverage build
+/// first writes the coverage counts of the task, which _exit() would lose.
+/// They include the counts that the task inherited from the caller, so the
+/// counts grow, but every line that a task runs counts as covered.
+[[noreturn]] void endTask(const int status) {
+#ifdef MQT_SCPD_COVERAGE
+  __gcov_dump();
+#endif
+  ::_exit(status);
+}
+
 /// Writes all of `bytes`, or ends the task with status 4.
 void writeAll(const int fd, std::string_view bytes) {
   while (!bytes.empty()) {
@@ -121,7 +137,7 @@ void writeAll(const int fd, std::string_view bytes) {
       if (errno == EINTR) {
         continue;
       }
-      ::_exit(4);
+      endTask(4);
     }
     bytes.remove_prefix(static_cast<std::size_t>(put));
   }
@@ -165,14 +181,14 @@ launch(const std::size_t index,
     try {
       answer = work(index);
     } catch (...) {
-      ::_exit(3);
+      endTask(3);
     }
     const auto size = static_cast<std::uint64_t>(answer.size());
     answer.append(reinterpret_cast<const char*>(&size), sizeof(size));
     answer.append(reinterpret_cast<const char*>(&MARK), sizeof(MARK));
     writeAll(ends[1], answer);
     ::close(ends[1]);
-    ::_exit(0);
+    endTask(0);
   }
   ::close(ends[1]);
   Running child;
