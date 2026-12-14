@@ -4173,7 +4173,7 @@ private:
       const auto tipX = place.x + shiftX;
       const auto tipY = place.y + shiftY;
       if (!scene.router.contains(tipX, tipY)) {
-        return refuse("the moved tip of the leadTurn leaves the grid");
+        return refuse("the moved tip of the lead leaves the grid");
       }
       const auto joined = [&](const std::size_t join, std::size_t& cells) {
         Path way{{.x = static_cast<std::uint32_t>(tipX),
@@ -4229,7 +4229,7 @@ private:
         const auto x = portX + offsetOf(move.x);
         const auto y = portY + offsetOf(move.y);
         if (!scene.router.contains(x, y)) {
-          return refuse("the resonator's leadTurn leaves the grid");
+          return refuse("the resonator's lead leaves the grid");
         }
         leadWay.push_back({.x = static_cast<std::uint32_t>(x),
                            .y = static_cast<std::uint32_t>(y),
@@ -4308,15 +4308,18 @@ private:
     }
     // A resonator that feeds a bridge holds no length, so no place is
     // refused for what is left of it. Otherwise the resonator measures the
-    // lead, what is left and the run from its last cell to its port.
+    // lead with its jog, what is left and the run from its last cell to its
+    // port.
     if (!resonator.feedsABridge) {
       const auto target =
           std::max(0.0, tuning.targetLength - resonator.anchorGap);
+      const auto withJog =
+          leadLength() + (ask.secondStraight > 0 ? jog.cost : 0.0);
       const auto left = lengthOf(option.way);
-      if (left + leadLength() > target + tuning.lengthTolerance) {
+      if (left + withJog > target + tuning.lengthTolerance) {
         return refuse("what is left of the way is longer than the target");
       }
-      const auto whole = left + leadLength() + resonator.anchorGap;
+      const auto whole = left + withJog + resonator.anchorGap;
       const auto least =
           tuning.targetLength * (1.0 - tuning.couplerMaxShortfall);
       if (whole < least) {
@@ -4484,12 +4487,11 @@ private:
       const auto y =
           portY + (onJog ? offsetOf(leadTurn.tip.y) : 0) + offsetOf(move.y);
       if (!scene.router.contains(x, y)) {
-        return refuse("the resonator's leadTurn leaves the grid");
+        return refuse("the resonator's lead leaves the grid");
       }
       const auto cell = static_cast<std::size_t>((y * width) + x);
       if (!pad.contains(cell) && !free(cell)) {
-        return refuse(
-            std::format("the resonator's leadTurn meets {}", blocker));
+        return refuse(std::format("the resonator's lead meets {}", blocker));
       }
       const PathPoint here{.x = static_cast<std::uint32_t>(x),
                            .y = static_cast<std::uint32_t>(y),
@@ -4502,7 +4504,7 @@ private:
       }
     }
     if (option.arc.empty()) {
-      return refuse("the leadTurn has no cells");
+      return refuse("the lead has no cells");
     }
     option.firstLead = ask.secondStraight > 0 && !leadTurn.path.empty()
                            ? leadTurn.path.size() - 1
@@ -4514,6 +4516,14 @@ private:
     if (routing::pathSelfIntersects(spliced, scene.router.width,
                                     scene.router.height, loopScratch)) {
       return refuse("the spliced way meets itself");
+    }
+    // The check above reckons the lead by leadLength(). The lead as drawn,
+    // with its diagonal steps and the connector of a moved tip, can run
+    // longer, so the spliced way is measured again.
+    if (!resonator.feedsABridge &&
+        lengthOf(spliced) + resonator.anchorGap >
+            tuning.targetLength + tuning.lengthTolerance) {
+      return refuse("what is left of the way is longer than the target");
     }
     option.way = std::move(spliced);
     return option;
@@ -4833,8 +4843,7 @@ private:
   /// `coupler_shift` until both options pass the tests of makeOption(), each
   /// lead joined to its way nearest its tip. Two pads that overlap, or a
   /// lead within the clearance of the other coupler, refuse a unit; then the
-  /// link runs longer, a quarter of a clearance at a time up to two. A pair
-  /// with merged options offers those alone.
+  /// link runs longer, a quarter of a clearance at a time up to two.
   void buildMergedOptions(const std::vector<Wire>& wires) {
     merges.clear();
     using Cell = std::array<std::int64_t, 2>;
@@ -4847,11 +4856,12 @@ private:
                             static_cast<std::int64_t>(tuning.clearance);
     const auto width = static_cast<std::int64_t>(scene.router.width);
     // The moves of a unit off the middle, nearest first: every second cell
-    // within the shift.
+    // within the shift, the middle itself included.
     std::vector<Cell> moves;
-    const auto reach = std::max<std::int64_t>(tuning.couplerShift, 1);
-    for (std::int64_t dx = -reach; dx <= reach; dx += 2) {
-      for (std::int64_t dy = -reach; dy <= reach; dy += 2) {
+    const auto reach = tuning.couplerShift;
+    const auto even = reach - (reach % 2);
+    for (std::int64_t dx = -even; dx <= even; dx += 2) {
+      for (std::int64_t dy = -even; dy <= even; dy += 2) {
         if ((dx * dx) + (dy * dy) <= reach * reach) {
           moves.push_back({dx, dy});
         }
@@ -5076,14 +5086,6 @@ private:
     }
   }
 
-  /// Whether a coupler is one of a merged pair with merged options.
-  [[nodiscard]] bool isMerged(const std::uint32_t coupler) const {
-    return std::ranges::any_of(merges, [coupler](const MergePair& pair) {
-      return pair.built > 0 &&
-             (pair.first == coupler || pair.second == coupler);
-    });
-  }
-
   /// Whether the waypoints `at` and `at + 1` of a chain are a merged pair.
   [[nodiscard]] bool mergedPairAt(const std::uint32_t chain,
                                   const std::size_t at) const {
@@ -5113,19 +5115,36 @@ private:
                : nullptr;
   }
 
-  /// The options a waypoint offers: a launcher the one it is, a coupler of a
-  /// merged pair its merged options, and every other coupler the rest.
+  /// Whether the coupler at `at` is the second of a merged pair that stands
+  /// on a unit, so that it moves with the first.
+  [[nodiscard]] bool tiedToFirst(const std::uint32_t chain,
+                                 const std::size_t at) const {
+    return at > 0 &&
+           mergedLinkOf(Edge{.chain = chain, .from = at - 1, .to = at}) !=
+               nullptr;
+  }
+
+  /// The options a waypoint offers: a launcher the one it is. A coupler
+  /// offers its plain options, and the first coupler of a merged pair also
+  /// the units it can stand on with the second. Once the pair stands on a
+  /// unit, the first coupler offers the units alone.
   [[nodiscard]] std::vector<std::size_t>
   openOptionsOf(const std::uint32_t chain, const std::size_t at) const {
-    const auto& point = chains[chain][at];
+    const auto& points = chains[chain];
+    const auto& point = points[at];
     if (point.fixed) {
       return {0};
     }
     const auto& coupler = couplers[point.coupler];
-    const bool merged = isMerged(point.coupler);
+    const bool first = mergedPairAt(chain, at);
+    const bool onUnit =
+        first &&
+        mergedLinkOf(Edge{.chain = chain, .from = at, .to = at + 1}) != nullptr;
     std::vector<std::size_t> open;
     for (std::size_t option = 0; option < coupler.options.size(); ++option) {
-      if ((coupler.options[option].mergedWith != NO_OWNER) == merged) {
+      const auto partner = coupler.options[option].mergedWith;
+      if (partner == NO_OWNER ? !onUnit
+                              : first && partner == points[at + 1].coupler) {
         open.push_back(option);
       }
     }
@@ -5150,12 +5169,13 @@ private:
 
   // ------------------------------------------------- The edge search
 
-  /// The room that the couplers of every chain but one take from the edges,
-  /// as one grid: the lead of each coupler with the clearance, the copper of
-  /// its resonator beyond the lead, and its pad, as the coupler stands. The
-  /// run into the target port of every wire of the ring and of the inner
-  /// circuit holds the clearance too. While one chain is searched only its
-  /// own couplers move, so the grid is built once per chain.
+  /// The room that every chain but one takes from the edges, as one grid:
+  /// the lead of each coupler with the clearance, the copper of its
+  /// resonator beyond the lead, and its pad, as the coupler stands, and each
+  /// edge that has a way, with the clearance. The run into the target port of
+  /// every wire of the ring and of the inner circuit holds the clearance too.
+  /// While one chain is searched only its own couplers and edges move, so the
+  /// grid is built once per chain.
   void ensureForeignRoom(const std::vector<Wire>& wires,
                          const std::uint32_t chain) {
     if (!foreignRoomStale && foreignRoomChain == chain &&
@@ -5192,6 +5212,15 @@ private:
         foreignRoom.set(cell, true);
       }
     }
+    for (std::uint32_t other = 0; other < chains.size(); ++other) {
+      if (other == chain || !fenceForeignEdges) {
+        continue;
+      }
+      for (std::size_t at = 0; at < chainEdgePaths[other].size(); ++at) {
+        alongDisc(scene.router, edgeWayOf(wires, other, at),
+                  field.clearanceStencil(), close);
+      }
+    }
     for (const auto& wire : wires) {
       if (wire.feedline || wire.inner || !wire.feasible) {
         continue;
@@ -5208,7 +5237,8 @@ private:
   /// Closes the other edges of the chain of an edge, with the clearance, to
   /// its search: every edge that stands, the edge right after it included,
   /// but no later one unless the whole chain is fenced, and none of the
-  /// edges that are being laid again. Edges of other chains stand open.
+  /// edges that are being laid again. The edges of the other chains are part
+  /// of their room (ensureForeignRoom()).
   void fenceCommittedEdges(const std::vector<Wire>& wires, const Edge& edge) {
     const auto width = static_cast<std::int64_t>(scene.router.width);
     sameChainWays.clear();
@@ -5818,8 +5848,8 @@ private:
     for (std::uint32_t pass = 0; pass < GREEDY_PASSES; ++pass) {
       bool moved = false;
       for (std::size_t at = 0; at < points.size(); ++at) {
-        // The second coupler of a merged pair moves with the first.
-        if (points[at].fixed || (at > 0 && mergedPairAt(chain, at - 1))) {
+        // The second coupler of a merged pair on a unit moves with the first.
+        if (points[at].fixed || tiedToFirst(chain, at)) {
           continue;
         }
         auto& coupler = couplers[points[at].coupler];
@@ -5922,8 +5952,8 @@ private:
   }
 
   /// Whether the edges of a chain run through what another chain leaves
-  /// standing: its couplers and their leads and resonators, or the runs of
-  /// its terminal edges at their couplers.
+  /// standing: its couplers and their leads and resonators, its edges, or the
+  /// runs of its terminal edges at their couplers.
   [[nodiscard]] bool meetsOtherChains(const std::vector<Wire>& wires,
                                       const std::uint32_t chain) {
     foreignRoomStale = true;
@@ -6043,7 +6073,8 @@ private:
   /// every edge as a wire of its own. A way that the greedy search laid is kept
   /// where it still runs between the ports of its edge and lies in the corridor
   /// that holds now; every other edge is searched again against everything
-  /// committed before it.
+  /// committed before it, and where that finds no way, across the edges of
+  /// the other chains.
   void commitInsertion(std::vector<Wire>& wires) {
     for (std::uint32_t index = 0; index < couplers.size(); ++index) {
       applyOption(wires, index, couplers[index].chosen);
@@ -6089,20 +6120,31 @@ private:
                         chosen.back().samePlace(wire.objective.target) &&
                         edgeWayStillOpen(wires, wire.objective, edge, chosen);
       wire.way = fits ? chosen : routeEdge(wires, wire.objective, edge);
+      // The chains can lie so that an edge cannot reach its waypoint without
+      // crossing another chain. Such an edge is searched once more with the
+      // edges of the other chains open.
+      std::string_view how =
+          fits ? "as the greedy search laid it" : "searched again";
+      if (!fits && wire.way.empty()) {
+        fenceForeignEdges = false;
+        foreignRoomStale = true;
+        wire.way = routeEdge(wires, wire.objective, edge);
+        fenceForeignEdges = true;
+        foreignRoomStale = true;
+        how = "searched again across the other chains";
+      }
       wire.drawn = !wire.way.empty();
       tell(std::format(
           "feedline edge {}{}chain {} from {} to {}{}{}", wire.slot,
           FIGURE_SEPARATOR, edge.chain, edge.from, edge.to,
           edge.terminal ? std::format("{}terminal", FIGURE_SEPARATOR)
                         : std::string{},
-          wire.drawn
-              ? std::format(
-                    "{}{}{}{} eighth turns{}{}", FIGURE_SEPARATOR,
-                    counted(wire.way.size(), "cell"), FIGURE_SEPARATOR,
-                    angleCostOf(wire.way, wire.objective.target.heading),
-                    FIGURE_SEPARATOR,
-                    fits ? "as the greedy search laid it" : "searched again")
-              : std::format("{}no way", FIGURE_SEPARATOR)));
+          wire.drawn ? std::format(
+                           "{}{}{}{} eighth turns{}{}", FIGURE_SEPARATOR,
+                           counted(wire.way.size(), "cell"), FIGURE_SEPARATOR,
+                           angleCostOf(wire.way, wire.objective.target.heading),
+                           FIGURE_SEPARATOR, how)
+                     : std::format("{}no way", FIGURE_SEPARATOR)));
     }
     report.progress("feedline insertion", "edges", edges.size(), edges.size());
     for (const auto& edge : edges) {
@@ -6180,6 +6222,8 @@ private:
   grid::BitGrid foreignRoom;
   std::uint32_t foreignRoomChain = NO_OWNER;
   bool foreignRoomStale = true;
+  /// Whether the room of the other chains holds their edges.
+  bool fenceForeignEdges = true;
   /// The price of every cell for an edge search: nothing.
   std::vector<std::uint16_t> zeroProximity;
   /// The ways the edge searches found, by the key of their search.

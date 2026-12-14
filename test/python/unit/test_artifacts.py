@@ -453,6 +453,14 @@ INCOMPLETE_ARTIFACTS = [
         id="bridge-center",
     ),
     pytest.param(
+        wrap(
+            StageOutput.FinalRouting,
+            FinalRoutingT(feedlines=[FinalWireT(path=[])], feedlineEdges=[], couplers=[], bridges=[], unresolved=[]),
+        ),
+        r"0 feedline edges for 1 feedline(?!s)",
+        id="feedline-edges-parallel",
+    ),
+    pytest.param(
         wrap(StageOutput.Geometry, GeometryT(wires=[WireT(path=PathT(segments=[]))], couplers=[], bridges=[])),
         r"wires\[0\]: connection is missing",
         id="wire-connection",

@@ -377,7 +377,12 @@ def check_the_detail(
 
 
 def check_the_final(
-    routing: FinalRoutingT, assignment: AssignmentT, inner: GlobalRoutingT, wire_spacing: float
+    chip: ChipT,
+    routing: FinalRoutingT,
+    assignment: AssignmentT,
+    inner: GlobalRoutingT,
+    wire_spacing: float,
+    longest: float,
 ) -> None:
     """The wires before the feedlines keep the spacing, and every feedline edge has a way.
 
@@ -389,7 +394,9 @@ def check_the_final(
     the feedline-constrained routing draws the wires again, so the spacing is checked on the
     snapshot of the pre-feedline refinement. There every wire of the ring still starts at its feed.
     At the end, a resonator starts at the port of its coupler, and every feedline edge runs over
-    neighboring cells.
+    neighboring cells. The way of a resonator that ends at its qubit is at most ``longest``, the
+    target length and the tolerance. A resonator that ends at a bridge has no such bound: the wire
+    beyond the bridge carries its length.
     """
     grid = routing.grid
     assert grid is not None
@@ -435,6 +442,10 @@ def check_the_final(
         start = entries(wires[slot].path)[0]
         port = (coupler.port.center.x, coupler.port.center.y)
         assert math.dist(layout(start.x, start.y), port) <= cell, "a resonator does not start at its coupler"
+        target = entries(assignment.connections)[slot].target
+        assert target is not None
+        if role_name(entries(chip.ports)[target.index].role) == "resonator":
+            assert wires[slot].length <= longest, "a coupler leaves its resonator too long"
 
     spacing = wire_spacing / cell
     clearance = math.ceil(spacing - spacing * 1e-12)
@@ -532,7 +543,14 @@ def test_a_chip_plans_into_a_plan_the_later_stages_can_follow(chip: str, tmp_pat
     check_the_assignment(model, assignment, config.stages.assignment.launcherTarget, config.rules.feedlineTerminations)
     check_the_corridors(routing, plan, assignment, config.stages.capacity.crossingPitch)
     check_the_detail(detail, routing, assignment, inner, config.rules.minWireSpacing)
-    check_the_final(final, assignment, inner, config.rules.minWireSpacing)
+    check_the_final(
+        model,
+        final,
+        assignment,
+        inner,
+        config.rules.minWireSpacing,
+        config.rules.targetResonatorLength + config.rules.resonatorLengthTolerance,
+    )
     if chip in OBJECTIVES:
         assert assignment.objective == pytest.approx(OBJECTIVES[chip], abs=1e-9)
 

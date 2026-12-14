@@ -68,10 +68,13 @@ Every design rule is required. Every length must be positive.
 
 Planning through Detail does not use `min_bend_radius`,
 `target_resonator_length` and `resonator_length_tolerance`. Final uses
-`target_resonator_length` for the meander of a resonator. Final draws every bend
-with a radius of five router cells, and `plan` and `doctor` reject a
-`min_bend_radius` larger than the smallest bend radius on the resolved grid.
-Final does not use `resonator_length_tolerance`.
+`target_resonator_length` for the meander of a resonator and for the place of
+its coupler. Final draws every bend with a radius of five router cells, and
+`plan` and `doctor` reject a `min_bend_radius` larger than the smallest bend
+radius on the resolved grid. Once the couplers are in, Final uses
+`resonator_length_tolerance`: it refuses a coupler that leaves a resonator
+longer than the target by more, and it calls a resonator short that misses the
+target by more.
 
 ## `[grid]`
 
@@ -403,27 +406,32 @@ lead and the rest come closest to `target_resonator_length` times
 launcher, turned by none, an eighth or a quarter to either side. The resonator
 leaves either corner, and the lead may make a jog: a second quarter turn and a
 straight run of `coupler_jog`. An option of a coupler is refused when what is
-left of the resonator, its lead included, is longer than the target length and
-`resonator_length_tolerance`, or shorter than the target length by more than
-`coupler_max_shortfall`. It is also refused when its pad, its lead or the run of
-the feedline along the pad meets the artwork or the approach of a port. Two
-neighbors of a chain that no plain wire runs between get options built as one
-unit: the second pad lies on the end of a link of the straight start off the
-first, straight or with an eighth or a quarter turn, and the unit moves up to
-`coupler_shift` off the middle between the two resonators.
+left of the resonator, its lead and jog included, is longer than the target
+length and `resonator_length_tolerance`, or shorter than the target length by
+more than `coupler_max_shortfall`. It is also refused when its pad, its lead or
+the run of the feedline along the pad meets the artwork or the approach of a
+port. Two neighbors of a chain that no plain wire runs between get options built
+as one unit: the second pad lies on the end of a link of the straight start off
+the first, straight or with an eighth or a quarter turn, and the unit moves up
+to `coupler_shift` off the middle between the two resonators. Such a pair starts
+on plain options, and once it stands on a unit, it moves from unit to unit only.
 
 The insertion then searches every chain on its own, greedy: in up to five passes
 it weighs every option of every coupler of the chain, with the other couplers as
 they stand, and takes the cheapest. An option costs 10000 for every eighth turn
 of the feedline edges to its two neighbors, the length of the edges in router
 cells, the difference of their lengths and 20000 for a jog. A feedline edge
-keeps the clearance from the other edges of its chain, the leads and pads of the
-couplers and the run off every launcher but its own. It may run across the
-resonators away from their leads and across every other wire, and it keeps out
-of the boxes of the meanders. A chain whose edges then run through the couplers
-or the terminal edges of a chain before it is searched again, for up to three
-rounds. Last, every resonator is cut back to its coupler, and every edge keeps
-the way the search found or is searched again where that way no longer fits.
+keeps the clearance from the other edges of its chain, the edges of the other
+chains that have a way, the leads and pads of the couplers and the run off every
+launcher but its own. It may run across the resonators away from their leads and
+across every other wire, and it keeps out of the boxes of the meanders. A chain
+whose edges then run through the couplers, the edges or the terminal edges of a
+chain before it is searched again, for up to three rounds. Last, every resonator
+is cut back to its coupler, and every edge keeps the way the search found or is
+searched again where that way no longer fits. An edge that then finds no way
+clear of the other chains is searched once more across their edges, so two
+chains can cross where they cannot reach their waypoints otherwise. The stage
+does not count such a crossing as a failure.
 
 Once the couplers are in, a resonator runs from its coupler to its qubit, and it
 is short when it misses `target_resonator_length` by more than
@@ -433,7 +441,8 @@ run between two couplers. The feedline-constrained routing of a later phase
 draws those wires again. Until then, the wires keep their verdicts in the
 artifact, the phase reports them as `open`, and the stage counts as failures the
 wires that the pre-feedline phases leave without a usable way and the feedline
-edges without a way.
+edges without a way. A resonator that no coupler option fits keeps its way and
+gets no coupler; like a short resonator, it is no failure.
 
 Final checks `min_wire_spacing` between the occupied cell centers of different
 wires on the router grid. The check uses the smaller cell dimension to convert

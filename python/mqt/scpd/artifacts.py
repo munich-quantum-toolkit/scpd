@@ -192,6 +192,15 @@ def _problems(artifact: ArtifactT) -> list[str]:
         _check_list(output.inner, "inner", _final_wire_problems, problems)
         _check_list(output.feedlines, "feedlines", _final_wire_problems, problems)
         _check_list(output.feedlineEdges, "feedline_edges", _feedline_edge_problems, problems)
+        if (
+            output.feedlines is not None
+            and output.feedlineEdges is not None
+            and len(output.feedlineEdges) != len(output.feedlines)
+        ):
+            problems.append(
+                f"{_counted(len(output.feedlineEdges), 'feedline edge')} for "
+                f"{_counted(len(output.feedlines), 'feedline')}"
+            )
         _check_list(output.phases, "phases", _final_phase_problems, problems)
         _check_list(output.couplers, "couplers", _coupler_problems, problems)
         _check_list(output.bridges, "bridges", _bridge_problems, problems)

@@ -448,50 +448,60 @@ TEST(FinalRouter,
 }
 
 TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
-  const auto planned = planMini();
-  Spoken spoken;
-  const auto routing = routeMini(planned, spoken.report());
-  const auto config = test::miniConfig();
-  const auto router = gridOf(routing);
-  std::size_t resonators = 0;
-  std::size_t shortOnes = 0;
-  for (std::size_t index = 0; index < routing.wires.size(); ++index) {
-    const auto& connection = *planned.assignment.connections[index];
-    if (connection.target_role != AssignedRole::ResonatorTarget) {
-      continue;
+  // At 1300 the coupler of the first resonator jogs, and at 1900 its lead
+  // runs longer than its plain reckoning. Either may not leave the resonator
+  // longer than the target length and the tolerance.
+  for (const auto target : {0.0, 1300.0, 1900.0}) {
+    auto config = test::miniConfig();
+    if (target > 0.0) {
+      config.rules->target_resonator_length = target;
     }
-    ++resonators;
-    const auto& wire = *routing.wires[index];
-    ASSERT_FALSE(wire.path.empty());
-    // The length of a resonator runs on from the last cell of its way to the
-    // port itself.
-    const auto& port = *planned.chip.ports[connection.target.index()];
-    const auto end =
-        router.toLayout(wire.path.back().x(), wire.path.back().y());
-    const auto total = wire.length + std::hypot(end.x() - port.center.x(),
-                                                end.y() - port.center.y());
-    // Once the couplers are in, a resonator is short when it misses the
-    // target length by more than the tolerance of the design rule.
-    if (holds(wire, FinalVerdict::Short)) {
-      ++shortOnes;
-      EXPECT_LT(total, config.rules->target_resonator_length -
-                           config.rules->resonator_length_tolerance + 1e-6)
-          << "wire " << index;
-    } else {
-      EXPECT_GE(total, config.rules->target_resonator_length -
-                           config.rules->resonator_length_tolerance - 1e-6)
-          << "wire " << index;
+    const auto planned = planMini(config);
+    Spoken spoken;
+    const auto routing = routeMini(planned, spoken.report(), config);
+    const auto router = gridOf(routing);
+    const auto longest = config.rules->target_resonator_length +
+                         config.rules->resonator_length_tolerance;
+    const auto shortest = config.rules->target_resonator_length -
+                          config.rules->resonator_length_tolerance;
+    std::size_t resonators = 0;
+    std::size_t shortOnes = 0;
+    for (std::size_t index = 0; index < routing.wires.size(); ++index) {
+      const auto& connection = *planned.assignment.connections[index];
+      if (connection.target_role != AssignedRole::ResonatorTarget) {
+        continue;
+      }
+      ++resonators;
+      const auto& wire = *routing.wires[index];
+      ASSERT_FALSE(wire.path.empty());
+      // The length of a resonator runs on from the last cell of its way to
+      // the port itself.
+      const auto& port = *planned.chip.ports[connection.target.index()];
+      const auto end =
+          router.toLayout(wire.path.back().x(), wire.path.back().y());
+      const auto total = wire.length + std::hypot(end.x() - port.center.x(),
+                                                  end.y() - port.center.y());
+      // Once the couplers are in, a resonator is short when it misses the
+      // target length by more than the tolerance of the design rule.
+      if (holds(wire, FinalVerdict::Short)) {
+        ++shortOnes;
+        EXPECT_LT(total, shortest + 1e-6) << "wire " << index;
+      } else {
+        EXPECT_GE(total, shortest - 1e-6) << "wire " << index;
+      }
+      EXPECT_LE(total, longest + 1e-6)
+          << "wire " << index << " at target " << target;
     }
+    EXPECT_EQ(resonators, 2U);
+    // The report line of a resonator measures it as its verdict does.
+    EXPECT_EQ(std::ranges::count_if(spoken.lines,
+                                    [](const std::string& line) {
+                                      return line.starts_with("resonator ") &&
+                                             line.find(", short of ") !=
+                                                 std::string::npos;
+                                    }),
+              static_cast<std::ptrdiff_t>(shortOnes));
   }
-  EXPECT_EQ(resonators, 2U);
-  // The report line of a resonator measures it as its verdict does.
-  EXPECT_EQ(std::ranges::count_if(spoken.lines,
-                                  [](const std::string& line) {
-                                    return line.starts_with("resonator ") &&
-                                           line.find(", short of ") !=
-                                               std::string::npos;
-                                  }),
-            static_cast<std::ptrdiff_t>(shortOnes));
 }
 
 TEST(FinalRouter, SnapshotsEachPhase) {
