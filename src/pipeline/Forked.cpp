@@ -184,6 +184,9 @@ launch(const std::size_t index,
 
 /// Whether what a task wrote is whole. A whole answer loses its end.
 [[nodiscard]] bool whole(std::string& bytes, const int status) {
+  // glibc defines WIFEXITED and WEXITSTATUS in a header that <sys/wait.h>
+  // includes, so misc-include-cleaner finds no direct include for them.
+  // NOLINTNEXTLINE(misc-include-cleaner)
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
     return false;
   }
@@ -323,11 +326,16 @@ void map(const std::size_t count,
     if (running.empty()) {
       break;
     }
+    // glibc declares poll() and its types and flags in headers that <poll.h>
+    // includes, so misc-include-cleaner finds no direct include for them.
+    // NOLINTNEXTLINE(misc-include-cleaner)
     std::vector<pollfd> polls;
     polls.reserve(running.size());
     for (const auto& child : running) {
+      // NOLINTNEXTLINE(misc-include-cleaner)
       polls.push_back({.fd = child.fd, .events = POLLIN, .revents = 0});
     }
+    // NOLINTNEXTLINE(misc-include-cleaner)
     if (::poll(polls.data(), static_cast<nfds_t>(polls.size()), -1) < 0) {
       if (errno == EINTR) {
         continue;
@@ -335,6 +343,7 @@ void map(const std::size_t count,
       throw std::runtime_error("forked task: poll failed");
     }
     for (std::size_t at = running.size(); at-- > 0;) {
+      // NOLINTNEXTLINE(misc-include-cleaner)
       if ((polls[at].revents & (POLLIN | POLLHUP | POLLERR)) == 0) {
         continue;
       }
