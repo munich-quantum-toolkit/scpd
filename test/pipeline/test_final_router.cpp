@@ -43,6 +43,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -757,10 +758,8 @@ TEST(FinalRouter, InsertsNoCouplerOnAResonatorThatNoOptionFits) {
   EXPECT_EQ(spoken.fails.front(), 0U);
 }
 
-/// The rules of the benchmark chips on a chip with two launchers and one
-/// resonator, which is too long for any coupler place. The one chain runs
-/// from the first launcher past the resonator to the second, so its feedline
-/// runs straight from launcher to launcher.
+/// The wire spacing of the benchmark chips on a small router grid, with a
+/// target length that no coupler place fits.
 ConfigT launcherToLauncherConfig() {
   auto config = test::miniConfig();
   config.rules->min_wire_spacing = 185.0;
@@ -776,7 +775,10 @@ ConfigT launcherToLauncherConfig() {
   return config;
 }
 
-/// The chip of launcherToLauncherConfig(); with `walled`, artwork stands in
+/// A chip with two launchers and one resonator. The one chain runs from the
+/// first launcher past the resonator to the second; under
+/// launcherToLauncherConfig() the resonator gets no coupler, so its feedline
+/// runs straight from launcher to launcher. With `walled`, artwork stands in
 /// front of the second launcher, so no feedline reaches it.
 RingPlan launcherToLauncherPlan(const ConfigT& config, const bool walled) {
   RingPlan planned;
@@ -835,6 +837,61 @@ TEST(FinalRouter, CountsAFeedlineEdgeWithoutAWayAsAFail) {
       std::ranges::any_of(spoken.results.front(), [](const Figure& figure) {
         return figure.text == "edges 0/1";
       }));
+}
+
+TEST(FinalRouter, SolvesAChainAgainThatMeetsAChainBeforeIt) {
+  // Two chains of one resonator each cross the chip, one from left to right
+  // and one from bottom to top, so the second meets the first. The second is
+  // solved again, and where it finds no way clear of the first, the commit
+  // draws it across.
+  auto config = launcherToLauncherConfig();
+  config.rules->target_resonator_length = 700.0;
+  RingPlan planned;
+  planned.port("left launcher", {105.0, 1505.0}, 0.0, UnassignedRole::Launcher);
+  planned.port("lower target", {905.0, 305.0}, 180.0,
+               UnassignedRole::Resonator);
+  planned.port("right launcher", {2895.0, 1505.0}, 180.0,
+               UnassignedRole::Launcher);
+  planned.port("bottom launcher", {1905.0, 105.0}, 90.0,
+               UnassignedRole::Launcher);
+  planned.port("top launcher", {1905.0, 2895.0}, 270.0,
+               UnassignedRole::Launcher);
+  planned.port("upper target", {905.0, 2705.0}, 180.0,
+               UnassignedRole::Resonator);
+  planned.prepare(config, 3000.0, AssignedRole::ResonatorTarget);
+  planned.assignment.feeds.front() = {305.0, 305.0};
+  planned.detail.wires.push_back(
+      planned.detailWire({{305.0, 305.0}, {905.0, 305.0}}));
+  auto upper = std::make_unique<ConnectionT>();
+  upper->target = flatbuffers::design::PortRef(5);
+  upper->target_role = AssignedRole::ResonatorTarget;
+  planned.assignment.connections.push_back(std::move(upper));
+  planned.assignment.launchers.emplace_back(3);
+  planned.assignment.feeds.emplace_back(305.0, 2705.0);
+  planned.detail.wires.push_back(
+      planned.detailWire({{305.0, 2705.0}, {905.0, 2705.0}}));
+  for (const auto& [node, start, end] :
+       {std::tuple{0U, 0U, 2U}, std::tuple{1U, 3U, 4U}}) {
+    auto chain = std::make_unique<flatbuffers::artifacts::FeedlineChainT>();
+    chain->nodes = {node};
+    chain->start = std::make_unique<flatbuffers::design::PortRef>(start);
+    chain->end = std::make_unique<flatbuffers::design::PortRef>(end);
+    planned.assignment.chains.push_back(std::move(chain));
+  }
+
+  Spoken spoken;
+  const auto routing = routeMini(planned, spoken.report(), config);
+
+  EXPECT_EQ(routing.couplers.size(), 2U);
+  ASSERT_EQ(routing.feedlines.size(), 4U);
+  for (const auto& edge : routing.feedlines) {
+    EXPECT_FALSE(edge->path.empty());
+  }
+  EXPECT_TRUE(std::ranges::any_of(spoken.lines, [](const std::string& line) {
+    return line.find("chains 1 meet a chain before them") != std::string::npos;
+  }));
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 0U);
 }
 
 TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
