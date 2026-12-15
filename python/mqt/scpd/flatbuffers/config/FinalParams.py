@@ -263,8 +263,8 @@ class FinalParams(object):
     # How many processes the feedline insertion runs at once. Each parallel
     # task runs in a copy of the process forked off the state it starts from,
     # and at most this many run together, nested tasks included. Zero takes
-    # the performance cores of the machine; one runs every task after the
-    # other. The result does not depend on it. At most 64. On Windows the tasks
+    # the performance cores on macOS and, on Linux, the cores that the process
+    # may run on; one runs every task after the other. The result does not depend on it. At most 64. On Windows the tasks
     # always run one after the other.
     # FinalParams
     def Threads(self):

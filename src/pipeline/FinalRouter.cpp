@@ -278,7 +278,7 @@ struct Tuning {
   std::uint32_t terminalStubExtra = 0;
   std::int64_t edgeBoxMargin = 0;
   /// How many processes the greedy search of the feedline insertion runs at
-  /// once; zero takes the performance cores.
+  /// once; zero takes the available cores (forked::Budget).
   std::uint32_t threads = 0;
 };
 

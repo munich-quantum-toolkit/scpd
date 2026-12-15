@@ -46,15 +46,18 @@ namespace mqt::scpd::pipeline::forked {
 /**
  * @brief The budget of processes that run at once.
  *
- * One budget is open at a time. The object that opened it closes it when it
- * goes. A budget opened while another is open, or in a task, changes nothing.
+ * One budget is open at a time. A budget opened while another is open holds
+ * the open one, and the budget closes when the last object that holds it
+ * goes. So stages in two threads share one budget. A budget opened in a task
+ * changes nothing.
  */
 class MQT_SCPD_PIPELINE_EXPORT Budget {
 public:
   /**
    * @brief Opens the budget.
    * @param threads How many processes run at once, at most 64. Zero takes the
-   * performance cores of the machine.
+   * performance cores on macOS and the cores that the process may run on
+   * elsewhere.
    */
   explicit Budget(std::uint32_t threads);
   Budget(const Budget&) = delete;
@@ -77,14 +80,18 @@ private:
  * @brief Runs tasks, each in a forked copy of the process.
  *
  * At most as many tasks run at once as the open budget allows. A task that
- * dies or hands back an answer that is not whole runs once more on its own.
+ * dies or hands back an answer that is not whole runs once more while the
+ * caller waits for it. A task ends on an interrupt (SIGINT) or a request to
+ * stop (SIGTERM), whatever the caller does on them. When map() leaves by an
+ * exception, it first kills and reaps the tasks that still run.
  *
  * @param count The number of tasks.
  * @param work Runs the task of an index and returns its answer.
  * @param done Receives the index and the answer of each task, in the order of
  * the indices, as soon as the answers up to that index are in.
- * @throws std::runtime_error When a task fails twice, or when a pipe or a fork
- * cannot be made.
+ * @throws std::runtime_error With the message of the error when a task
+ * throws; when a task is interrupted or fails twice; or when a pipe or a fork
+ * cannot be made. An exception of `done` passes through.
  */
 MQT_SCPD_PIPELINE_EXPORT void
 map(std::size_t count, const std::function<std::string(std::size_t)>& work,

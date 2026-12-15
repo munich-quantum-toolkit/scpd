@@ -12,7 +12,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -39,6 +41,11 @@
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
+#ifdef __linux__
+#include <linux/prctl.h>
+#include <sched.h>
+#include <sys/prctl.h>
+#endif
 
 #ifdef MQT_SCPD_COVERAGE
 // The function of libgcov that writes the coverage counts.
@@ -53,11 +60,15 @@ namespace {
 struct Process {
   /// How many processes the open budget allows, or zero when none is open.
   std::uint32_t budgetThreads = 0;
+  /// How many Budget objects of the calling process hold the open budget.
+  std::uint32_t holders = 0;
   /// The ends of the token pipe of the budget.
   int tokensIn = -1;
   int tokensOut = -1;
   /// How deep in forked tasks this process is; zero for the calling process.
   std::uint32_t depth = 0;
+  /// The write end of the answer of this task, or -1 in the calling process.
+  int answerOut = -1;
 };
 
 [[nodiscard]] Process& process() {
@@ -65,12 +76,19 @@ struct Process {
   return state;
 }
 
+/// Guards the budget against Budget objects of two threads. A task never
+/// takes it: the copy of a locked mutex stays locked.
+[[nodiscard]] std::mutex& budgetMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
 #ifndef _WIN32
 /// The most processes that a budget allows.
 constexpr std::uint32_t MAX_THREADS = 64;
 
-/// The performance cores of the machine, or every core where the machine does
-/// not tell them apart.
+/// The performance cores on macOS, the cores that the process may run on on
+/// Linux, and every core elsewhere.
 [[nodiscard]] std::uint32_t defaultThreads() {
 #ifdef __APPLE__
   int cores = 0;
@@ -81,6 +99,18 @@ constexpr std::uint32_t MAX_THREADS = 64;
     return static_cast<std::uint32_t>(cores);
   }
 #endif
+#ifdef __linux__
+  // glibc declares cpu_set_t in a header that <sched.h> includes, so
+  // misc-include-cleaner finds no direct include for it.
+  cpu_set_t allowed; // NOLINT(misc-include-cleaner)
+  CPU_ZERO(&allowed);
+  if (::sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
+    const auto cores = CPU_COUNT(&allowed);
+    if (cores > 0) {
+      return static_cast<std::uint32_t>(cores);
+    }
+  }
+#endif
   const auto all = std::thread::hardware_concurrency();
   return all > 0 ? all : 4U;
 }
@@ -88,6 +118,11 @@ constexpr std::uint32_t MAX_THREADS = 64;
 /// The end of the answer of a task: its length and a mark, so that an answer
 /// that a dying task cut short differs from a whole one.
 constexpr std::uint32_t MARK = 0x5CD0F0C4U;
+
+/// The mark and the exit status of a task that threw: its answer is the
+/// message of the error.
+constexpr std::uint32_t ERROR_MARK = 0x5CD0E77AU;
+constexpr int ERROR_STATUS = 3;
 
 /// The size of one read from the pipe of a task.
 constexpr std::size_t CHUNK = std::size_t{1} << 16U;
@@ -153,8 +188,18 @@ struct Running {
   std::string bytes;
 };
 
+/// Writes `answer`, its length and `mark` into the answer of the task.
+void hand(std::string answer, const std::uint32_t mark) {
+  const auto size = static_cast<std::uint64_t>(answer.size());
+  answer.append(reinterpret_cast<const char*>(&size), sizeof(size));
+  answer.append(reinterpret_cast<const char*>(&mark), sizeof(mark));
+  writeAll(process().answerOut, answer);
+  ::close(process().answerOut);
+}
+
 /// Forks the task `index`. The copy runs `work`, writes the answer and its end
-/// into a pipe and exits without unwinding anything of the caller.
+/// into a pipe and exits without unwinding anything of the caller. A task
+/// that throws writes the message of the error instead.
 [[nodiscard]] Running
 launch(const std::size_t index,
        const std::function<std::string(std::size_t)>& work,
@@ -165,6 +210,9 @@ launch(const std::size_t index,
   }
   // NOLINTNEXTLINE(cert-err33-c): a failed flush loses only buffered output.
   std::fflush(nullptr);
+#ifdef __linux__
+  const pid_t caller = ::getpid();
+#endif
   const pid_t pid = ::fork();
   if (pid < 0) {
     ::close(ends[0]);
@@ -172,7 +220,27 @@ launch(const std::size_t index,
     throw std::runtime_error("forked task: fork failed");
   }
   if (pid == 0) {
+    // The handlers of the caller, such as those of Python, only note an
+    // interrupt for the caller to act on. A task ends on it instead.
+    // NOLINTBEGIN(cert-err33-c): the default action cannot be refused.
+    ::signal(SIGINT, SIG_DFL);
+    ::signal(SIGTERM, SIG_DFL);
+    // NOLINTEND(cert-err33-c)
+#ifdef __linux__
+    // A task whose caller dies ends too.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): prctl is variadic.
+    ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+    if (::getppid() != caller) {
+      endTask(1);
+    }
+#endif
+    // The task keeps only its own answer open, so that the end of the task
+    // closes it, whatever tasks it runs itself.
     ::close(ends[0]);
+    if (process().answerOut >= 0) {
+      ::close(process().answerOut);
+    }
+    process().answerOut = ends[1];
     for (const auto& other : running) {
       ::close(other.fd);
     }
@@ -180,14 +248,14 @@ launch(const std::size_t index,
     std::string answer;
     try {
       answer = work(index);
+    } catch (const std::exception& error) {
+      hand(error.what(), ERROR_MARK);
+      endTask(ERROR_STATUS);
     } catch (...) {
-      endTask(3);
+      hand("forked task: unknown error", ERROR_MARK);
+      endTask(ERROR_STATUS);
     }
-    const auto size = static_cast<std::uint64_t>(answer.size());
-    answer.append(reinterpret_cast<const char*>(&size), sizeof(size));
-    answer.append(reinterpret_cast<const char*>(&MARK), sizeof(MARK));
-    writeAll(ends[1], answer);
-    ::close(ends[1]);
+    hand(std::move(answer), MARK);
     endTask(0);
   }
   ::close(ends[1]);
@@ -198,28 +266,61 @@ launch(const std::size_t index,
   return child;
 }
 
-/// Whether what a task wrote is whole. A whole answer loses its end.
-[[nodiscard]] bool whole(std::string& bytes, const int status) {
-  // glibc defines WIFEXITED and WEXITSTATUS in a header that <sys/wait.h>
-  // includes, so misc-include-cleaner finds no direct include for them.
-  // NOLINTNEXTLINE(misc-include-cleaner)
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    return false;
+/// How a task ended.
+enum class Ended : std::uint8_t {
+  /// It handed back a whole answer.
+  Answer,
+  /// It threw; its answer is the message of the error.
+  Error,
+  /// An interrupt or a request to stop ended it.
+  Interrupted,
+  /// It died or cut its answer short.
+  Broken,
+};
+
+// glibc defines the W* macros of a wait status in a header that <sys/wait.h>
+// includes, so misc-include-cleaner finds no direct include for them.
+// NOLINTBEGIN(misc-include-cleaner)
+
+/// How the task that wrote `bytes` and ended with `status` ended. An answer
+/// or an error loses its end.
+[[nodiscard]] Ended endOf(std::string& bytes, const int status) {
+  if (WIFSIGNALED(status) &&
+      (WTERMSIG(status) == SIGINT || WTERMSIG(status) == SIGTERM)) {
+    return Ended::Interrupted;
+  }
+  if (!WIFEXITED(status)) {
+    return Ended::Broken;
+  }
+  const auto code = WEXITSTATUS(status);
+  const auto expected = code == 0 ? MARK : ERROR_MARK;
+  if (code != 0 && code != ERROR_STATUS) {
+    return Ended::Broken;
   }
   constexpr auto tail = sizeof(std::uint64_t) + sizeof(MARK);
   if (bytes.size() < tail) {
-    return false;
+    return Ended::Broken;
   }
   std::uint64_t size = 0;
   std::uint32_t mark = 0;
   std::memcpy(&size, &bytes[bytes.size() - tail], sizeof(size));
   std::memcpy(&mark, &bytes[bytes.size() - sizeof(MARK)], sizeof(mark));
-  if (mark != MARK || size != bytes.size() - tail) {
-    return false;
+  if (mark != expected || size != bytes.size() - tail) {
+    return Ended::Broken;
   }
   bytes.resize(static_cast<std::size_t>(size));
-  return true;
+  return code == 0 ? Ended::Answer : Ended::Error;
 }
+
+/// A wait status in words.
+[[nodiscard]] std::string statusText(const int status) {
+  if (WIFSIGNALED(status)) {
+    return std::format("signal {}", WTERMSIG(status));
+  }
+  return std::format("exit status {}", WEXITSTATUS(status));
+}
+
+// NOLINTEND(misc-include-cleaner)
 
 /// Reads the pipe of a task to its end and reaps the task.
 [[nodiscard]] int drain(Running& child) {
@@ -242,6 +343,32 @@ launch(const std::size_t index,
   }
   return status;
 }
+
+/// Ends the tasks that still run when map() leaves, by an error or an
+/// exception of `done`: kills them, reaps them and gives their tokens back.
+/// Their answers are of no use, so it does not read them.
+class Survivors {
+public:
+  explicit Survivors(const std::vector<Running>& tasks) : running(tasks) {}
+  Survivors(const Survivors&) = delete;
+  Survivors& operator=(const Survivors&) = delete;
+  Survivors(Survivors&&) = delete;
+  Survivors& operator=(Survivors&&) = delete;
+  ~Survivors() {
+    for (const auto& child : running) {
+      ::kill(child.pid, SIGKILL);
+      ::close(child.fd);
+      while (::waitpid(child.pid, nullptr, 0) < 0 && errno == EINTR) {
+      }
+      if (child.token) {
+        giveToken();
+      }
+    }
+  }
+
+private:
+  const std::vector<Running>& running;
+};
 #endif
 
 } // namespace
@@ -249,7 +376,13 @@ launch(const std::size_t index,
 Budget::Budget(const std::uint32_t threads) {
 #ifndef _WIN32
   auto& state = process();
-  if (state.budgetThreads != 0 || state.depth != 0) {
+  if (state.depth != 0) {
+    return;
+  }
+  const std::scoped_lock lock(budgetMutex());
+  if (state.budgetThreads != 0) {
+    ++state.holders;
+    opened = true;
     return;
   }
   const auto wanted =
@@ -266,6 +399,7 @@ Budget::Budget(const std::uint32_t threads) {
   state.tokensIn = ends[0];
   state.tokensOut = ends[1];
   state.budgetThreads = wanted;
+  state.holders = 1;
   for (std::uint32_t token = 1; token < wanted; ++token) {
     giveToken();
   }
@@ -281,6 +415,10 @@ Budget::~Budget() {
     return;
   }
   auto& state = process();
+  const std::scoped_lock lock(budgetMutex());
+  if (--state.holders != 0) {
+    return;
+  }
   ::close(state.tokensIn);
   ::close(state.tokensOut);
   state.tokensIn = -1;
@@ -305,26 +443,9 @@ void map(const std::size_t count,
   std::vector<std::string> answers(count);
   std::vector<char> answered(count, 0);
   std::vector<Running> running;
+  const Survivors survivors(running);
   std::size_t next = 0;
   std::size_t told = 0;
-  // A task that failed runs once more, alone. A second failure ends every
-  // running task and throws.
-  const auto again = [&](const Running& failed) {
-    auto child = launch(failed.index, work, running);
-    const auto status = drain(child);
-    if (!whole(child.bytes, status)) {
-      for (auto& other : running) {
-        ::kill(other.pid, SIGKILL);
-        static_cast<void>(drain(other));
-        if (other.token) {
-          giveToken();
-        }
-      }
-      throw std::runtime_error(std::format(
-          "forked task {} failed twice (status {})", failed.index, status));
-    }
-    return std::move(child.bytes);
-  };
   std::string chunk(CHUNK, '\0');
   while (true) {
     while (next < count) {
@@ -374,12 +495,30 @@ void map(const std::size_t count,
       }
       auto ended = std::move(child);
       running.erase(running.begin() + static_cast<std::ptrdiff_t>(at));
-      const auto status = drain(ended);
+      auto status = drain(ended);
+      auto how = endOf(ended.bytes, status);
+      if (how == Ended::Broken) {
+        // A task that died runs once more, under its token, while the caller
+        // waits for it.
+        auto retry = launch(ended.index, work, running);
+        status = drain(retry);
+        how = endOf(retry.bytes, status);
+        ended.bytes = std::move(retry.bytes);
+      }
       if (ended.token) {
         giveToken();
       }
-      if (!whole(ended.bytes, status)) {
-        ended.bytes = again(ended);
+      switch (how) {
+      case Ended::Answer:
+        break;
+      case Ended::Error:
+        throw std::runtime_error(ended.bytes);
+      case Ended::Interrupted:
+        throw std::runtime_error(
+            std::format("forked task {} was interrupted", ended.index));
+      case Ended::Broken:
+        throw std::runtime_error(std::format("forked task {} failed twice ({})",
+                                             ended.index, statusText(status)));
       }
       answers[ended.index] = std::move(ended.bytes);
       answered[ended.index] = 1;

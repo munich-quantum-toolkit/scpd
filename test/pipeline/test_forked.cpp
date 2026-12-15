@@ -10,7 +10,8 @@
 
 // The forked tasks of the feedline insertion: the budget of processes, the
 // order of the answers, what a task leaves of the caller's state, the second
-// run of a task that dies, and the bytes of an answer.
+// run of a task that dies, the errors and interrupts of tasks, the tasks that
+// still run when map() leaves by an exception, and the bytes of an answer.
 
 #include "mqt-scpd/pipeline/Forked.hpp"
 
@@ -22,6 +23,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -30,8 +32,35 @@
 #include <utility>
 #include <vector>
 
+#ifndef _WIN32
+#include <sys/wait.h>
+
+#include <cerrno>
+#include <csignal>
+#endif
+
 namespace mqt::scpd::pipeline::forked {
 namespace {
+
+#ifndef _WIN32
+/// Whether every task that the test process forked is reaped.
+[[nodiscard]] bool allReaped() {
+  // glibc defines WNOHANG in a header that <sys/wait.h> includes, so
+  // misc-include-cleaner finds no direct include for it.
+  // NOLINTNEXTLINE(misc-include-cleaner)
+  return ::waitpid(-1, nullptr, WNOHANG) < 0 && errno == ECHILD;
+}
+
+/// A marker file of a test that no other run of the test shares.
+[[nodiscard]] std::filesystem::path freshMarker() {
+  std::random_device seed;
+  auto marker =
+      std::filesystem::temp_directory_path() /
+      ("mqt-scpd-forked-" + std::to_string(seed()) + std::to_string(seed()));
+  std::filesystem::remove(marker);
+  return marker;
+}
+#endif
 
 TEST(Forked, OpensOneBudgetAtATime) {
   EXPECT_EQ(Budget::threads(), 1U);
@@ -50,6 +79,17 @@ TEST(Forked, OpensOneBudgetAtATime) {
   }
   EXPECT_EQ(Budget::threads(), 1U);
 #ifndef _WIN32
+  {
+    // A budget that holds the open one keeps it open after the first goes.
+    std::optional<Budget> first;
+    std::optional<Budget> second;
+    first.emplace(2);
+    second.emplace(7);
+    first.reset();
+    EXPECT_EQ(Budget::threads(), 2U);
+    second.reset();
+    EXPECT_EQ(Budget::threads(), 1U);
+  }
   {
     const Budget budget(100);
     EXPECT_EQ(Budget::threads(), 64U);
@@ -95,11 +135,7 @@ TEST(Forked, HandsBackTheAnswersInTheOrderOfTheTasks) {
 
 #ifndef _WIN32
 TEST(Forked, RunsATaskThatDiesOnceMore) {
-  std::random_device seed;
-  const auto marker =
-      std::filesystem::temp_directory_path() /
-      ("mqt-scpd-forked-" + std::to_string(seed()) + std::to_string(seed()));
-  std::filesystem::remove(marker);
+  const auto marker = freshMarker();
   const Budget budget(2);
   std::vector<std::string> answers;
   map(
@@ -120,24 +156,102 @@ TEST(Forked, RunsATaskThatDiesOnceMore) {
   EXPECT_EQ(answers, (std::vector<std::string>{"0", "1"}));
 }
 
-TEST(Forked, ThrowsWhenATaskFailsTwice) {
+TEST(Forked, ThrowsWhenATaskDiesTwice) {
   const Budget budget(2);
+  try {
+    map(
+        2,
+        [](const std::size_t index) -> std::string {
+          if (index == 1) {
+            std::_Exit(0);
+          }
+          return "0";
+        },
+        [](const std::size_t /*index*/, const std::string& /*answer*/) {});
+    ADD_FAILURE() << "map() did not throw";
+  } catch (const std::runtime_error& error) {
+    EXPECT_EQ(std::string_view(error.what()),
+              "forked task 1 failed twice (exit status 0)");
+  }
+  EXPECT_TRUE(allReaped());
+}
+
+TEST(Forked, ThrowsTheErrorOfATaskAndEndsTheOthers) {
+  const auto marker = freshMarker();
+  const Budget budget(4);
+  const auto start = std::chrono::steady_clock::now();
+  try {
+    map(
+        2,
+        [&marker](const std::size_t index) -> std::string {
+          if (index == 1) {
+            if (std::filesystem::exists(marker)) {
+              return "ran twice";
+            }
+            std::ofstream(marker) << "ran";
+            throw std::runtime_error("no answer");
+          }
+          // Still running, with tasks of its own, when the other task throws.
+          map(
+              2,
+              [](const std::size_t /*nested*/) -> std::string {
+                std::this_thread::sleep_for(std::chrono::seconds(10));
+                return "";
+              },
+              [](const std::size_t /*nested*/, const std::string& /*answer*/) {
+              });
+          return "0";
+        },
+        [](const std::size_t /*index*/, const std::string& /*answer*/) {});
+    ADD_FAILURE() << "map() did not throw";
+  } catch (const std::runtime_error& error) {
+    // The error of a task comes back as it was thrown, and the task does not
+    // run again.
+    EXPECT_EQ(std::string_view(error.what()), "no answer");
+  }
+  std::filesystem::remove(marker);
+  // map() does not wait for the task that still ran or for its own tasks.
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(8));
+  EXPECT_TRUE(allReaped());
+}
+
+TEST(Forked, EndsATaskOnAnInterruptThatTheCallerIgnores) {
+  const auto before = std::signal(SIGINT, SIG_IGN);
+  const Budget budget(2);
+  try {
+    map(
+        1,
+        [](const std::size_t /*index*/) -> std::string {
+          static_cast<void>(std::raise(SIGINT));
+          return "not interrupted";
+        },
+        [](const std::size_t /*index*/, const std::string& /*answer*/) {});
+    ADD_FAILURE() << "map() did not throw";
+  } catch (const std::runtime_error& error) {
+    EXPECT_EQ(std::string_view(error.what()), "forked task 0 was interrupted");
+  }
+  static_cast<void>(std::signal(SIGINT, before));
+  EXPECT_TRUE(allReaped());
+}
+
+TEST(Forked, EndsTheTasksThatStillRunWhenTheCallerThrows) {
+  const Budget budget(3);
   const auto start = std::chrono::steady_clock::now();
   EXPECT_THROW(
       map(
-          2,
+          3,
           [](const std::size_t index) -> std::string {
-            if (index == 1) {
-              throw std::runtime_error("no answer");
+            if (index > 0) {
+              std::this_thread::sleep_for(std::chrono::seconds(30));
             }
-            // Still running when the other task fails for the second time.
-            std::this_thread::sleep_for(std::chrono::seconds(30));
-            return "0";
+            return "";
           },
-          [](const std::size_t /*index*/, const std::string& /*answer*/) {}),
+          [](const std::size_t /*index*/, const std::string& /*answer*/) {
+            throw std::runtime_error("stop");
+          }),
       std::runtime_error);
-  // The failure ends the task that still runs.
-  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(30));
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(20));
+  EXPECT_TRUE(allReaped());
 }
 #endif
 
