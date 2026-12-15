@@ -894,6 +894,58 @@ TEST(FinalRouter, SolvesAChainAgainThatMeetsAChainBeforeIt) {
   EXPECT_EQ(spoken.fails.front(), 0U);
 }
 
+TEST(FinalRouter, PlacesTwoNeighboringCouplersAsOneUnit) {
+  // Two resonators stand side by side, and one chain runs from the left
+  // launcher through both couplers to the right launcher. No wire runs
+  // between the two, so their couplers get options built as one unit, and
+  // every edge of the chain gets a way.
+  auto config = launcherToLauncherConfig();
+  config.rules->min_wire_spacing = 100.0;
+  config.rules->target_resonator_length = 700.0;
+  RingPlan planned;
+  planned.port("left launcher", {105.0, 1505.0}, 0.0, UnassignedRole::Launcher);
+  planned.port("first target", {1105.0, 1805.0}, 270.0,
+               UnassignedRole::Resonator);
+  planned.port("right launcher", {2895.0, 1505.0}, 180.0,
+               UnassignedRole::Launcher);
+  planned.port("second target", {1405.0, 1805.0}, 270.0,
+               UnassignedRole::Resonator);
+  planned.prepare(config, 3000.0, AssignedRole::ResonatorTarget);
+  planned.assignment.feeds.front() = {1105.0, 1105.0};
+  planned.detail.wires.push_back(
+      planned.detailWire({{1105.0, 1105.0}, {1105.0, 1805.0}}));
+  auto second = std::make_unique<ConnectionT>();
+  second->target = flatbuffers::design::PortRef(3);
+  second->target_role = AssignedRole::ResonatorTarget;
+  planned.assignment.connections.push_back(std::move(second));
+  planned.assignment.launchers.emplace_back(2);
+  planned.assignment.feeds.emplace_back(1405.0, 1105.0);
+  planned.detail.wires.push_back(
+      planned.detailWire({{1405.0, 1105.0}, {1405.0, 1805.0}}));
+  auto chain = std::make_unique<flatbuffers::artifacts::FeedlineChainT>();
+  chain->nodes = {0, 1};
+  chain->start = std::make_unique<flatbuffers::design::PortRef>(0);
+  chain->end = std::make_unique<flatbuffers::design::PortRef>(2);
+  planned.assignment.chains.push_back(std::move(chain));
+
+  Spoken spoken;
+  const auto routing = routeMini(planned, spoken.report(), config);
+
+  EXPECT_EQ(routing.couplers.size(), 2U);
+  ASSERT_EQ(routing.feedlines.size(), 3U);
+  for (const auto& edge : routing.feedlines) {
+    EXPECT_FALSE(edge->path.empty());
+  }
+  const auto merge =
+      std::ranges::find_if(spoken.lines, [](const std::string& line) {
+        return line.find("merges the couplers") != std::string::npos;
+      });
+  ASSERT_NE(merge, spoken.lines.end());
+  EXPECT_EQ(merge->find(" 0 of "), std::string::npos) << *merge;
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 0U);
+}
+
 TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
   // Length points closed over the whole target length leave the short
   // resonator of the fixture no way in the refinement. The recovery and the
