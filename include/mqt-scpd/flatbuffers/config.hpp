@@ -1584,8 +1584,9 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   /// task runs in a copy of the process forked off the state it starts from,
   /// and at most this many run together, nested tasks included. Zero takes
   /// the performance cores on macOS and, on Linux, the cores that the process
-  /// may run on; one runs every task after the other. The result does not depend on it. At most 64. On Windows the tasks
-  /// always run one after the other.
+  /// may run on; one runs every task after the other. The result does not
+  /// depend on it. At most 64. On Windows the tasks always run one after the
+  /// other.
   uint32_t threads() const {
     return GetField<uint32_t>(VT_THREADS, 0);
   }

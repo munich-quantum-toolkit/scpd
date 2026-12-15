@@ -35,6 +35,7 @@
 #include <format>
 #include <stdexcept>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <utility>
 #endif
@@ -86,6 +87,11 @@ struct Process {
 #ifndef _WIN32
 /// The most processes that a budget allows.
 constexpr std::uint32_t MAX_THREADS = 64;
+
+/// The message of the error that the last failed system call left in errno.
+[[nodiscard]] std::string lastError() {
+  return std::generic_category().message(errno);
+}
 
 /// The performance cores on macOS, the cores that the process may run on on
 /// Linux, and every core elsewhere.
@@ -206,7 +212,8 @@ launch(const std::size_t index,
        const std::vector<Running>& running) {
   std::array<int, 2> ends{-1, -1};
   if (::pipe(ends.data()) != 0) {
-    throw std::runtime_error("forked task: no pipe");
+    throw std::runtime_error(
+        std::format("forked task: no pipe ({})", lastError()));
   }
   // NOLINTNEXTLINE(cert-err33-c): a failed flush loses only buffered output.
   std::fflush(nullptr);
@@ -215,9 +222,12 @@ launch(const std::size_t index,
 #endif
   const pid_t pid = ::fork();
   if (pid < 0) {
+    const auto cause = lastError();
     ::close(ends[0]);
     ::close(ends[1]);
-    throw std::runtime_error("forked task: fork failed");
+    throw std::runtime_error(std::format(
+        "forked task: fork failed ({}); fewer threads fork fewer processes",
+        cause));
   }
   if (pid == 0) {
     // The handlers of the caller, such as those of Python, only note an
@@ -477,7 +487,8 @@ void map(const std::size_t count,
       if (errno == EINTR) {
         continue;
       }
-      throw std::runtime_error("forked task: poll failed");
+      throw std::runtime_error(
+          std::format("forked task: poll failed ({})", lastError()));
     }
     for (std::size_t at = running.size(); at-- > 0;) {
       // NOLINTNEXTLINE(misc-include-cleaner)

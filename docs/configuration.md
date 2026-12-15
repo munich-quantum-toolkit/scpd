@@ -411,22 +411,22 @@ the first, straight or with an eighth or a quarter turn, and the unit moves up
 to `coupler_shift` off the middle between the two resonators. Such a pair starts
 on plain options, and once it stands on a unit, it moves from unit to unit only.
 
-The insertion then searches every chain on its own, greedy: in up to five passes
-it weighs every option of every coupler of the chain, with the other couplers as
-they stand, and takes the cheapest. An option costs 10000 for every eighth turn
-of the feedline edges to its two neighbors, the length of the edges in router
-cells, the difference of their lengths and 20000 for a jog. A feedline edge
-keeps the clearance from the other edges of its chain, the edges of the other
-chains that have a way, the leads and pads of the couplers and the run off every
-launcher but its own. It may run across the resonators away from their leads and
-across every other wire, and it keeps out of the boxes of the meanders. A chain
-whose edges then run through the couplers, the edges or the terminal edges of a
-chain before it is searched again, for up to three rounds. Last, every resonator
-is cut back to its coupler, and every edge keeps the way the search found or is
-searched again where that way no longer fits. An edge that then finds no way
-clear of the other chains is searched once more across their edges, so two
-chains can cross where they cannot reach their waypoints otherwise. The stage
-does not count such a crossing as a failure.
+The insertion then searches every chain on its own, greedily: in up to five
+passes it weighs every option of every coupler of the chain, with the other
+couplers as they stand, and takes the cheapest. An option costs 10000 for every
+eighth turn of the feedline edges to its two neighbors, the length of the edges
+in router cells, the difference of their lengths and 20000 for a jog. A feedline
+edge keeps the clearance from the other edges of its chain, the edges of the
+other chains that have a way, the leads and pads of the couplers and the run off
+every launcher but its own. It may run across the resonators away from their
+leads and across every other wire, and it keeps out of the boxes of the
+meanders. A chain whose edges then run through the couplers, the edges or the
+terminal edges of a chain before it is searched again, for up to three rounds.
+Last, every resonator is cut back to its coupler, and every edge keeps the way
+the search found or is searched again where that way no longer fits. An edge
+that then finds no way clear of the other chains is searched once more across
+their edges, so two chains can cross where they cannot reach their waypoints
+otherwise. The stage does not count such a crossing as a failure.
 
 The insertion runs its searches in parallel, at most `threads` processes at
 once. Each chain, and each chain that a round searches again, runs in its own
@@ -442,13 +442,14 @@ searches run one after the other.
 Once the couplers are in, a resonator runs from its coupler to its qubit, and it
 is short when it misses `target_resonator_length` by more than
 `resonator_length_tolerance`. The lead or the pad of a coupler can come within
-`min_wire_spacing` of another wire, and the feedline edges cross the wires that
-run between two couplers. The feedline-constrained routing of a later phase
-draws those wires again. Until then, the wires keep their verdicts in the
-artifact, the phase reports them as `open`, and the stage counts as failures the
-wires that the pre-feedline phases leave without a usable way and the feedline
-edges without a way. A resonator that no coupler option fits keeps its way and
-gets no coupler; like a short resonator, it is no failure.
+`min_wire_spacing` of another wire, the lead can join the rest of its resonator
+at a sharp corner, and the feedline edges cross the wires that run between two
+couplers. The feedline-constrained routing of a later phase draws those wires
+again. Until then, the wires keep their verdicts in the artifact, the phase
+reports them as `open`, and the stage counts as failures the wires that the
+pre-feedline phases leave without a usable way and the feedline edges without a
+way. A resonator that no coupler option fits keeps its way and gets no coupler;
+like a short resonator, it is no failure.
 
 Final checks `min_wire_spacing` between the occupied cell centers of different
 wires on the router grid. The check uses the smaller cell dimension to convert

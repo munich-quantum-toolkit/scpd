@@ -845,21 +845,15 @@ struct Wire {
   /// The sweep and the round, one-based, in which the wire found no way at
   /// any level of the relaxation; zero for none.
   std::uint64_t relaxedOut = 0;
-  /// Whether it is an edge of a feedline chain, and whether that edge starts
-  /// or ends at a launcher.
+  /// Whether it is an edge of a feedline chain.
   bool feedline = false;
-  bool terminal = false;
   /// The coupler a resonator leaves once the feedline insertion put it in,
-  /// and the couplers at the two ends of a feedline edge, by index; NO_OWNER
-  /// where there is none.
+  /// by index; NO_OWNER where there is none.
   std::uint32_t couplerAtSource = NO_OWNER;
-  std::uint32_t couplerAtTarget = NO_OWNER;
-  /// The straight runs a feedline edge leaves its source on and arrives at
-  /// its target on, in cells: the run along the pad of a coupler, or the
-  /// straight run off a launcher. A resonator from its coupler leaves on no
-  /// run, because its lead is one.
+  /// The straight run a wire leaves its source on, in cells, where it differs
+  /// from the default of startStubOf(). A resonator from its coupler leaves on
+  /// no run, because its lead is one.
   std::optional<std::uint32_t> startStub;
-  std::uint32_t endStub = 0;
   /// The lead of a resonator off the pad of its coupler, up to the source
   /// of its search.
   Path arc;
@@ -1510,9 +1504,6 @@ public:
     bool applied = false;
     /// The way of the resonator before the insertion cut it.
     Path outerWay;
-    /// The feedline edges into and out of the coupler, by wire key.
-    std::uint32_t edgeIn = NO_OWNER;
-    std::uint32_t edgeOut = NO_OWNER;
   };
 
   /// A point of a feedline chain: a launcher, or a coupler.
@@ -2631,6 +2622,8 @@ private:
                       .minRadius = BEND_RADIUS,
                       .bendPenalty = tuning.bendPenalty});
     router.attachCorridor(&corridor);
+    // routeEdge() attaches a proximity of its own.
+    router.attachWireProximity(&proximity);
     return router.route(wire.objective, true);
   }
 
@@ -5308,18 +5301,17 @@ private:
         corridor.set(cell, true);
       }
     }
-    // Every launcher but the one the edge ends at.
-    std::uint32_t mine = NO_OWNER;
-    if (points[edge.to].fixed) {
-      mine = points[edge.to].port;
-    } else if (points[edge.from].fixed) {
-      mine = points[edge.from].port;
-    }
+    // Every launcher but those at the ends of the edge. A chain without a
+    // coupler runs from one launcher straight to the other.
+    const auto isEndOfEdge = [&](const std::uint32_t port) {
+      return (points[edge.from].fixed && points[edge.from].port == port) ||
+             (points[edge.to].fixed && points[edge.to].port == port);
+    };
     const auto launcherRun = static_cast<std::int64_t>(tuning.straightStart) +
                              tuning.edgeLauncherMargin;
     for (const auto& [port, slot] : scene.launcherCell) {
       const auto heading = scene.launcherHeading.find(port);
-      if (port == mine || heading == scene.launcherHeading.end()) {
+      if (isEndOfEdge(port) || heading == scene.launcherHeading.end()) {
         continue;
       }
       std::int64_t run = launcherRun;
@@ -6219,19 +6211,8 @@ private:
         wire.slot = static_cast<std::uint32_t>(edges.size());
         wire.feedline = true;
         wire.feasible = true;
-        wire.terminal = edge.terminal;
-        wire.startStub = couplerRunOf(points[at].coupler);
-        wire.endStub = couplerRunOf(points[at + 1].coupler);
-        wire.couplerAtSource = points[at].coupler;
-        wire.couplerAtTarget = points[at + 1].coupler;
         wire.objective.source = sourceOf(points[at]);
         wire.objective.target = targetOf(points[at + 1]);
-        if (points[at].coupler != NO_OWNER) {
-          couplers[points[at].coupler].edgeOut = edge.wire;
-        }
-        if (points[at + 1].coupler != NO_OWNER) {
-          couplers[points[at + 1].coupler].edgeIn = edge.wire;
-        }
         edgeWireOf[chain][at] = edge.wire;
         wires.push_back(std::move(wire));
         edges.push_back(edge);

@@ -709,11 +709,10 @@ TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
       [&edges](const Figure& figure) { return figure.text == edges; }));
 }
 
-TEST(FinalRouter, CountsAFeedlineEdgeWithoutAWayAsAFail) {
+TEST(FinalRouter, MergesNeighboringCouplersWithNoWireBetweenThem) {
   // At this target length both resonators of the fixture get a coupler. The
   // two couplers are neighbors of the chain with no wire between them, so the
-  // insertion tries to place them as one unit, and the edge from the second
-  // coupler to the launcher finds no way.
+  // insertion tries to place them as one unit.
   auto config = test::miniConfig();
   config.rules->target_resonator_length = 650.0;
   const auto planned = planMini(config);
@@ -729,17 +728,8 @@ TEST(FinalRouter, CountsAFeedlineEdgeWithoutAWayAsAFail) {
     EXPECT_EQ(edge.path.empty(), holds(edge, FinalVerdict::Unrouted)) << index;
     without += edge.path.empty() ? 1 : 0;
   }
-  ASSERT_GT(without, 0U);
-  // An edge without a way is a fail of the stage, and the result says how
-  // many edges have a way.
   ASSERT_EQ(spoken.fails.size(), 1U);
   EXPECT_EQ(spoken.fails.front(), without);
-  const auto edges =
-      std::format("edges {}/{}", routing.feedlines.size() - without,
-                  routing.feedlines.size());
-  EXPECT_TRUE(std::ranges::any_of(
-      spoken.results.front(),
-      [&edges](const Figure& figure) { return figure.text == edges; }));
   EXPECT_TRUE(std::ranges::any_of(spoken.lines, [](const std::string& line) {
     return line.find("merges the couplers") != std::string::npos;
   }));
@@ -765,6 +755,86 @@ TEST(FinalRouter, InsertsNoCouplerOnAResonatorThatNoOptionFits) {
             2);
   ASSERT_EQ(spoken.fails.size(), 1U);
   EXPECT_EQ(spoken.fails.front(), 0U);
+}
+
+/// The rules of the benchmark chips on a chip with two launchers and one
+/// resonator, which is too long for any coupler place. The one chain runs
+/// from the first launcher past the resonator to the second, so its feedline
+/// runs straight from launcher to launcher.
+ConfigT launcherToLauncherConfig() {
+  auto config = test::miniConfig();
+  config.rules->min_wire_spacing = 185.0;
+  config.rules->min_obstacle_spacing = 1.0;
+  config.rules->min_straight_length = 10.0;
+  config.rules->target_resonator_length = 50.0;
+  config.grid->capacity_cells_x = 25;
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  auto& params = *config.stages->final;
+  params.router_grid_snap = 10.0;
+  params.corridor_spacings = 7;
+  params.wire_proximity_penalty_norm = 0.0;
+  return config;
+}
+
+/// The chip of launcherToLauncherConfig(); with `walled`, artwork stands in
+/// front of the second launcher, so no feedline reaches it.
+RingPlan launcherToLauncherPlan(const ConfigT& config, const bool walled) {
+  RingPlan planned;
+  planned.port("launcher", {105.0, 1105.0}, 0.0, UnassignedRole::Launcher);
+  planned.port("ring target", {2105.0, 105.0}, 180.0,
+               UnassignedRole::Resonator);
+  planned.port("other launcher", {105.0, 2105.0}, 0.0,
+               UnassignedRole::Launcher);
+  if (walled) {
+    auto wall = std::make_unique<flatbuffers::geometry::PolygonT>();
+    wall->vertices = {
+        {155.0, 1855.0}, {455.0, 1855.0}, {455.0, 2355.0}, {155.0, 2355.0}};
+    planned.chip.obstacles.push_back(std::move(wall));
+  }
+  planned.prepare(config, 3000.0, AssignedRole::ResonatorTarget);
+  planned.assignment.feeds.front() = {1105.0, 105.0};
+  planned.detail.wires.push_back(
+      planned.detailWire({{1105.0, 105.0}, {2105.0, 105.0}}));
+  auto chain = std::make_unique<flatbuffers::artifacts::FeedlineChainT>();
+  chain->nodes = {0};
+  chain->start = std::make_unique<flatbuffers::design::PortRef>(0);
+  chain->end = std::make_unique<flatbuffers::design::PortRef>(2);
+  planned.assignment.chains.push_back(std::move(chain));
+  return planned;
+}
+
+TEST(FinalRouter,
+     DrawsTheFeedlineOfAChainWithoutACouplerFromLauncherToLauncher) {
+  const auto config = launcherToLauncherConfig();
+  const auto planned = launcherToLauncherPlan(config, false);
+  Spoken spoken;
+  const auto routing = routeMini(planned, spoken.report(), config);
+
+  EXPECT_TRUE(routing.couplers.empty());
+  ASSERT_EQ(routing.feedlines.size(), 1U);
+  EXPECT_FALSE(routing.feedlines.front()->path.empty());
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 0U);
+}
+
+TEST(FinalRouter, CountsAFeedlineEdgeWithoutAWayAsAFail) {
+  const auto config = launcherToLauncherConfig();
+  const auto planned = launcherToLauncherPlan(config, true);
+  Spoken spoken;
+  const auto routing = routeMini(planned, spoken.report(), config);
+
+  ASSERT_EQ(routing.feedlines.size(), 1U);
+  const auto& edge = *routing.feedlines.front();
+  EXPECT_TRUE(edge.path.empty());
+  EXPECT_TRUE(holds(edge, FinalVerdict::Unrouted));
+  // An edge without a way is a fail of the stage, and the result says how
+  // many edges have a way.
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 1U);
+  EXPECT_TRUE(
+      std::ranges::any_of(spoken.results.front(), [](const Figure& figure) {
+        return figure.text == "edges 0/1";
+      }));
 }
 
 TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
