@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <optional>
 #include <random>
@@ -157,21 +158,43 @@ TEST(Forked, RunsATaskThatDiesOnceMore) {
 }
 
 TEST(Forked, ThrowsWhenATaskDiesTwice) {
+  // A task that hands back no answer, that ends with a status of its own, and
+  // that a signal kills.
+  const std::vector<std::pair<int, std::string_view>> deaths{
+      {0, "exit status 0"}, {5, "exit status 5"}, {-SIGKILL, "signal 9"}};
+  for (const auto& [death, words] : deaths) {
+    const Budget budget(2);
+    try {
+      map(
+          2,
+          [death](const std::size_t index) -> std::string {
+            if (index == 1) {
+              if (death < 0) {
+                static_cast<void>(std::raise(-death));
+              }
+              std::_Exit(death);
+            }
+            return "0";
+          },
+          [](const std::size_t /*index*/, const std::string& /*answer*/) {});
+      ADD_FAILURE() << "map() did not throw for " << words;
+    } catch (const std::runtime_error& error) {
+      EXPECT_EQ(std::string_view(error.what()),
+                std::format("forked task 1 failed twice ({})", words));
+    }
+    EXPECT_TRUE(allReaped()) << words;
+  }
+}
+
+TEST(Forked, ThrowsWhatATaskThrowsThatIsNoException) {
   const Budget budget(2);
   try {
     map(
-        2,
-        [](const std::size_t index) -> std::string {
-          if (index == 1) {
-            std::_Exit(0);
-          }
-          return "0";
-        },
+        1, [](const std::size_t /*index*/) -> std::string { throw 1; },
         [](const std::size_t /*index*/, const std::string& /*answer*/) {});
     ADD_FAILURE() << "map() did not throw";
   } catch (const std::runtime_error& error) {
-    EXPECT_EQ(std::string_view(error.what()),
-              "forked task 1 failed twice (exit status 0)");
+    EXPECT_EQ(std::string_view(error.what()), "forked task: unknown error");
   }
   EXPECT_TRUE(allReaped());
 }
