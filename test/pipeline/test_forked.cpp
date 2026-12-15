@@ -34,6 +34,8 @@
 #include <vector>
 
 #ifndef _WIN32
+// SIGKILL is POSIX: the C++ <csignal> does not declare it.
+#include <signal.h> // NOLINT(modernize-deprecated-headers)
 #include <sys/wait.h>
 
 #include <cerrno>
