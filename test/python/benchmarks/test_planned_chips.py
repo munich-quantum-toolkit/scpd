@@ -396,7 +396,8 @@ def check_the_final(
     At the end, a resonator starts at the port of its coupler, and every feedline edge runs over
     neighboring cells. The way of a resonator that ends at its qubit is at most ``longest``, the
     target length and the tolerance. A resonator that ends at a bridge has no such bound: the wire
-    beyond the bridge carries its length.
+    beyond the bridge carries its length. No feedline edge runs over a cell of a resonator with a
+    coupler or a cell next to one.
     """
     grid = routing.grid
     assert grid is not None
@@ -446,6 +447,14 @@ def check_the_final(
         assert target is not None
         if role_name(entries(chip.ports)[target.index].role) == "resonator":
             assert wires[slot].length <= longest, "a coupler leaves its resonator too long"
+    copper = np.zeros((int(grid.height), int(grid.width)), dtype=bool)
+    for slot in couplers:
+        for point in entries(wires[slot].path):
+            copper[max(int(point.y) - 1, 0) : int(point.y) + 2, max(int(point.x) - 1, 0) : int(point.x) + 2] = True
+    for edge in feedlines:
+        assert not any(copper[point.y, point.x] for point in entries(edge.path)), (
+            "a feedline edge runs over or next to a resonator"
+        )
 
     spacing = wire_spacing / cell
     clearance = math.ceil(spacing - spacing * 1e-12)

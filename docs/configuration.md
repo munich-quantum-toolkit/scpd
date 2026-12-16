@@ -418,15 +418,16 @@ eighth turn of the feedline edges to its two neighbors, the length of the edges
 in router cells, the difference of their lengths and 20000 for a jog. A feedline
 edge keeps the clearance from the other edges of its chain, the edges of the
 other chains that have a way, the leads and pads of the couplers and the run off
-every launcher but its own. It may run across the resonators away from their
-leads and across every other wire, and it keeps out of the boxes of the
-meanders. A chain whose edges then run through the couplers, the edges or the
-terminal edges of a chain before it is searched again, for up to three rounds.
-Last, every resonator is cut back to its coupler, and every edge keeps the way
-the search found or is searched again where that way no longer fits. An edge
-that then finds no way clear of the other chains is searched once more across
-their edges, so two chains can cross where they cannot reach their waypoints
-otherwise. The stage does not count such a crossing as a failure.
+every launcher but its own. Away from their leads it may run close beside the
+resonators, but not across them, and it may run across every other wire. It
+keeps out of the boxes of the meanders. A chain whose edges then run through the
+couplers, the edges or the terminal edges of a chain before it is searched
+again, for up to three rounds. Last, every resonator is cut back to its coupler,
+and every edge keeps the way the search found or is searched again where that
+way no longer fits. An edge that then finds no way clear of the other chains is
+searched once more across their edges, so two chains can cross where they cannot
+reach their waypoints otherwise. The stage does not count such a crossing as a
+failure.
 
 The insertion runs its searches in parallel, at most `threads` processes at
 once. Each chain, and each chain that a round searches again, runs in its own

@@ -971,8 +971,13 @@ TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
     EXPECT_NE(std::ranges::find(spoken.lines, priced), spoken.lines.end())
         << priced;
   }
+  // The resonator runs across the straight run off the launcher, and a
+  // feedline edge may not run across a resonator. So the one feedline edge
+  // has no way, and it is the only fail.
+  ASSERT_EQ(routing.feedlines.size(), 1U);
+  EXPECT_TRUE(routing.feedlines.front()->path.empty());
   ASSERT_EQ(spoken.fails.size(), 1U);
-  EXPECT_EQ(spoken.fails.front(), 0U);
+  EXPECT_EQ(spoken.fails.front(), 1U);
   EXPECT_TRUE(routing.unresolved.empty());
   for (const auto& [name, wire] : wiresOf(routing)) {
     EXPECT_FALSE(wire->path.empty()) << name;
