@@ -839,6 +839,52 @@ TEST(FinalRouter, CountsAFeedlineEdgeWithoutAWayAsAFail) {
       }));
 }
 
+TEST(FinalRouter, DrawsNoFeedlineAcrossAResonatorWithoutACoupler) {
+  // The resonator runs from the right half of the chip to a ring port in the
+  // column of the launchers, between them. It gets no coupler, so the one
+  // edge of the chain runs from launcher to launcher and has to pass around
+  // the resonator.
+  const auto config = launcherToLauncherConfig();
+  RingPlan planned;
+  planned.port("launcher", {105.0, 1105.0}, 0.0, UnassignedRole::Launcher);
+  planned.port("ring target", {105.0, 1605.0}, 0.0, UnassignedRole::Resonator);
+  planned.port("other launcher", {105.0, 2105.0}, 0.0,
+               UnassignedRole::Launcher);
+  planned.prepare(config, 3000.0, AssignedRole::ResonatorTarget);
+  planned.assignment.feeds.front() = {1505.0, 1605.0};
+  planned.detail.wires.push_back(
+      planned.detailWire({{1505.0, 1605.0}, {105.0, 1605.0}}));
+  auto chain = std::make_unique<flatbuffers::artifacts::FeedlineChainT>();
+  chain->nodes = {0};
+  chain->start = std::make_unique<flatbuffers::design::PortRef>(0);
+  chain->end = std::make_unique<flatbuffers::design::PortRef>(2);
+  planned.assignment.chains.push_back(std::move(chain));
+  Spoken spoken;
+  const auto routing = routeMini(planned, spoken.report(), config);
+
+  EXPECT_TRUE(routing.couplers.empty());
+  ASSERT_EQ(routing.wires.size(), 1U);
+  ASSERT_EQ(routing.feedlines.size(), 1U);
+  const auto& resonator = routing.wires.front()->path;
+  const auto& edge = routing.feedlines.front()->path;
+  ASSERT_FALSE(resonator.empty());
+  ASSERT_FALSE(edge.empty());
+  // The ways lie on the router grid. The edge keeps two cells, the width of
+  // the copper of a resonator, off every cell of the resonator.
+  for (const auto& p : edge) {
+    for (const auto& q : resonator) {
+      ASSERT_GT(std::hypot(static_cast<double>(p.x()) - q.x(),
+                           static_cast<double>(p.y()) - q.y()),
+                2.0)
+          << "the edge at (" << p.x() << ", " << p.y()
+          << ") runs across the resonator at (" << q.x() << ", " << q.y()
+          << ")";
+    }
+  }
+  ASSERT_EQ(spoken.fails.size(), 1U);
+  EXPECT_EQ(spoken.fails.front(), 0U);
+}
+
 TEST(FinalRouter, SolvesAChainAgainThatMeetsAChainBeforeIt) {
   // Two chains of one resonator each cross the chip, one from left to right
   // and one from bottom to top, so the second meets the first. The second is

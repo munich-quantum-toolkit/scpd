@@ -60,7 +60,7 @@ A run writes one artifact per step into its directory, in this order:
 | assign   | `03-assign.fb`   | Assigns the ring ports to launchers and feedline chains                                    |
 | corridor | `04-corridor.fb` | Routes every connection through the partitions                                             |
 | detail   | `05-detail.fb`   | Draws every wire on the detail grid and checks clearance between routed cells              |
-| final    | `06-final.fb`    | Draws every wire with its bends on the router grid, with a meander in every resonator      |
+| final    | `06-final.fb`    | Draws every wire on the router grid, a coupler on every resonator and the feedline edges   |
 
 Global determines which bridge ports join the outer ring. Assignment uses that
 ring. The run saves its inputs as `config.toml` and `00-chip.json`. Check those

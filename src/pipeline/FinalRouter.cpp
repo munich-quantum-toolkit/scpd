@@ -854,9 +854,6 @@ struct Wire {
   /// from the default of startStubOf(). A resonator from its coupler leaves on
   /// no run, because its lead is one.
   std::optional<std::uint32_t> startStub;
-  /// The lead of a resonator off the pad of its coupler, up to the source
-  /// of its search.
-  Path arc;
 };
 
 /// What one pass of the driver does.
@@ -1460,7 +1457,8 @@ public:
   /// `anchor`, a corner of its near edge, turns a quarter onto the coupler's
   /// orientation in its lead, `arc`, and joins what is left of its old way
   /// at the end of the lead, `arcEnd`. With a jog, the lead makes a second
-  /// quarter turn and a straight of `secondStraight` cells first.
+  /// quarter turn and a straight as long as `secondStraight` axial cells
+  /// first.
   struct CouplerOption {
     Heading orientation = 0;
     /// The heading the lead takes after its first quarter turn, a quarter
@@ -1526,10 +1524,13 @@ public:
     bool terminal = false;
   };
 
+  /// The coupler of every resonator that the feedline insertion put one on.
   [[nodiscard]] const std::vector<Coupler>& couplerList() const {
     return couplers;
   }
+  /// The feedline edges of every chain, in chain order.
   [[nodiscard]] const std::vector<Edge>& edgeList() const { return edges; }
+  /// The waypoints of every feedline chain: launcher, couplers, launcher.
   [[nodiscard]] const std::vector<std::vector<Waypoint>>& chainList() const {
     return chains;
   }
@@ -4042,9 +4043,10 @@ private:
           routing::buildDogleg(*primitives, portHeading, turnSign,
                                leadStraightOn(option.couplerOrientation));
       if (ask.secondStraight > 0) {
-        jog = routing::buildDogleg(*primitives, leadTurn.tip.heading,
-                                   ask.secondReverse ? -turnSign : turnSign,
-                                   ask.secondStraight);
+        jog = routing::buildDogleg(
+            *primitives, leadTurn.tip.heading,
+            ask.secondReverse ? -turnSign : turnSign,
+            cellsOn(ask.secondStraight, option.couplerOrientation));
       }
     } catch (const std::logic_error&) {
       return refuse("the primitives hold no quarter turn for the lead");
@@ -4466,28 +4468,25 @@ private:
     return options;
   }
 
-  /// The lead a resonator keeps of its option, and where its search starts:
-  /// the lead without the lead margin, and with a jog the first quarter turn
-  /// and its straight alone.
-  struct Lead {
-    Path arc;
-    PathPoint source;
-  };
-  [[nodiscard]] Lead leadOf(const CouplerOption& option) const {
-    Lead out{.arc = option.arc, .source = option.arcEnd};
-    if (option.secondStraight > 0 && option.firstLead < option.arc.size()) {
-      out.source = option.arc[option.firstLead];
-      out.source.heading = option.couplerOrientation;
-      out.arc.resize(option.firstLead);
+  /// Where the search of a resonator starts once it stands on an option: at
+  /// the end of its lead without the lead margin, and with a jog at the end
+  /// of the first quarter turn and its straight.
+  [[nodiscard]] PathPoint sourceOf(const CouplerOption& option) const {
+    auto source = option.arcEnd;
+    auto kept = option.arc.size();
+    if (option.secondStraight > 0 && option.firstLead < kept) {
+      source = option.arc[option.firstLead];
+      source.heading = option.couplerOrientation;
+      kept = option.firstLead;
     }
-    if (out.arc.size() > tuning.couplerLeadMargin + 1) {
-      out.arc.resize(out.arc.size() - tuning.couplerLeadMargin);
-      out.source = {.x = out.arc.back().x,
-                    .y = out.arc.back().y,
-                    .heading = out.source.heading,
-                    .primitive = out.arc.back().primitive};
+    if (kept > tuning.couplerLeadMargin + 1) {
+      const auto& end = option.arc[kept - tuning.couplerLeadMargin - 1];
+      source = {.x = end.x,
+                .y = end.y,
+                .heading = source.heading,
+                .primitive = end.primitive};
     }
-    return out;
+    return source;
   }
 
   /// Puts an option of a coupler in place: the resonator is cut back to the
@@ -4505,9 +4504,7 @@ private:
     coupler.chosen = option;
     const auto& chosen = coupler.options[option];
     lift(wire);
-    auto kept = leadOf(chosen);
-    wire.arc = std::move(kept.arc);
-    wire.objective.source = kept.source;
+    wire.objective.source = sourceOf(chosen);
     wire.startStub = 0U;
     wire.fixed.clear();
     wire.couplerAtSource = index;
@@ -5059,7 +5056,8 @@ private:
 
   /// The room that every chain but one takes from the edges, as one grid:
   /// the lead of each coupler with the clearance, the copper of its
-  /// resonator beyond the lead, and its pad, as the coupler stands, and each
+  /// resonator beyond the lead, and its pad, as the coupler stands, the
+  /// copper of each resonator without a coupler, and each
   /// edge that has a way, with the clearance. The run into the target port of
   /// every wire of the ring and of the inner circuit holds the clearance too.
   /// While one chain is searched only its own couplers and edges move, so the
@@ -5107,6 +5105,14 @@ private:
       for (const auto cell : option.body) {
         foreignRoom.set(cell, true);
       }
+    }
+    for (const auto& wire : wires) {
+      if (!wire.resonator || !wire.feasible || !wire.drawn || wire.inner ||
+          couplerOfWire.contains(wire.key)) {
+        continue;
+      }
+      alongDisc(scene.router, wire.way, stencilFor(RESONATOR_COPPER),
+                closeCopper);
     }
     for (std::uint32_t other = 0; other < chains.size(); ++other) {
       if (other == chain || !fenceForeignEdges) {
@@ -5764,6 +5770,8 @@ private:
     return out;
   }
 
+  /// Writes what one run of the greedy search found, for the process that
+  /// waits on the run.
   static void putGreedyCost(forked::Writer& out, const GreedyCost& cost) {
     out.put(cost.cost);
     out.put(static_cast<std::uint64_t>(cost.firstEdge));
@@ -5774,6 +5782,7 @@ private:
     out.put(cost.lost);
   }
 
+  /// Reads what putGreedyCost() wrote.
   [[nodiscard]] static GreedyCost getGreedyCost(forked::Reader& in) {
     GreedyCost cost;
     cost.cost = in.get<std::uint64_t>();
@@ -5914,6 +5923,7 @@ private:
     std::vector<Path> ways;
   };
 
+  /// What the greedy search made of a chain, as the chain stands now.
   [[nodiscard]] ChainAnswer answerOf(const std::uint32_t chain) const {
     ChainAnswer answer;
     for (const auto& point : chains[chain]) {
@@ -5923,6 +5933,7 @@ private:
     return answer;
   }
 
+  /// Writes the answer for one chain, for the process that waits on it.
   static void putAnswer(forked::Writer& out, const ChainAnswer& answer) {
     out.put(answer.chosen);
     out.put(static_cast<std::uint64_t>(answer.ways.size()));
@@ -5931,6 +5942,7 @@ private:
     }
   }
 
+  /// Reads what putAnswer() wrote.
   [[nodiscard]] static ChainAnswer getAnswer(forked::Reader& in) {
     ChainAnswer answer;
     answer.chosen = in.vector<std::size_t>();
