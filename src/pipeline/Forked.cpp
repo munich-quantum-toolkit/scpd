@@ -30,6 +30,8 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <format>
@@ -191,6 +193,8 @@ struct Running {
   int fd = -1;
   std::size_t index = 0;
   bool token = false;
+  /// Whether this task has already failed once.
+  bool retried = false;
   std::string bytes;
 };
 
@@ -210,6 +214,12 @@ void hand(std::string answer, const std::uint32_t mark) {
 launch(const std::size_t index,
        const std::function<std::string(std::size_t)>& work,
        const std::vector<Running>& running) {
+  // Do not let a concurrent launch inherit the write end of this pipe. It
+  // would keep the caller waiting for EOF after its own task had exited.
+  std::unique_lock lock(budgetMutex(), std::defer_lock);
+  if (process().depth == 0) {
+    lock.lock();
+  }
   std::array<int, 2> ends{-1, -1};
   if (::pipe(ends.data()) != 0) {
     throw std::runtime_error(
@@ -233,9 +243,14 @@ launch(const std::size_t index,
     // The handlers of the caller, such as those of Python, only note an
     // interrupt for the caller to act on. A task ends on it instead.
     // NOLINTBEGIN(cert-err33-c): the default action cannot be refused.
-    ::signal(SIGINT, SIG_DFL);
-    ::signal(SIGTERM, SIG_DFL);
+    std::signal(SIGINT, SIG_DFL);
+    std::signal(SIGTERM, SIG_DFL);
     // NOLINTEND(cert-err33-c)
+    sigset_t signals{};
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGINT);
+    sigaddset(&signals, SIGTERM);
+    ::sigprocmask(SIG_UNBLOCK, &signals, nullptr);
 #ifdef __linux__
     // A task whose caller dies ends too.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): prctl is variadic.
@@ -332,24 +347,10 @@ enum class Ended : std::uint8_t {
 
 // NOLINTEND(misc-include-cleaner)
 
-/// Reads the pipe of a task to its end and reaps the task.
-[[nodiscard]] int drain(Running& child) {
-  std::string chunk(CHUNK, '\0');
-  while (true) {
-    const auto got = ::read(child.fd, chunk.data(), chunk.size());
-    if (got > 0) {
-      child.bytes.append(chunk.data(), static_cast<std::size_t>(got));
-      continue;
-    }
-    if (got < 0 && errno == EINTR) {
-      continue;
-    }
-    break;
-  }
-  ::close(child.fd);
-  child.fd = -1;
+/// Reaps a task after its pipe closes.
+[[nodiscard]] int reap(const pid_t pid) {
   int status = 0;
-  while (::waitpid(child.pid, &status, 0) < 0 && errno == EINTR) {
+  while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
   }
   return status;
 }
@@ -359,24 +360,59 @@ enum class Ended : std::uint8_t {
 /// Their answers are of no use, so it does not read them.
 class Survivors {
 public:
-  explicit Survivors(const std::vector<Running>& tasks) : running(tasks) {}
+  explicit Survivors(const std::vector<Running>& tasks) : running(tasks) {
+    if (process().depth != 0) {
+      // A task running a nested map must reap its own children before
+      // exiting. Do not change the signal handlers of the host process.
+      interrupt = 0;
+      static_cast<void>(std::signal(SIGINT, requestStop));
+      static_cast<void>(std::signal(SIGTERM, requestStop));
+    }
+  }
   Survivors(const Survivors&) = delete;
   Survivors& operator=(const Survivors&) = delete;
   Survivors(Survivors&&) = delete;
   Survivors& operator=(Survivors&&) = delete;
   ~Survivors() {
     for (const auto& child : running) {
-      ::kill(child.pid, SIGKILL);
+      ::kill(child.pid, SIGTERM);
       ::close(child.fd);
-      while (::waitpid(child.pid, nullptr, 0) < 0 && errno == EINTR) {
+    }
+    for (const auto& child : running) {
+      // A task can still have the caller's signal handlers just after fork.
+      // Bound the wait in case it missed the request to stop.
+      for (int attempt = 0;; ++attempt) {
+        // NOLINTNEXTLINE(misc-include-cleaner)
+        const auto result = ::waitpid(child.pid, nullptr, WNOHANG);
+        if (result > 0 || (result < 0 && errno != EINTR)) {
+          break;
+        }
+        if (attempt == 100) {
+          ::kill(child.pid, SIGKILL);
+          static_cast<void>(reap(child.pid));
+          break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
       }
       if (child.token) {
         giveToken();
       }
     }
+    if (process().depth != 0) {
+      static_cast<void>(std::signal(SIGINT, SIG_DFL));
+      static_cast<void>(std::signal(SIGTERM, SIG_DFL));
+      if (interrupt != 0) {
+        static_cast<void>(std::raise(interrupt));
+      }
+    }
   }
 
+  /// Whether a nested map must stop and reap its tasks.
+  [[nodiscard]] static bool stopping() { return interrupt != 0; }
+
 private:
+  static void requestStop(const int signal) { interrupt = signal; }
+  static inline volatile std::sig_atomic_t interrupt = 0;
   const std::vector<Running>& running;
 };
 #endif
@@ -453,24 +489,33 @@ void map(const std::size_t count,
   std::vector<std::string> answers(count);
   std::vector<char> answered(count, 0);
   std::vector<Running> running;
+  running.reserve(std::min(count, static_cast<std::size_t>(MAX_THREADS)));
   const Survivors survivors(running);
   std::size_t next = 0;
   std::size_t told = 0;
   std::string chunk(CHUNK, '\0');
-  while (true) {
-    while (next < count) {
-      bool token = false;
-      if (!running.empty()) {
-        if (!takeToken()) {
-          break;
-        }
-        token = true;
+  const auto start = [&](const std::size_t index, const bool token,
+                         const bool retried) {
+    try {
+      running.push_back(launch(index, work, running));
+      running.back().token = token;
+      running.back().retried = retried;
+    } catch (...) {
+      if (token) {
+        giveToken();
       }
-      auto child = launch(next++, work, running);
-      child.token = token;
-      running.push_back(std::move(child));
+      throw;
     }
-    if (running.empty()) {
+  };
+  while (!Survivors::stopping()) {
+    while (next < count && !Survivors::stopping()) {
+      const bool token = !running.empty();
+      if (token && !takeToken()) {
+        break;
+      }
+      start(next++, token, false);
+    }
+    if (running.empty() || Survivors::stopping()) {
       break;
     }
     // glibc declares poll() and its types and flags in headers that <poll.h>
@@ -482,13 +527,18 @@ void map(const std::size_t count,
       // NOLINTNEXTLINE(misc-include-cleaner)
       polls.push_back({.fd = child.fd, .events = POLLIN, .revents = 0});
     }
+    // A stop request can arrive just before poll() starts.
+    const int timeout = process().depth == 0 ? -1 : 100;
     // NOLINTNEXTLINE(misc-include-cleaner)
-    if (::poll(polls.data(), static_cast<nfds_t>(polls.size()), -1) < 0) {
+    if (::poll(polls.data(), static_cast<nfds_t>(polls.size()), timeout) < 0) {
       if (errno == EINTR) {
         continue;
       }
       throw std::runtime_error(
           std::format("forked task: poll failed ({})", lastError()));
+    }
+    if (Survivors::stopping()) {
+      break;
     }
     for (std::size_t at = running.size(); at-- > 0;) {
       // NOLINTNEXTLINE(misc-include-cleaner)
@@ -506,15 +556,14 @@ void map(const std::size_t count,
       }
       auto ended = std::move(child);
       running.erase(running.begin() + static_cast<std::ptrdiff_t>(at));
-      auto status = drain(ended);
-      auto how = endOf(ended.bytes, status);
-      if (how == Ended::Broken) {
-        // A task that died runs once more, under its token, while the caller
-        // waits for it.
-        auto retry = launch(ended.index, work, running);
-        status = drain(retry);
-        how = endOf(retry.bytes, status);
-        ended.bytes = std::move(retry.bytes);
+      ::close(ended.fd);
+      const auto status = reap(ended.pid);
+      const auto how = endOf(ended.bytes, status);
+      if (how == Ended::Broken && !ended.retried) {
+        // Keep polling the other tasks and checking for interrupts during
+        // the retry. It holds the same token as the failed task.
+        start(ended.index, ended.token, true);
+        continue;
       }
       if (ended.token) {
         giveToken();
