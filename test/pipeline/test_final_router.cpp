@@ -544,6 +544,13 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
           router.toLayout(wire.path.back().x(), wire.path.back().y());
       const auto total = wire.length + std::hypot(end.x() - port.center.x(),
                                                   end.y() - port.center.y());
+      if (std::ranges::any_of(routing.couplers, [index](const auto& coupler) {
+            return coupler->connection.index() == index;
+          })) {
+        const auto least = config.rules->target_resonator_length *
+                           (1.0 - FinalParamsT{}.coupler_max_shortfall);
+        EXPECT_GE(total, least - 1e-6) << "wire " << index;
+      }
       // Once the couplers are in, a resonator is short when it misses the
       // target length by more than the tolerance of the design rule.
       if (holds(wire, FinalVerdict::Short)) {
@@ -631,6 +638,7 @@ TEST(FinalRouter, WritesAnArtifactThatPassesValidation) {
   artifact.output.Set(routeMini(planned));
 
   EXPECT_TRUE(io::validate(artifact).empty());
+  EXPECT_TRUE(io::validate(artifact, planned.chip).empty());
 }
 
 TEST(FinalRouter, GivesTheSameAnswerTwice) {
@@ -819,24 +827,55 @@ TEST(FinalRouter,
   EXPECT_EQ(spoken.fails.front(), 0U);
 }
 
-TEST(FinalRouter, CountsAFeedlineEdgeWithoutAWayAsAFail) {
+TEST(FinalRouter, RejectsInvalidFeedlineEndpointsAndRingNodes) {
   const auto config = launcherToLauncherConfig();
-  const auto planned = launcherToLauncherPlan(config, true);
-  Spoken spoken;
-  const auto routing = routeMini(planned, spoken.report(), config);
+  auto planned = launcherToLauncherPlan(config, false);
+  planned.assignment.chains.front()->end =
+      std::make_unique<flatbuffers::design::PortRef>(1);
+  EXPECT_THROW(static_cast<void>(routeMini(planned, {}, config)),
+               std::invalid_argument);
+  planned.assignment.chains.front()->end.reset();
+  planned.assignment.chains.front()->nodes = {1};
+  EXPECT_THROW(static_cast<void>(routeMini(planned, {}, config)),
+               std::invalid_argument);
+}
 
-  ASSERT_EQ(routing.feedlines.size(), 1U);
-  const auto& edge = *routing.feedlines.front();
-  EXPECT_TRUE(edge.path.empty());
-  EXPECT_TRUE(holds(edge, FinalVerdict::Unrouted));
-  // An edge without a way is a fail of the stage, and the result says how
-  // many edges have a way.
-  ASSERT_EQ(spoken.fails.size(), 1U);
-  EXPECT_EQ(spoken.fails.front(), 1U);
-  EXPECT_TRUE(
-      std::ranges::any_of(spoken.results.front(), [](const Figure& figure) {
-        return figure.text == "edges 0/1";
+TEST(FinalRouter, RefusesAnExcessiveCouplerShift) {
+  auto config = launcherToLauncherConfig();
+  auto planned = launcherToLauncherPlan(config, false);
+  planned.port("distant launcher", {100005.0, 1105.0}, 180.0,
+               UnassignedRole::Launcher);
+  config.grid->capacity_cells_x = 500;
+  config.stages->final->coupler_shift = 90000.0;
+  EXPECT_TRUE(std::ranges::any_of(
+      finalProblems(planned.chip, config), [](const auto& issue) {
+        return issue.find("coupler_shift") != std::string::npos;
       }));
+}
+
+TEST(FinalRouter, CountsAFeedlineEdgeWithoutAWayAsAFail) {
+  // The wall blocks the end of a short stub and the middle of a long one.
+  for (const double length : {10.0, 500.0}) {
+    SCOPED_TRACE(length);
+    auto config = launcherToLauncherConfig();
+    config.rules->min_straight_length = length;
+    const auto planned = launcherToLauncherPlan(config, true);
+    Spoken spoken;
+    const auto routing = routeMini(planned, spoken.report(), config);
+
+    ASSERT_EQ(routing.feedlines.size(), 1U);
+    const auto& edge = *routing.feedlines.front();
+    EXPECT_TRUE(edge.path.empty());
+    EXPECT_TRUE(holds(edge, FinalVerdict::Unrouted));
+    // An edge without a way is a fail of the stage, and the result says how
+    // many edges have a way.
+    ASSERT_EQ(spoken.fails.size(), 1U);
+    EXPECT_EQ(spoken.fails.front(), 1U);
+    EXPECT_TRUE(
+        std::ranges::any_of(spoken.results.front(), [](const Figure& figure) {
+          return figure.text == "edges 0/1";
+        }));
+  }
 }
 
 TEST(FinalRouter, DrawsNoFeedlineAcrossAResonatorWithoutACoupler) {
@@ -859,30 +898,46 @@ TEST(FinalRouter, DrawsNoFeedlineAcrossAResonatorWithoutACoupler) {
   chain->start = std::make_unique<flatbuffers::design::PortRef>(0);
   chain->end = std::make_unique<flatbuffers::design::PortRef>(2);
   planned.assignment.chains.push_back(std::move(chain));
-  Spoken spoken;
-  const auto routing = routeMini(planned, spoken.report(), config);
-
-  EXPECT_TRUE(routing.couplers.empty());
-  ASSERT_EQ(routing.wires.size(), 1U);
-  ASSERT_EQ(routing.feedlines.size(), 1U);
-  const auto& resonator = routing.wires.front()->path;
-  const auto& edge = routing.feedlines.front()->path;
-  ASSERT_FALSE(resonator.empty());
-  ASSERT_FALSE(edge.empty());
-  // The ways lie on the router grid. The edge keeps two cells, the width of
-  // the copper of a resonator, off every cell of the resonator.
-  for (const auto& p : edge) {
-    for (const auto& q : resonator) {
-      ASSERT_GT(std::hypot(static_cast<double>(p.x()) - q.x(),
-                           static_cast<double>(p.y()) - q.y()),
-                2.0)
-          << "the edge at (" << p.x() << ", " << p.y()
-          << ") runs across the resonator at (" << q.x() << ", " << q.y()
-          << ")";
+  const auto check = [&](const RingPlan& plan, bool inner) {
+    Spoken spoken;
+    const auto routing = routeMini(plan, spoken.report(), config);
+    EXPECT_TRUE(routing.couplers.empty());
+    const auto& wires = inner ? routing.inner : routing.wires;
+    ASSERT_EQ(wires.size(), 1U);
+    ASSERT_EQ(routing.feedlines.size(), 1U);
+    const auto& resonator = wires.front()->path;
+    const auto& edge = routing.feedlines.front()->path;
+    ASSERT_FALSE(resonator.empty());
+    ASSERT_FALSE(edge.empty());
+    // The ways lie on the router grid. The edge keeps two cells, the width of
+    // the copper of a resonator, off every cell of the resonator.
+    for (const auto& p : edge) {
+      for (const auto& q : resonator) {
+        ASSERT_GT(std::hypot(static_cast<double>(p.x()) - q.x(),
+                             static_cast<double>(p.y()) - q.y()),
+                  2.0)
+            << "the edge at (" << p.x() << ", " << p.y()
+            << ") runs across the resonator at (" << q.x() << ", " << q.y()
+            << ")";
+      }
     }
-  }
-  ASSERT_EQ(spoken.fails.size(), 1U);
-  EXPECT_EQ(spoken.fails.front(), 0U);
+    ASSERT_EQ(spoken.fails.size(), 1U);
+    EXPECT_EQ(spoken.fails.front(), 0U);
+  };
+  check(planned, false);
+
+  // The segment beyond a bridge also carries resonator copper.
+  auto bridged = launcherToLauncherPlan(config, false);
+  bridged.port("inner source", {1505.0, 1605.0}, 180.0,
+               UnassignedRole::BridgePair);
+  bridged.port("inner target", {105.0, 1605.0}, 0.0, UnassignedRole::Resonator);
+  auto inner = std::make_unique<ConnectionT>();
+  inner->source = std::make_unique<flatbuffers::design::PortRef>(3);
+  inner->target = flatbuffers::design::PortRef(4);
+  bridged.global.connections.push_back(std::move(inner));
+  bridged.detail.inner.push_back(
+      bridged.detailWire({{1505.0, 1605.0}, {105.0, 1605.0}}));
+  check(bridged, true);
 }
 
 TEST(FinalRouter, SolvesAChainAgainThatMeetsAChainBeforeIt) {
@@ -982,6 +1037,17 @@ TEST(FinalRouter, PlacesTwoNeighboringCouplersAsOneUnit) {
   for (const auto& edge : routing.feedlines) {
     EXPECT_FALSE(edge->path.empty());
   }
+  // Each pair of edges meets on the far side of the coupler pad.
+  for (std::size_t i = 1; i < routing.feedlines.size(); ++i) {
+    const auto& before = *routing.feedlines[i - 1];
+    const auto& after = *routing.feedlines[i];
+    ASSERT_FALSE(before.path.empty());
+    ASSERT_FALSE(after.path.empty());
+    EXPECT_EQ(before.path.back(), after.path.front());
+    ASSERT_FALSE(before.samples.empty());
+    ASSERT_FALSE(after.samples.empty());
+    EXPECT_EQ(before.samples.back(), after.samples.front());
+  }
   const auto merge =
       std::ranges::find_if(spoken.lines, [](const std::string& line) {
         return line.find("merges the couplers") != std::string::npos;
@@ -990,6 +1056,26 @@ TEST(FinalRouter, PlacesTwoNeighboringCouplersAsOneUnit) {
   EXPECT_EQ(merge->find(" 0 of "), std::string::npos) << *merge;
   ASSERT_EQ(spoken.fails.size(), 1U);
   EXPECT_EQ(spoken.fails.front(), 0U);
+
+  // The same pair in the opposite ring order has a conventional wire
+  // between its resonators. Only the assigned direction counts.
+  planned.port("plain target", {2105.0, 305.0}, 180.0,
+               UnassignedRole::Conventional);
+  auto plain = std::make_unique<ConnectionT>();
+  plain->target = flatbuffers::design::PortRef(4);
+  plain->target_role = AssignedRole::ConventionalTarget;
+  planned.assignment.connections.push_back(std::move(plain));
+  planned.assignment.launchers.emplace_back(0);
+  planned.assignment.feeds.emplace_back(305.0, 305.0);
+  planned.detail.wires.push_back(
+      planned.detailWire({{305.0, 305.0}, {2105.0, 305.0}}));
+  planned.assignment.chains.front()->nodes = {1, 0};
+  Spoken reverse;
+  const auto separate = routeMini(planned, reverse.report(), config);
+  ASSERT_EQ(separate.couplers.size(), 2U);
+  EXPECT_TRUE(std::ranges::none_of(reverse.lines, [](const auto& line) {
+    return line.find("merges the couplers") != std::string::npos;
+  }));
 }
 
 TEST(FinalRouter, RecoversTheWiresThatTheClosedLengthPointsLeaveWithoutAWay) {
@@ -1131,6 +1217,7 @@ TEST(FinalRouter, LeavesAWireWithoutADetailPathUnroutedAndDrawsTheOthers) {
   artifact.producer = "test";
   artifact.output.Set(std::move(routing));
   EXPECT_TRUE(io::validate(artifact).empty());
+  EXPECT_TRUE(io::validate(artifact, planned.chip).empty());
 }
 
 TEST(FinalRouter, ReleasesNoNeighborWithTheRelaxationTurnedOff) {
@@ -1166,6 +1253,8 @@ TEST(FinalRouter, LeavesTheGridOpenWhenTheLaunchersStandOnOneRow) {
       port->role = flatbuffers::design::UnassignedRole::Unset;
     }
   }
+  // This fixture no longer has the launchers of the original chain.
+  planned.assignment.chains.clear();
   const auto routing = routeMini(planned);
 
   for (const auto& [name, wire] : wiresOf(routing)) {

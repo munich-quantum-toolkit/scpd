@@ -320,7 +320,9 @@ penalty that comes to more than its limit on the router grid of the chip, and a
 units, this limit allows a `max_relaxation` of at most 33. They also reject an
 `obstacle_penalty_reach`, `length_point_clearance`, `coupler_length`,
 `coupler_height`, `coupler_shift` or `coupler_jog` that spans more router cells
-than the width plus the height of the router grid.
+than the width plus the height of the router grid. The search for a merged pair
+checks every second cell along each axis within `coupler_shift`. The estimated
+number of offsets must not exceed 16 million.
 
 The router grid holds the obstacle spacing as a closed band around the artwork,
 and an approach band one wire spacing wide in front of every routable port, as
@@ -406,10 +408,10 @@ length and `resonator_length_tolerance`, or shorter than the target length by
 more than `coupler_max_shortfall`. It is also refused when its pad, its lead or
 the run of the feedline along the pad meets the artwork or the approach of a
 port. Two neighbors of a chain that no plain wire runs between get options built
-as one unit: the second pad lies on the end of a link of the straight start off
-the first, straight or with an eighth or a quarter turn, and the unit moves up
-to `coupler_shift` off the middle between the two resonators. Such a pair starts
-on plain options, and once it stands on a unit, it moves from unit to unit only.
+as one unit. The link reserves a straight run at each pad and can turn by an
+eighth or a quarter between them. The pair can move up to `coupler_shift` from
+the midpoint between the two resonators. Such a pair starts on plain options,
+and once it stands on a unit, it moves from unit to unit only.
 
 The insertion then searches every chain on its own, greedily: in up to five
 passes it weighs every option of every coupler of the chain, with the other
@@ -428,6 +430,11 @@ way no longer fits. An edge that then finds no way clear of the other chains is
 searched once more across their edges, so two chains can cross where they cannot
 reach their waypoints otherwise. The stage does not count such a crossing as a
 failure.
+
+In the Final artifact, the incoming edge includes the straight segment along the
+far side of the coupler pad. If the chain starts at a termination, its first
+edge includes the segment along the first pad. Consecutive routed edges share an
+endpoint.
 
 The insertion runs its searches in parallel, at most `threads` processes at
 once. Each chain, and each chain that a round searches again, runs in its own
