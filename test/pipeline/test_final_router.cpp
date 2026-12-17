@@ -1137,7 +1137,11 @@ TEST(FinalRouter, PricesTheOppositeWireOnlyOnce) {
   // leaves the same resonator on both sides of the second wire.
   ring.feeds[2] = {200.0, 200.0};
   planned.detail.wires[2]->path.clear();
+  // Both shortened rings keep only the first resonator of the chain.
+  ASSERT_EQ(ring.chains.size(), 1U);
+  ring.chains.front()->nodes = {0};
   const auto route = [&](const std::size_t size) {
+    ring.ring.resize(size);
     ring.connections.resize(size);
     ring.launchers.resize(size);
     ring.feeds.resize(size);
