@@ -435,11 +435,13 @@ public:
    * @brief Builds the crossing constraints of routeOrthogonal() from routed
    * feedlines.
    *
-   * The cells within @p expandRadius of a straight run remember the heading
-   * of the run, so a straight step may cross them at a right angle only. The
-   * cells within one cell of a turn, or of the first and last ten cells of a
-   * feedline, may not be entered at all. A turn may not touch any of these
-   * cells. CrossingConstraints describes the rules.
+   * The cells within the distance @p expandRadius of a straight run remember
+   * the heading of the run, so a straight step may cross them at a right
+   * angle only. The cells within one cell of a turn, or of the first and
+   * last ten cells of a feedline, may not be entered at all. In the curve
+   * band of a straight run, a turn may also bring a wire toward the right
+   * angle to the run.
+   * CrossingConstraints describes the rules.
    *
    * The function builds the new constraints before it releases the previous
    * ones, so it holds both for the time of the call.
@@ -447,15 +449,17 @@ public:
    * @param feedlines The routed feedlines.
    * @param skip One flag per feedline. The function leaves out a feedline
    * whose flag is set. A feedline beyond the end of @p skip counts.
-   * @param expandRadius The distance in cells, along each axis, up to which a
-   * straight run constrains the cells around it.
+   * @param expandRadius The distance in cells up to which a straight run
+   * constrains the cells around it.
+   * @param curveBand The width in cells of the curve band at the outer edge
+   * of the zone of a straight run. Zero, the default, sets no band.
    * @post The new constraints replace the previous ones.
    * @throws std::bad_alloc If the memory runs out. The previous constraints
    * then stay as they were.
    */
   void buildOrthogonalConstraints(const std::vector<Path>& feedlines,
                                   const std::vector<bool>& skip,
-                                  int expandRadius = 10);
+                                  int expandRadius = 10, int curveBand = 0);
 
   /**
    * @brief Removes every crossing constraint.
@@ -528,16 +532,12 @@ public:
   /**
    * @brief Tests whether a straight step may enter a cell under a heading.
    *
-   * This is the test that routeOrthogonal() runs, with the heading of the
-   * step, on each cell that a straight step of the search or of a straight
-   * stub enters. It runs the test on the source too, with the heading of the
-   * source, as if a straight step entered the source.
-   * turnAllowedOrthogonal() is the test of a turn. A check of a routed path
-   * asks the same questions: this test for the first cell of the path with
-   * its own heading and for each cell that a straight step enters, and
-   * turnAllowedOrthogonal() for each cell of a turn, from the start of its
-   * arc to its end. decodePath() gives the origin, endpoint, and occupancy
-   * span of each turn, including a turn at the source-stub boundary.
+   * This is the first test that routeOrthogonal() runs on each constrained
+   * cell that a move enters, with the heading the move starts on.
+   * turnAllowedOrthogonal(uint32_t, uint32_t, Heading, Heading) is the second
+   * test, for a turn in the curve band. A check of a routed path asks the
+   * same questions of each cell that the path enters after its first.
+   * decodePath() gives the origin, endpoint, and occupancy span of each turn.
    *
    * The single-crossing rule exists only while routeOrthogonal() runs, so
    * outside a search the test reads the exemption and the crossing
@@ -553,21 +553,39 @@ public:
                                                Heading heading) const;
 
   /**
-   * @brief Tests whether a turn may touch a cell.
+   * @brief Tests whether every turn may touch a cell.
    *
-   * This is the test that the orthogonal search runs on every cell of a
-   * turn: the cell the turn starts on, every cell it sweeps, and its end. The
-   * heading of an arc changes along it, so a turn passes only a cell that no
-   * crossing rule constrains, or an exempt cell. Outside a search, the test
-   * reads the exemption and the crossing constraints only, as
+   * The heading of an arc changes along it, so every turn passes only a cell
+   * that no crossing rule constrains, or an exempt cell. Outside a search,
+   * the test reads the exemption and the crossing constraints only, as
    * crossingAllowedOrthogonal() does. The test does not read the corridor.
    *
    * @param x The column of the cell.
    * @param y The row of the cell.
-   * @return @c true when a turn may touch the cell, and @c false for a cell
-   * outside the router grid.
+   * @return @c true when every turn may touch the cell, and @c false for a
+   * cell outside the router grid.
    */
   [[nodiscard]] bool turnAllowedOrthogonal(uint32_t x, uint32_t y) const;
+
+  /**
+   * @brief Tests whether one turn may touch a cell of the curve band.
+   *
+   * This is the second test that routeOrthogonal() runs on each constrained
+   * cell that a turn enters. A turn passes an exempt cell, and a cell of the
+   * curve band whose headings CrossingConstraints::turnAllowed() admits for
+   * the turn. A turn that fails this test may still enter the cell when
+   * crossingAllowedOrthogonal() admits the heading the turn starts on.
+   *
+   * @param x The column of the cell.
+   * @param y The row of the cell.
+   * @param entry The heading the turn starts on.
+   * @param exit The heading the turn ends on.
+   * @return @c true when the turn may touch the cell, and @c false for a
+   * cell outside the router grid or outside the curve band that is not
+   * exempt.
+   */
+  [[nodiscard]] bool turnAllowedOrthogonal(uint32_t x, uint32_t y,
+                                           Heading entry, Heading exit) const;
 
   /**
    * @brief Returns the constraint mask of a cell.
@@ -632,19 +650,17 @@ public:
    * angles only.
    *
    * The search obeys the crossing constraints, the exemption and the single
-   * crossing feedline. A straight step may enter a constrained cell only on
-   * a heading that crossingAllowedOrthogonal() admits. A turn may not touch
-   * a constrained cell at all, from the cell it starts on to its end (see
-   * turnAllowedOrthogonal()). The straight stubs are fixed, so the function
-   * tests them before the search: each cell that a step of a stub enters
-   * must pass the test of a straight step on the heading of the stub. The
-   * last step into the target tests the target. The source passes the same
-   * test on its own heading, as if a straight step entered it, so both ends
-   * of the wire meet the test of a straight step. A wire therefore crosses a
-   * feedline on straight steps only, at a right angle in the rendered
-   * geometry. The search steers by the octile distance plus the bend lower
+   * crossing feedline. Every move of the search starts on one heading, and
+   * it may enter a constrained cell under one of two tests: a straight step
+   * on that heading may enter the cell (crossingAllowedOrthogonal()), or the
+   * move is a turn and the cell lies in the curve band, where
+   * turnAllowedOrthogonal() admits the headings of the turn. A wire
+   * therefore enters the zone of a feedline at a right angle, and a turn may
+   * bring it to the right angle in the curve band. The search does not test
+   * the source or the cells of the straight stubs, because the stubs are
+   * fixed. The search steers by the octile distance plus the bend lower
    * bound, whatever heuristic() and setBendLowerBound() select.
-   *
+
    * The heading term can make the estimate inconsistent, so this search
    * can return a path that costs more than the cheapest one; see
    * setBendLowerBound().
@@ -658,11 +674,9 @@ public:
    * attached too.
    * @return The path, or an empty path when no path exists, when the source,
    * the target or a search end lies outside the router grid, when a search
-   * end lies outside the corridor, when the source or a cell of a stub fails
-   * its crossing test, or when the found path crossed itself. An end outside
-   * the grid, a failed crossing test or a search end outside the corridor
-   * ends the call before the search runs. A rejected path counts in
-   * loopGuardRejections().
+   * end lies outside the corridor, or when the found path crossed itself. An
+   * end outside the grid or a search end outside the corridor ends the call
+   * before the search runs. A rejected path counts in loopGuardRejections().
    * When the two search ends are the same cell on the same heading, the path
    * is the two stubs joined, with their shared cell once.
    * @throws std::logic_error If no corridor is attached, or if @p usePenalty
@@ -913,17 +927,6 @@ private:
   void endSingleCrossingOverlay();
 
   /**
-   * @brief Tests the cells of a straight stub with the crossing test of a
-   * straight step.
-   * @param from The cell the stub starts from, with the heading of the stub.
-   * @param length The length of the stub, in cells.
-   * @return @c true when each of the @p length cells after @p from, along
-   * its heading, passes canCrossOrthogonal() on that heading.
-   */
-  [[nodiscard]] bool stubCrossingAllowed(const PathPoint& from,
-                                         uint32_t length) const;
-
-  /**
    * @brief Computes the index of a state in the scratch.
    * @param x The column of the state.
    * @param y The row of the state.
@@ -993,16 +996,16 @@ private:
                                         Heading heading) const;
 
   /**
-   * @brief Runs the crossing test of the orthogonal search for a turn.
-   *
-   * A cell that passes this test also passes canCrossOrthogonal() on every
-   * heading.
+   * @brief Runs the curve-band test of the orthogonal search for a turn.
    *
    * @param x The column of the cell.
    * @param y The row of the cell.
-   * @return @c true when a turn may touch the cell.
+   * @param entry The heading the turn starts on.
+   * @param exit The heading the turn ends on.
+   * @return @c true when the turn may touch the cell.
    */
-  [[nodiscard]] bool canTurnOrthogonal(uint32_t x, uint32_t y) const;
+  [[nodiscard]] bool canTurnOrthogonal(uint32_t x, uint32_t y, Heading entry,
+                                       Heading exit) const;
 
   /**
    * @brief Runs a search and rejects a path that crosses itself.

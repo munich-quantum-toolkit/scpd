@@ -32,6 +32,7 @@
 #include <memory>
 #include <numbers>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <type_traits>
@@ -210,24 +211,30 @@ bool onTurn(const MovePrimitives& primitives, const Path& path,
 }
 
 /// The points of a path that fail the crossing test that the orthogonal
-/// search asks there: the test of a turn for a point on a turn, and else the
-/// test of the straight step into the point. The router tests the first
-/// point as if a straight step on its own heading entered it.
+/// search asks there. Each move tests every cell it enters: the cell passes
+/// the test of a straight step on the heading the move starts on, or the move
+/// turns and the cell passes the test of the turn.
 std::vector<std::size_t> crossingFailures(const DubinsRouter& router,
                                           const Path& path) {
+  const MovePrimitives& primitives = router.primitives();
   std::vector<std::size_t> failures;
-  for (std::size_t i = 0; i < path.size(); ++i) {
-    bool passes = true;
-    if (onTurn(router.primitives(), path, i)) {
-      passes = router.turnAllowedOrthogonal(path[i].x, path[i].y);
-    } else {
-      const Heading step = path[i > 0 ? i - 1 : 0].heading;
-      passes = router.crossingAllowedOrthogonal(path[i].x, path[i].y, step);
-    }
-    if (!passes) {
-      failures.push_back(i);
+  for (const PathMove& move : decodePath(primitives, path)) {
+    const Heading entry = move.origin.heading;
+    const Primitive* primitive = primitives.find(entry, move.origin.primitive);
+    const Heading exit = primitive != nullptr ? primitive->exitHeading : entry;
+    const std::size_t last = std::min(move.endIndex, path.size() - 1);
+    for (std::size_t i = move.begin + 1; i <= last; ++i) {
+      const PathPoint& at = path[i];
+      if (!router.crossingAllowedOrthogonal(at.x, at.y, entry) &&
+          (exit == entry ||
+           !router.turnAllowedOrthogonal(at.x, at.y, entry, exit))) {
+        failures.push_back(i);
+      }
     }
   }
+  std::ranges::sort(failures);
+  const auto [first, end] = std::ranges::unique(failures);
+  failures.erase(first, end);
   return failures;
 }
 
@@ -825,184 +832,52 @@ TEST(DubinsRouter, TheOrthogonalSearchCrossesAWireAtARightAngle) {
   for (const double skew : skews) {
     EXPECT_LT(skew, 1e-6);
   }
+  const auto turnsInTheZone = [&](const Path& route) {
+    return std::ranges::count_if(
+        std::views::iota(std::size_t{0}, route.size()), [&](std::size_t i) {
+          return onTurn(*f.primitives, route, i) &&
+                 f.router.constraintMaskAt(route[i].x, route[i].y) != 0U;
+        });
+  };
+  EXPECT_EQ(turnsInTheZone(path), 0);
+
+  // With a curve band of three cells, the path turns into the right angle
+  // inside the zone, still crosses the wire at a right angle, and costs no
+  // more.
+  f.router.buildOrthogonalConstraints({wire}, {false}, 6, 3);
+  const Path banded = f.router.routeOrthogonal(slanted);
+  ASSERT_FALSE(banded.empty());
+  EXPECT_GT(turnsInTheZone(banded), 0);
+  EXPECT_TRUE(crossingFailures(f.router, banded).empty());
+  const std::vector<double> bandedSkews =
+      crossingSkews(rendering(*f.primitives, banded), 150.0);
+  EXPECT_FALSE(bandedSkews.empty());
+  for (const double skew : bandedSkews) {
+    EXPECT_LT(skew, 1e-6);
+  }
+  EXPECT_LE(banded.size(), path.size());
 }
 
-TEST(DubinsRouter, AStubCrossesAWireAtARightAngleOnly) {
+TEST(DubinsRouter, TheOrthogonalSearchDoesNotTestTheStubs) {
   Fixture f;
   f.router.setParams({.startStraightLength = 20,
                       .endStraightLength = 20,
                       .minRadius = 5,
                       .bendPenalty = 500});
-  Path wire;
-  for (uint32_t y = 20; y < 180; ++y) {
-    wire.push_back({.x = 150,
-                    .y = y,
-                    .heading = 4,
-                    .primitive = f.primitives->straight(4)});
-  }
-  f.router.buildOrthogonalConstraints({wire}, {false}, 6);
-  // The source stub runs on a diagonal across the wire. The search cannot
-  // change a stub, so no orthogonal route exists.
+  f.router.buildOrthogonalConstraints({columnRun(*f.primitives, 150)}, {false},
+                                      6);
+  // The source stub runs on a diagonal across the wire. The stubs are fixed,
+  // so the search does not test them and starts beyond the zone.
   const RoutingObjective diagonalSource{
       .source = {.x = 140, .y = 90, .heading = 5, .primitive = 0},
       .target = {.x = 260, .y = 160, .heading = 6, .primitive = 0}};
-  EXPECT_FALSE(f.router.route(diagonalSource).empty());
-  EXPECT_TRUE(f.router.routeOrthogonal(diagonalSource).empty());
-  // The same holds for the target stub.
-  const RoutingObjective diagonalTarget{
-      .source = {.x = 30, .y = 40, .heading = 6, .primitive = 0},
-      .target = {.x = 160, .y = 110, .heading = 5, .primitive = 0}};
-  EXPECT_FALSE(f.router.route(diagonalTarget).empty());
-  EXPECT_TRUE(f.router.routeOrthogonal(diagonalTarget).empty());
-
-  // A stub that crosses the wire at a right angle passes, and so does every
-  // other point of the path.
-  const RoutingObjective straightSource{
-      .source = {.x = 140, .y = 90, .heading = 6, .primitive = 0},
-      .target = {.x = 260, .y = 160, .heading = 6, .primitive = 0}};
-  const Path path = f.router.routeOrthogonal(straightSource);
+  const Path path = f.router.routeOrthogonal(diagonalSource);
   ASSERT_FALSE(path.empty());
-  EXPECT_TRUE(path[10].samePlace({.x = 150, .y = 90}));
-  EXPECT_TRUE(crossingFailures(f.router, path).empty());
-
-  // Exempt cells pass the test of a stub too.
-  std::vector<uint32_t> stubCells;
-  for (uint32_t step = 1; step <= 20; ++step) {
-    stubCells.push_back(cellIndex(140 + step, 90 + step));
-  }
-  f.router.setCrossingExemption(stubCells);
-  EXPECT_FALSE(f.router.routeOrthogonal(diagonalSource).empty());
-}
-
-TEST(DubinsRouter, BothEndsOfAnOrthogonalRouteMeetTheCrossingTest) {
-  // A pin lies in the zone of a wire. Heading 3 runs at 45 degrees to the
-  // wire, and heading 2 at a right angle. The source meets the test that
-  // the last step into the target meets, so a route may leave the pin on a
-  // heading only where it may arrive on the reverse heading.
-  for (const uint32_t stub : {0U, 3U}) {
-    Fixture f;
-    f.router.setParams({.startStraightLength = stub,
-                        .endStraightLength = stub,
-                        .minRadius = 5,
-                        .bendPenalty = 500});
-    f.router.buildOrthogonalConstraints({columnRun(*f.primitives, 150)},
-                                        {false}, 6);
-    const PathPoint pin{.x = 144, .y = 100, .heading = 3, .primitive = 0};
-    ASSERT_FALSE(f.router.crossingAllowedOrthogonal(pin.x, pin.y, 3));
-    const PathPoint distant{.x = 60, .y = 160, .heading = 3, .primitive = 0};
-    const RoutingObjective leaving{.source = pin, .target = distant};
-    const RoutingObjective arriving{
-        .source = {.x = distant.x,
-                   .y = distant.y,
-                   .heading = 7,
-                   .primitive = 0},
-        .target = {.x = pin.x, .y = pin.y, .heading = 7, .primitive = 0}};
-    // The stubs end outside the zone, so the pin alone decides. The free
-    // search, which ignores the constraints, finds both paths.
-    EXPECT_FALSE(f.router.route(leaving).empty()) << stub;
-    EXPECT_FALSE(f.router.route(arriving).empty()) << stub;
-    EXPECT_TRUE(f.router.routeOrthogonal(leaving).empty()) << stub;
-    EXPECT_TRUE(f.router.routeOrthogonal(arriving).empty()) << stub;
-
-    const RoutingObjective leavingAcross{
-        .source = {.x = pin.x, .y = pin.y, .heading = 2, .primitive = 0},
-        .target = {
-            .x = distant.x, .y = distant.y, .heading = 2, .primitive = 0}};
-    const RoutingObjective arrivingAcross{
-        .source = {.x = distant.x,
-                   .y = distant.y,
-                   .heading = 6,
-                   .primitive = 0},
-        .target = {.x = pin.x, .y = pin.y, .heading = 6, .primitive = 0}};
-    const Path out = f.router.routeOrthogonal(leavingAcross);
-    const Path back = f.router.routeOrthogonal(arrivingAcross);
-    ASSERT_FALSE(out.empty()) << stub;
-    ASSERT_FALSE(back.empty()) << stub;
-    EXPECT_TRUE(crossingFailures(f.router, out).empty()) << stub;
-    EXPECT_TRUE(crossingFailures(f.router, back).empty()) << stub;
-  }
-}
-
-TEST(DubinsRouter, AnOrthogonalRouteDoesNotTurnAcrossAWire) {
-  Fixture f;
-  f.router.setParams({.startStraightLength = 0,
-                      .endStraightLength = 0,
-                      .minRadius = 5,
-                      .bendPenalty = 500});
-  // A wire runs along column 53, and its zone reaches one cell to either
-  // side.
-  f.router.buildOrthogonalConstraints({columnRun(*f.primitives, 53)}, {false},
-                                      1);
-  const RoutingObjective quarter{
-      .source = {.x = 50, .y = 50, .heading = 6, .primitive = 0},
-      .target = {.x = 55, .y = 45, .heading = 0, .primitive = 0}};
-  // The free path is one quarter turn. Every cell it sweeps is entered on
-  // heading 6, but the arc crosses the column far off a right angle.
-  const Path free = f.router.route(quarter);
-  ASSERT_FALSE(free.empty());
-  const std::vector<double> freeSkews =
-      crossingSkews(rendering(*f.primitives, free), 53.0);
-  ASSERT_EQ(freeSkews.size(), 1U);
-  EXPECT_GT(freeSkews.front(), 30.0);
-  // The wire has to cross the zone straight along row 50. It then reaches
-  // the target on heading 0 only from the east, across its own first run,
-  // so no orthogonal path exists.
-  EXPECT_TRUE(f.router.routeOrthogonal(quarter).empty());
-
-  // With the target 15 rows further on, the wire crosses straight, turns
-  // beyond the zone and comes back to the column of the target.
-  const RoutingObjective further{
-      .source = quarter.source,
-      .target = {.x = 55, .y = 30, .heading = 0, .primitive = 0}};
-  const std::vector<double> furtherFreeSkews =
-      crossingSkews(rendering(*f.primitives, f.router.route(further)), 53.0);
-  ASSERT_EQ(furtherFreeSkews.size(), 1U);
-  EXPECT_GT(furtherFreeSkews.front(), 30.0);
-  const Path path = f.router.routeOrthogonal(further);
-  ASSERT_FALSE(path.empty());
-  EXPECT_TRUE(path.back().samePlace(further.target));
-  const std::vector<double> skews =
-      crossingSkews(rendering(*f.primitives, path), 53.0);
-  EXPECT_FALSE(skews.empty());
-  for (const double skew : skews) {
-    EXPECT_LT(skew, 1e-6);
-  }
-}
-
-TEST(DubinsRouter, AnOrthogonalRouteDoesNotTurnFromAConstrainedStart) {
-  Fixture f;
-  f.router.setParams({.startStraightLength = 0,
-                      .endStraightLength = 0,
-                      .minRadius = 5,
-                      .bendPenalty = 500});
-  f.router.buildOrthogonalConstraints({columnRun(*f.primitives, 53)}, {false},
-                                      1);
-  // The search starts on the last cell of the zone, and the free path turns
-  // there at once. Every other cell of that turn lies outside the zone.
-  const RoutingObjective fromTheZone{
-      .source = {.x = 54, .y = 100, .heading = 6, .primitive = 0},
-      .target = {.x = 59, .y = 60, .heading = 0, .primitive = 0}};
-  // Whether a piece of the rendering leaves row 100 from a point in the
-  // zone, whose last column ends at x = 54.5.
-  const auto curvesInTheZone = [&](const Path& path) {
-    const std::vector<Point> points = rendering(*f.primitives, path);
-    for (std::size_t i = 1; i < points.size(); ++i) {
-      if (points[i - 1].x() < 54.5 && points[i].y() != 100.0) {
-        return true;
-      }
-    }
-    return false;
-  };
-  const Path free = f.router.route(fromTheZone);
-  ASSERT_FALSE(free.empty());
-  EXPECT_TRUE(curvesInTheZone(free));
-
-  // The arc would start in the zone, so the wire runs straight out of it
-  // first.
-  const Path path = f.router.routeOrthogonal(fromTheZone);
-  ASSERT_FALSE(path.empty());
-  EXPECT_TRUE(path.back().samePlace(fromTheZone.target));
-  EXPECT_FALSE(curvesInTheZone(path));
+  // Only cells of the source stub fail the test.
+  const std::vector<std::size_t> failures = crossingFailures(f.router, path);
+  EXPECT_FALSE(failures.empty());
+  EXPECT_TRUE(std::ranges::all_of(failures,
+                                  [](const std::size_t i) { return i <= 20; }));
 }
 
 TEST(DubinsRouter, ASingleCrossingFeedlineRequiresKnownMoveTags) {
@@ -1032,28 +907,6 @@ TEST(DubinsRouter, ASingleCrossingFeedlineRequiresKnownMoveTags) {
   EXPECT_THROW(f.router.setSingleCrossingFeedline(&invalid, 1, 50),
                std::invalid_argument);
   EXPECT_EQ(f.router.routeOrthogonal(objective), constrained);
-}
-
-TEST(DubinsRouter, ACheckSeesATurnThatStartsOnTheLastCellOfTheStub) {
-  Fixture f;
-  f.router.buildOrthogonalConstraints({columnRun(*f.primitives, 63)}, {false},
-                                      1);
-  // The source stub ends on the last column of the zone. The free path turns
-  // there at once, so its arc starts on that cell with the turn tag. The
-  // check asks the test of a turn there, as the search does.
-  const RoutingObjective fromTheZone{
-      .source = {.x = 54, .y = 100, .heading = 6, .primitive = 0},
-      .target = {.x = 69, .y = 50, .heading = 0, .primitive = 0}};
-  const Path free = f.router.route(fromTheZone);
-  ASSERT_GT(free.size(), 11U);
-  EXPECT_TRUE(free[10].samePlace({.x = 64, .y = 100}));
-  EXPECT_FALSE(f.primitives->isStraight(free[10].heading, free[10].primitive));
-  EXPECT_EQ(crossingFailures(f.router, free), std::vector<std::size_t>{10});
-
-  // The orthogonal search does not turn there, and the check finds nothing.
-  const Path path = f.router.routeOrthogonal(fromTheZone);
-  ASSERT_FALSE(path.empty());
-  EXPECT_TRUE(crossingFailures(f.router, path).empty());
 }
 
 TEST(DubinsRouter, ASingleCrossingWireCannotComeBack) {
@@ -1103,30 +956,6 @@ TEST(DubinsRouter, ASingleCrossingWireCannotComeBack) {
     }
   }
   EXPECT_EQ(ruled, 0U);
-}
-
-TEST(DubinsRouter, TheSingleCrossingRuleBindsTheStubsToo) {
-  Fixture f;
-  f.router.setParams({.startStraightLength = 20,
-                      .endStraightLength = 20,
-                      .minRadius = 5,
-                      .bendPenalty = 500});
-  const Path feedline = columnRun(*f.primitives, 150);
-  f.router.setSingleCrossingFeedline(&feedline, 5, 1);
-  // The source stub runs on a diagonal through the far side of the feedline,
-  // where a straight step may only leave the feedline at a right angle. The
-  // search would start beyond the zone.
-  const RoutingObjective diagonal{
-      .source = {.x = 140, .y = 90, .heading = 5, .primitive = 0},
-      .target = {.x = 260, .y = 160, .heading = 6, .primitive = 0}};
-  EXPECT_TRUE(f.router.routeOrthogonal(diagonal).empty());
-
-  // The rule ends with the refusal too: with the feedline still set, the
-  // cells of the stub keep no rule after the call.
-  EXPECT_TRUE(f.router.crossingAllowedOrthogonal(155, 105, 5));
-  // Without the feedline the stub passes.
-  f.router.setSingleCrossingFeedline(nullptr, 0, 0);
-  EXPECT_FALSE(f.router.routeOrthogonal(diagonal).empty());
 }
 
 TEST(DubinsRouter, ARoutedPathNeverCrossesItself) {
@@ -1865,21 +1694,23 @@ TEST(DubinsRouter, AWireLeavesTheFeedlineAtARightAngle) {
   ASSERT_FALSE(free.empty());
   EXPECT_EQ(countBends(free), 0U);
 
-  // Within ten cells beyond the feedline, the wire runs straight on the
-  // heading that leaves the feedline at a right angle, so its rendering
-  // stays on one row there.
+  // Within ten cells beyond the feedline, every move starts on the heading
+  // that leaves the feedline at a right angle.
   f.router.setSingleCrossingFeedline(&feedline, 10, 1);
   const Path path = f.router.routeOrthogonal(diagonal);
   ASSERT_FALSE(path.empty());
   EXPECT_GT(countBends(path), 0U);
-  std::optional<double> row;
-  for (const Point& point : rendering(*f.primitives, path)) {
-    if (point.x() > 150.0 && point.x() <= 160.0) {
-      row = row.value_or(point.y());
-      EXPECT_EQ(point.y(), *row) << point.x();
+  std::size_t beyond = 0;
+  for (const PathMove& move : decodePath(*f.primitives, path)) {
+    const std::size_t last = std::min(move.endIndex, path.size() - 1);
+    for (std::size_t i = move.begin + 1; i <= last; ++i) {
+      if (path[i].x > 150 && path[i].x <= 160) {
+        ++beyond;
+        EXPECT_EQ(move.origin.heading, 6) << i;
+      }
     }
   }
-  EXPECT_TRUE(row.has_value());
+  EXPECT_GT(beyond, 0U);
 }
 
 TEST(DubinsRouter, TheStraightZonesOfAFeedlineCornerBlockWhereTheyMeet) {

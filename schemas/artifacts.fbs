@@ -278,6 +278,12 @@ enum FinalVerdict : ubyte (bit_flags) {
   Short,
   /// Its way crosses or touches itself.
   Loop,
+  /// It crosses a feedline edge other than at a right angle, or a feedline
+  /// edge that it may not cross at all.
+  Crossing,
+  /// It is a resonator longer than the target length and the tolerance once
+  /// its coupler is in.
+  Long,
 }
 
 /// One wire of the Final stage, cell by cell on the router grid.

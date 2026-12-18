@@ -385,12 +385,12 @@ void DubinsRouter::clearOrthogonalConstraints() {
 
 void DubinsRouter::buildOrthogonalConstraints(
     const std::vector<Path>& feedlines, const std::vector<bool>& skip,
-    const int expandRadius) {
+    const int expandRadius, const int curveBand) {
   // Every allocation runs before the first change, so a failed call keeps the
   // previous constraints and their rule bits.
   CrossingConstraints built;
   built.build(gridWidth, gridHeight, feedlines, skip, expandRadius,
-              movePrimitives.get());
+              movePrimitives.get(), curveBand);
   // The search reads from the rule byte of a cell whether the constraints
   // constrain it, so that it calls them only for such a cell.
   holdCrossingRules();
@@ -604,7 +604,33 @@ bool DubinsRouter::canCrossOrthogonal(const uint32_t x, const uint32_t y,
   return constraints.allowed(x, y, heading);
 }
 
-bool DubinsRouter::canTurnOrthogonal(const uint32_t x, const uint32_t y) const {
+bool DubinsRouter::canTurnOrthogonal(const uint32_t x, const uint32_t y,
+                                     const Heading entry,
+                                     const Heading exit) const {
+  if (x >= gridWidth || y >= gridHeight) {
+    return false;
+  }
+  if (!crossingRules.empty()) {
+    const uint8_t rules =
+        crossingRules[(static_cast<std::size_t>(y) * gridWidth) + x];
+    if ((rules & EXEMPT) != 0U) {
+      return true;
+    }
+    if ((rules & SIDE_FAR) != 0U) {
+      return false;
+    }
+  }
+  return constraints.inCurveBand(x, y) &&
+         constraints.turnAllowed(x, y, entry, exit);
+}
+
+bool DubinsRouter::crossingAllowedOrthogonal(const uint32_t x, const uint32_t y,
+                                             const Heading heading) const {
+  return canCrossOrthogonal(x, y, heading);
+}
+
+bool DubinsRouter::turnAllowedOrthogonal(const uint32_t x,
+                                         const uint32_t y) const {
   if (x >= gridWidth || y >= gridHeight) {
     return false;
   }
@@ -621,29 +647,10 @@ bool DubinsRouter::canTurnOrthogonal(const uint32_t x, const uint32_t y) const {
   return constraints.turnAllowed(x, y);
 }
 
-bool DubinsRouter::stubCrossingAllowed(const PathPoint& from,
-                                       const uint32_t length) const {
-  const HeadingVector v = headingVector(from.heading);
-  for (int64_t step = 1; step <= int64_t{length}; ++step) {
-    const auto x =
-        static_cast<uint32_t>(static_cast<int64_t>(from.x) + (v.dx * step));
-    const auto y =
-        static_cast<uint32_t>(static_cast<int64_t>(from.y) + (v.dy * step));
-    if (!canCrossOrthogonal(x, y, from.heading)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-bool DubinsRouter::crossingAllowedOrthogonal(const uint32_t x, const uint32_t y,
-                                             const Heading heading) const {
-  return canCrossOrthogonal(x, y, heading);
-}
-
-bool DubinsRouter::turnAllowedOrthogonal(const uint32_t x,
-                                         const uint32_t y) const {
-  return canTurnOrthogonal(x, y);
+bool DubinsRouter::turnAllowedOrthogonal(const uint32_t x, const uint32_t y,
+                                         const Heading entry,
+                                         const Heading exit) const {
+  return canTurnOrthogonal(x, y, entry, exit);
 }
 
 uint8_t DubinsRouter::constraintMaskAt(const uint32_t x,
@@ -1419,17 +1426,6 @@ Path DubinsRouter::routeOrthogonal(const RoutingObjective& objective,
   const std::unique_ptr<DubinsRouter, decltype(endOverlay)> overlayEnd(
       this, endOverlay);
   beginSingleCrossingOverlay(objective.source, objective.target);
-  // The stubs are fixed, so their cells meet the crossing test of a straight
-  // step before the search runs. The last step into the target tests the
-  // target. The source meets the same test on its own heading, as if a
-  // straight step entered it, so both ends of the wire meet the test.
-  if (!canCrossOrthogonal(objective.source.x, objective.source.y,
-                          objective.source.heading) ||
-      !stubCrossingAllowed(objective.source,
-                           searchParams.startStraightLength) ||
-      !stubCrossingAllowed(moved.target, searchParams.endStraightLength)) {
-    return {};
-  }
   return guarded([&] {
     return usePenalty ? searchOrthogonal<true>(moved, objective.source,
                                                objective.target, onlyStraight)
@@ -1512,16 +1508,16 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
   const auto ruled = [&](const std::size_t cell) {
     return !rules.empty() && (rules[cell] & RULED) != 0U;
   };
-  // The heading of an arc changes along it, so a turn may touch only cells
-  // that no crossing rule constrains, from its start to its end. That test
-  // is stricter than the one of a straight step, so a cell that passes it
-  // needs no other crossing test.
+  // A ruled cell takes a move whose straight step on the heading it came
+  // on may enter the cell, and in the curve band a turn whose headings pass
+  // the band.
   const auto crossingOk = [&](const uint32_t x, const uint32_t y,
-                              const bool turn) {
-    return turn ? canTurnOrthogonal(x, y)
-                : canCrossOrthogonal(x, y, static_cast<Heading>(heading));
+                              const uint8_t exit) {
+    return canCrossOrthogonal(x, y, static_cast<Heading>(heading)) ||
+           (exit != heading &&
+            canTurnOrthogonal(x, y, static_cast<Heading>(heading),
+                              static_cast<Heading>(exit)));
   };
-  const bool turnMayStart = !ruled(currentLinear) || canTurnOrthogonal(cx, cy);
   const bool fastBounds = (cx >= marginNegativeX[heading]) &&
                           (cx + marginPositiveX[heading] < gridWidth) &&
                           (cy >= marginNegativeY[heading]) &&
@@ -1543,11 +1539,9 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
       continue;
     }
     const bool turn = p.exit != heading;
-    if (turn && !turnMayStart) {
-      continue;
-    }
     const std::size_t linear = (static_cast<std::size_t>(ny) * gridWidth) + nx;
-    if (corridor.test(linear) || (ruled(linear) && !crossingOk(nx, ny, turn))) {
+    if (corridor.test(linear) ||
+        (ruled(linear) && !crossingOk(nx, ny, p.exit))) {
       continue;
     }
     const uint32_t index = stateIndex(nx, ny, static_cast<Heading>(p.exit));
@@ -1601,15 +1595,25 @@ void DubinsRouter::expandOrthogonal(const QueueEntry& current,
     if (ruled(cell)) {
       const auto nx = static_cast<uint32_t>(static_cast<int32_t>(cx) + tn.dx);
       const auto ny = static_cast<uint32_t>(static_cast<int32_t>(cy) + tn.dy);
-      // A cell closed to the turns that sweep it can still be open to the
-      // straight step that shares it.
-      const auto turning = static_cast<uint16_t>(alive & tn.primitives & turns);
-      if (turning == 0 || !crossingOk(nx, ny, true)) {
-        alive &= static_cast<uint16_t>(~turning);
-        if ((alive & tn.primitives) == 0 || !crossingOk(nx, ny, false)) {
-          i += tn.skip;
-          continue;
+      // Each move through the cell meets its own test: a straight step the
+      // test of its heading, a turn the test of its headings.
+      const auto through = static_cast<uint16_t>(alive & tn.primitives);
+      const auto straight = static_cast<uint16_t>(through & ~turns);
+      auto kept = static_cast<uint16_t>(
+          straight != 0 && crossingOk(nx, ny, static_cast<uint8_t>(heading))
+              ? straight
+              : 0U);
+      for (std::size_t k = 0; k < tprims.size(); ++k) {
+        const auto bit = static_cast<uint16_t>(1U << k);
+        if ((through & turns & bit) != 0U &&
+            crossingOk(nx, ny, tprims[k].exit)) {
+          kept |= bit;
         }
+      }
+      alive &= static_cast<uint16_t>(~(through & ~kept));
+      if (kept == 0) {
+        i += tn.skip;
+        continue;
       }
     }
     if constexpr (USE_PENALTY) {

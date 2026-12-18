@@ -16,3 +16,9 @@ class FinalVerdict(object):
     Short = 4
     # Its way crosses or touches itself.
     Loop = 8
+    # It crosses a feedline edge other than at a right angle, or a feedline
+    # edge that it may not cross at all.
+    Crossing = 16
+    # It is a resonator longer than the target length and the tolerance once
+    # its coupler is in.
+    Long = 32

@@ -304,7 +304,7 @@ a Corridor failure.
 | `coupler_max_shortfall`         | `0.3`     | The share of `target_resonator_length` that the feedline insertion may leave a resonator short by; from 0 to 1                      |
 | `coupler_shift`                 | `200.0`   | How far the feedline insertion moves a merged pair of couplers off the middle between their resonators, in layout units             |
 | `coupler_jog`                   | `200.0`   | The straight of the second quarter turn of a jog of a coupler lead, in layout units; `0` offers no jog                              |
-| `threads`                       | `0`       | How many processes the feedline insertion runs at once; `0` takes the available cores; at most 64                                   |
+| `threads`                       | `0`       | How many processes the feedline insertion and the repair trials run at once; `0` takes the available cores; at most 64              |
 
 Final draws every wire as a sequence of moves with a bend radius of five router
 cells, on the router grid of `router_cell_size` layout units. With snapping
@@ -326,9 +326,12 @@ The router grid holds the obstacle spacing as a closed band around the artwork,
 and an approach band one wire spacing wide in front of every routable port, as
 long as `min_straight_length`. A wire leaves its source on a straight run of
 that length, except a resonator, which is fed on the segment between two
-launchers. Behind a conventional port that stands on an island of artwork in
-front of its component, the router grid closes the gap between island and
-component, so that no wire runs around the island.
+launchers. The band also reaches back behind the port, three times
+`min_straight_length` and six times for a conventional port, until the
+feedline-constrained routing opens that part. Behind a conventional port that
+stands on an island of artwork in front of its component, the router grid closes
+the gap between island and component, so that no wire runs around the island. A
+port whose cell lies just in front of its island stands on the island too.
 
 A launcher feed can start on pad artwork. Its mandatory straight run must reach
 a free cell and then stay clear of obstacles. The input describes artwork as
@@ -426,8 +429,8 @@ again, for up to three rounds. Last, every resonator is cut back to its coupler,
 and every edge keeps the way the search found or is searched again where that
 way no longer fits. An edge that then finds no way clear of the other chains is
 searched once more across their edges, so two chains can cross where they cannot
-reach their waypoints otherwise. The stage does not count such a crossing as a
-failure.
+reach their waypoints otherwise. The insertion does not count such a crossing as
+a failure; the feedline-constrained routing finds the two edges open.
 
 The insertion runs its searches in parallel, at most `threads` processes at
 once. Each chain, and each chain that a round searches again, runs in its own
@@ -445,24 +448,84 @@ is short when it misses `target_resonator_length` by more than
 `resonator_length_tolerance`. The lead or the pad of a coupler can come within
 `min_wire_spacing` of another wire, the lead can join the rest of its resonator
 at a sharp corner, and the feedline edges cross the wires that run between two
-couplers. The feedline-constrained routing of a later phase draws those wires
-again. Until then, the wires keep their verdicts in the artifact, the phase
-reports them as `open`, and the stage counts as failures the wires that the
-pre-feedline phases leave without a usable way and the feedline edges without a
-way. A resonator that no coupler option fits keeps its way and gets no coupler;
-like a short resonator, it is no failure.
+couplers. The phase reports such wires as `open`, and it counts as bad the wires
+that the pre-feedline phases leave without a usable way and the feedline edges
+without a way. A resonator that no coupler option fits keeps its way and gets no
+coupler; like a short resonator, it is no failure.
+
+The fourth phase, `feedline-constrained-routing`, draws every wire again under
+the feedline chains, and its verdicts are the result of the stage. A feedline
+edge from a launcher to a coupler, or from a coupler to a launcher, is a
+terminal edge; the other edges run between two couplers. The phase routes the
+ring in up to `rounds` sweeps with `max_relaxation` levels, as the first phase
+does. The ring now holds the terminal edges too: the edge that arrives at a
+coupler comes right before the resonator of the coupler, and the edge that
+leaves it comes right after. The edge of a chain without a coupler runs from
+launcher to launcher and comes after the ring. The inner circuit follows in up
+to `inner_rounds` sweeps. The edges between couplers keep the ways of the
+insertion. The approach bands open behind the ports when the phase starts.
+
+At a level of the relaxation, the lane of a wire runs between the nearest ways
+that bound its room. A feedline edge runs across the ring and a resonator is a
+wire to get past, so the lane passes them and runs along the next plain wire
+beyond. Each released wire costs `wire_proximity_penalty_norm` within one
+clearance around it. On its far side from the wire, the price rises from that
+figure to three times it at three clearances. The approaches of the wires around
+cost nothing extra. The searches keep these rules:
+
+- A resonator crosses no edge between couplers. The copper of those edges is
+  closed to it, and every other edge keeps `min_wire_spacing` from it, except
+  the edges of its own coupler, which it meets at the pad.
+- A plain wire bridges the edge between the two couplers whose resonators stand
+  on either side of it in the ring. It may cross that edge, and only that edge.
+- Within `min_wire_spacing` of an edge between couplers, every move of a wire
+  starts at a right angle to the edge. In the outer band of that zone, as wide
+  as the bend radius, a wire may also turn toward the right angle. A wire may
+  not cross an edge near a turn of the edge or within ten cells of an end of the
+  edge. The rule does not bind the straight stubs at the ends of a wire.
+- The run of a terminal edge at its coupler, and 50 layout units beyond it, are
+  closed to every other wire. A terminal edge keeps `min_wire_spacing` from
+  every resonator and does not cross the other edges of its chain.
+- A pad of a coupler is closed to every wire but the feedline edges.
+- The room within `min_wire_spacing` of every edge costs five times the wire
+  proximity penalty.
+
+A wire is open when it comes within `min_wire_spacing` of another wire, or when
+a feedline edge crosses another edge of its chain. A wire that crosses a
+feedline edge off these rules is a `crossing` wire, and it is bad. A resonator
+longer than `target_resonator_length` and `resonator_length_tolerance` is
+`long`; like a short resonator, it is no failure.
+
+When wires stay bad, a repair turns couplers to other options. The candidates
+are the couplers of the bad resonators and edges, the couplers of the nearest
+resonators on either side of a bad plain wire in the ring, the couplers near the
+places where the bad wires fail, and the couplers of every edge that squeezes a
+bad wire against the artwork. In each round the repair tries two options of
+every candidate, those farthest from the bad wires first. A trial draws the
+edges of the coupler again and routes the wires around it and the bad wires for
+up to four sweeps. The edge into the coupler is drawn first, and it keeps
+`min_wire_spacing` from the way that the insertion chose for the edge out of it.
+A trial whose edges find no way does not count. When the candidates run out of
+options, the repair adds their chain neighbors, twice, and then the options with
+a jog. A trial does better when it leaves fewer wires bad, or as many wires bad
+and fewer wires with any verdict. Of the trials that do better, the repair takes
+the best one that still does better when the whole ring is routed again, and it
+tries at most 21 of them. It stops when no wire is bad or after 100 trials. The
+trials of one round run in parallel, at most `threads` processes at once, each a
+copy of the stage forked off the same state. So the result and the report do not
+depend on `threads`. On Windows the trials run one after the other.
 
 Final checks `min_wire_spacing` between the occupied cell centers of different
 wires on the router grid. The check uses the smaller cell dimension to convert
 the rule to cells. Continuous clearance between rendered curves requires a
 separate layout check. It counts a failure for each wire without a way of its
-own, each wire that comes within `min_wire_spacing` of another wire, and each
-wire that meets itself. Two wires whose ends lie within the clearance of each
-other meet there, and the rule does not bind within one and a half clearances of
-those ends. A resonator is short when it stays shorter than
-`target_resonator_length`, or when the way behind the place where it enters the
-coupler box is shorter than what the coupler leaves to the qubit. It is a
-verdict of its own, not a failure.
+own, each wire that comes within `min_wire_spacing` of another wire, each wire
+that crosses a feedline edge off the crossing rule, and each wire that meets
+itself. Two wires whose ends lie within the clearance of each other meet there,
+and the rule does not bind within one and a half clearances of those ends. A
+resonator is short when it stays shorter than `target_resonator_length`, or when
+the way behind the place where it enters the coupler box is shorter than what
+the coupler leaves to the qubit. It is a verdict of its own, not a failure.
 
 ## `[run]`
 

@@ -811,9 +811,9 @@ TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
                 "phase 0: feedline count differs from the final routing"}));
   phase.feedlines.clear();
   // A byte read from a file can hold any bits, also those of no verdict.
-  wire.verdict = std::bit_cast<FinalVerdict>(std::uint8_t{0x11});
+  wire.verdict = std::bit_cast<FinalVerdict>(std::uint8_t{0x41});
   EXPECT_EQ(validate(flagged),
-            (std::vector<std::string>{"wire 0: the verdict 17 sets a bit that "
+            (std::vector<std::string>{"wire 0: the verdict 65 sets a bit that "
                                       "names no verdict"}));
 }
 
