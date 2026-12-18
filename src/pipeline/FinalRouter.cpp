@@ -5942,16 +5942,13 @@ private:
           runs.set(static_cast<std::size_t>((y * width) + x), true);
         });
     const auto meets = [&](const Path& way) {
-      for (const auto& point : way) {
+      return std::ranges::any_of(way, [&](const PathPoint& point) {
         if (point.x >= scene.router.width || point.y >= scene.router.height) {
-          continue;
+          return false;
         }
         const auto cell = scene.router.index(point.x, point.y);
-        if (foreignRoom.test(cell) || runs.test(cell)) {
-          return true;
-        }
-      }
-      return false;
+        return foreignRoom.test(cell) || runs.test(cell);
+      });
     };
     for (const auto& point : chains[chain]) {
       if (!point.fixed) {

@@ -246,7 +246,8 @@ launch(const std::size_t index,
     std::signal(SIGINT, SIG_DFL);
     std::signal(SIGTERM, SIG_DFL);
     // NOLINTEND(cert-err33-c)
-    sigset_t signals{};
+    // glibc defines sigset_t in a private header included by <signal.h>.
+    sigset_t signals{}; // NOLINT(misc-include-cleaner)
     sigemptyset(&signals);
     sigaddset(&signals, SIGINT);
     sigaddset(&signals, SIGTERM);

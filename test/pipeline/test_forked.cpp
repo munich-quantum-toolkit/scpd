@@ -270,8 +270,11 @@ TEST(Forked, ThrowsTheErrorOfATaskAndEndsTheOthers) {
 
 TEST(Forked, EndsATaskOnAnInterruptThatTheCallerIgnores) {
   const auto before = std::signal(SIGINT, SIG_IGN);
+  // glibc defines sigset_t in a private header included by <signal.h>.
+  // NOLINTBEGIN(misc-include-cleaner)
   sigset_t blocked{};
   sigset_t original{};
+  // NOLINTEND(misc-include-cleaner)
   sigemptyset(&blocked);
   sigaddset(&blocked, SIGINT);
   ::sigprocmask(SIG_BLOCK, &blocked, &original);
