@@ -6,6 +6,7 @@ import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.artifacts.FinalWire import FinalWire
+from mqt.scpd.flatbuffers.design.CpwCoupler import CpwCoupler
 from typing import Optional
 np = import_numpy()
 
@@ -26,7 +27,7 @@ class FinalPhase(object):
 
     @classmethod
     def FinalPhaseBufferHasIdentifier(cls, buf, offset, size_prefixed=False):
-        return flatbuffers.util.BufferHasIdentifier(buf, offset, b"\x53\x43\x50\x33", size_prefixed=size_prefixed)
+        return flatbuffers.util.BufferHasIdentifier(buf, offset, b"\x53\x43\x50\x34", size_prefixed=size_prefixed)
 
     # FinalPhase
     def Init(self, buf: bytes, pos: int):
@@ -91,8 +92,60 @@ class FinalPhase(object):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(8))
         return o == 0
 
+    # One entry per edge of the feedline chains, in the order of
+    # `FinalRouting.feedline_edges`. Empty before the feedline insertion.
+    # FinalPhase
+    def Feedlines(self, j: int) -> Optional[FinalWire]:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(10))
+        if o != 0:
+            x = self._tab.Vector(o)
+            x += flatbuffers.number_types.UOffsetTFlags.py_type(j) * 4
+            x = self._tab.Indirect(x)
+            obj = FinalWire()
+            obj.Init(self._tab.Bytes, x)
+            return obj
+        return None
+
+    # FinalPhase
+    def FeedlinesLength(self) -> int:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(10))
+        if o != 0:
+            return self._tab.VectorLen(o)
+        return 0
+
+    # FinalPhase
+    def FeedlinesIsNone(self) -> bool:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(10))
+        return o == 0
+
+    # The couplers as they stand at the end of the phase. Empty before the
+    # feedline insertion.
+    # FinalPhase
+    def Couplers(self, j: int) -> Optional[CpwCoupler]:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(12))
+        if o != 0:
+            x = self._tab.Vector(o)
+            x += flatbuffers.number_types.UOffsetTFlags.py_type(j) * 4
+            x = self._tab.Indirect(x)
+            obj = CpwCoupler()
+            obj.Init(self._tab.Bytes, x)
+            return obj
+        return None
+
+    # FinalPhase
+    def CouplersLength(self) -> int:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(12))
+        if o != 0:
+            return self._tab.VectorLen(o)
+        return 0
+
+    # FinalPhase
+    def CouplersIsNone(self) -> bool:
+        o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(12))
+        return o == 0
+
 def FinalPhaseStart(builder: flatbuffers.Builder):
-    builder.StartObject(3)
+    builder.StartObject(5)
 
 def Start(builder: flatbuffers.Builder):
     FinalPhaseStart(builder)
@@ -127,6 +180,30 @@ def FinalPhaseStartInnerVector(builder, numElems: int) -> int:
 def StartInnerVector(builder, numElems: int) -> int:
     return FinalPhaseStartInnerVector(builder, numElems)
 
+def FinalPhaseAddFeedlines(builder: flatbuffers.Builder, feedlines: int):
+    builder.PrependUOffsetTRelativeSlot(3, flatbuffers.number_types.UOffsetTFlags.py_type(feedlines), 0)
+
+def AddFeedlines(builder: flatbuffers.Builder, feedlines: int):
+    FinalPhaseAddFeedlines(builder, feedlines)
+
+def FinalPhaseStartFeedlinesVector(builder, numElems: int) -> int:
+    return builder.StartVector(4, numElems, 4)
+
+def StartFeedlinesVector(builder, numElems: int) -> int:
+    return FinalPhaseStartFeedlinesVector(builder, numElems)
+
+def FinalPhaseAddCouplers(builder: flatbuffers.Builder, couplers: int):
+    builder.PrependUOffsetTRelativeSlot(4, flatbuffers.number_types.UOffsetTFlags.py_type(couplers), 0)
+
+def AddCouplers(builder: flatbuffers.Builder, couplers: int):
+    FinalPhaseAddCouplers(builder, couplers)
+
+def FinalPhaseStartCouplersVector(builder, numElems: int) -> int:
+    return builder.StartVector(4, numElems, 4)
+
+def StartCouplersVector(builder, numElems: int) -> int:
+    return FinalPhaseStartCouplersVector(builder, numElems)
+
 def FinalPhaseEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()
 
@@ -134,6 +211,7 @@ def End(builder: flatbuffers.Builder) -> int:
     return FinalPhaseEnd(builder)
 
 import mqt.scpd.flatbuffers.artifacts.FinalWire
+import mqt.scpd.flatbuffers.design.CpwCoupler
 try:
     from typing import List
 except:
@@ -147,10 +225,14 @@ class FinalPhaseT(object):
         name = None,
         wires = None,
         inner = None,
+        feedlines = None,
+        couplers = None,
     ):
         self.name = name  # type: Optional[str]
         self.wires = wires  # type: Optional[List[mqt.scpd.flatbuffers.artifacts.FinalWire.FinalWireT]]
         self.inner = inner  # type: Optional[List[mqt.scpd.flatbuffers.artifacts.FinalWire.FinalWireT]]
+        self.feedlines = feedlines  # type: Optional[List[mqt.scpd.flatbuffers.artifacts.FinalWire.FinalWireT]]
+        self.couplers = couplers  # type: Optional[List[mqt.scpd.flatbuffers.design.CpwCoupler.CpwCouplerT]]
 
     @classmethod
     def InitFromBuf(cls, buf, pos):
@@ -192,6 +274,22 @@ class FinalPhaseT(object):
                 else:
                     finalWire_ = mqt.scpd.flatbuffers.artifacts.FinalWire.FinalWireT.InitFromObj(finalPhase.Inner(i))
                     self.inner.append(finalWire_)
+        if not finalPhase.FeedlinesIsNone():
+            self.feedlines = []
+            for i in range(finalPhase.FeedlinesLength()):
+                if finalPhase.Feedlines(i) is None:
+                    self.feedlines.append(None)
+                else:
+                    finalWire_ = mqt.scpd.flatbuffers.artifacts.FinalWire.FinalWireT.InitFromObj(finalPhase.Feedlines(i))
+                    self.feedlines.append(finalWire_)
+        if not finalPhase.CouplersIsNone():
+            self.couplers = []
+            for i in range(finalPhase.CouplersLength()):
+                if finalPhase.Couplers(i) is None:
+                    self.couplers.append(None)
+                else:
+                    cpwCoupler_ = mqt.scpd.flatbuffers.design.CpwCoupler.CpwCouplerT.InitFromObj(finalPhase.Couplers(i))
+                    self.couplers.append(cpwCoupler_)
 
     # FinalPhaseT
     def Pack(self, builder):
@@ -213,6 +311,22 @@ class FinalPhaseT(object):
             for i in reversed(range(len(self.inner))):
                 builder.PrependUOffsetTRelative(innerlist[i])
             inner = builder.EndVector()
+        if self.feedlines is not None:
+            feedlineslist = []
+            for i in range(len(self.feedlines)):
+                feedlineslist.append(self.feedlines[i].Pack(builder))
+            FinalPhaseStartFeedlinesVector(builder, len(self.feedlines))
+            for i in reversed(range(len(self.feedlines))):
+                builder.PrependUOffsetTRelative(feedlineslist[i])
+            feedlines = builder.EndVector()
+        if self.couplers is not None:
+            couplerslist = []
+            for i in range(len(self.couplers)):
+                couplerslist.append(self.couplers[i].Pack(builder))
+            FinalPhaseStartCouplersVector(builder, len(self.couplers))
+            for i in reversed(range(len(self.couplers))):
+                builder.PrependUOffsetTRelative(couplerslist[i])
+            couplers = builder.EndVector()
         FinalPhaseStart(builder)
         if self.name is not None:
             FinalPhaseAddName(builder, name)
@@ -220,5 +334,9 @@ class FinalPhaseT(object):
             FinalPhaseAddWires(builder, wires)
         if self.inner is not None:
             FinalPhaseAddInner(builder, inner)
+        if self.feedlines is not None:
+            FinalPhaseAddFeedlines(builder, feedlines)
+        if self.couplers is not None:
+            FinalPhaseAddCouplers(builder, couplers)
         finalPhase = FinalPhaseEnd(builder)
         return finalPhase

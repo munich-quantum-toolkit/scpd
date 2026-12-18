@@ -267,7 +267,10 @@ public:
  * leaves a snapshot of the wires in the artifact. The first phase routes the
  * wires before any feedline stands: the inner circuit, then the ring, with a
  * meander in every resonator that is shorter than the target length. The
- * optional second phase centers the ring wires in the available space.
+ * optional second phase centers the ring wires in the available space. The
+ * third phase inserts the feedlines: a coupler on every resonator, chosen
+ * greedy chain by chain so that the feedline edges through the couplers turn
+ * least, every resonator cut back to its coupler, and every edge drawn.
  */
 class MQT_SCPD_PIPELINE_EXPORT IFinalRouter {
 public:
@@ -292,7 +295,8 @@ public:
    * that design::validate() accepts.
    * @param report Where the stage reports what it does.
    * @return One wire per connection of the assignment, one per connection of
-   * the global routing, and a snapshot of both per phase.
+   * the global routing, one per edge of the feedline chains, the couplers,
+   * and a snapshot of the wires per phase.
    * @throws std::invalid_argument When the capacity plan has no detail grid
    * or was made on another detail grid than the configuration gives, when the
    * detail routing was drawn on another grid, or when the detail routing or

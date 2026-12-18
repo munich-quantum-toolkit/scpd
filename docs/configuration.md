@@ -68,10 +68,13 @@ Every design rule is required. Every length must be positive.
 
 Planning through Detail does not use `min_bend_radius`,
 `target_resonator_length` and `resonator_length_tolerance`. Final uses
-`target_resonator_length` for the meander of a resonator. Final draws every bend
-with a radius of five router cells, and `plan` and `doctor` reject a
-`min_bend_radius` larger than the smallest bend radius on the resolved grid.
-Final does not use `resonator_length_tolerance`.
+`target_resonator_length` for the meander of a resonator and for the place of
+its coupler. Final draws every bend with a radius of five router cells, and
+`plan` and `doctor` reject a `min_bend_radius` larger than the smallest bend
+radius on the resolved grid. Once the couplers are in, Final uses
+`resonator_length_tolerance`: it refuses a coupler that leaves a resonator
+longer than the target by more, and it calls a resonator short that misses the
+target by more.
 
 ## `[grid]`
 
@@ -298,6 +301,10 @@ a Corridor failure.
 | `refinement_rounds`             | `2`       | Number of refinement sweeps over the ring; `0` turns refinement off                                                                 |
 | `refinement_corridor_spacings`  | `6`       | Width of the refinement band on each side of the path, in wire spacings; at least one                                               |
 | `refinement_fence_pairs`        | `3`       | Number of ring neighbors on each side that fence the refinement search; at least one                                                |
+| `coupler_max_shortfall`         | `0.3`     | The share of `target_resonator_length` that the feedline insertion may leave a resonator short by; from 0 to 1                      |
+| `coupler_shift`                 | `200.0`   | How far the feedline insertion moves a merged pair of couplers off the middle between their resonators, in layout units             |
+| `coupler_jog`                   | `200.0`   | The straight of the second quarter turn of a jog of a coupler lead, in layout units; `0` offers no jog                              |
+| `threads`                       | `0`       | How many processes the feedline insertion runs at once; `0` takes the available cores; at most 64                                   |
 
 Final draws every wire as a sequence of moves with a bend radius of five router
 cells, on the router grid of `router_cell_size` layout units. With snapping
@@ -311,9 +318,11 @@ penalty that comes to more than its limit on the router grid of the chip, and a
 `max_relaxation` and `length_point_clearance` whose priced discs hold more than
 16 million cells together. With `min_wire_spacing = 185.0` on cells of 10 layout
 units, this limit allows a `max_relaxation` of at most 33. They also reject an
-`obstacle_penalty_reach`, `length_point_clearance`, `coupler_length` or
-`coupler_height` that spans more router cells than the width plus the height of
-the router grid.
+`obstacle_penalty_reach`, `length_point_clearance`, `coupler_length`,
+`coupler_height`, `coupler_shift` or `coupler_jog` that spans more router cells
+than the width plus the height of the router grid. The search for a merged pair
+checks every second cell along each axis within `coupler_shift`. The estimated
+number of offsets must not exceed 16 million.
 
 The router grid holds the obstacle spacing as a closed band around the artwork,
 and an approach band one wire spacing wide in front of every routable port, as
@@ -365,8 +374,8 @@ the length points priced at up to `length_point_price` instead of closed, for
 
 The optional `pre-feedline-refinement` phase centers routed ring wires in the
 space available to them. It alternates forward and backward sweeps for
-`refinement_rounds` rounds. Set this to `0` to keep only the routing phase and
-its snapshot.
+`refinement_rounds` rounds. Set this to `0` to turn the phase off; the artifact
+then holds no snapshot of it.
 
 Each search stays within `refinement_corridor_spacings` wire spacings of the
 current path. The nearest `refinement_fence_pairs` neighbors on each side, the
@@ -381,6 +390,74 @@ its meander, the router retries without the centering penalty.
 Refinement keeps the old path if the new one would violate `min_wire_spacing` in
 more cells or with a new wire. Below one cell of spacing, it also rejects paths
 that increase the number of diagonal crossings or cross a new wire.
+
+The third phase, `feedline-insertion`, puts a coupler on every resonator and
+draws the feedline chains of the assignment through them. A coupler is a pad of
+`coupler_length` by `coupler_height` with the feedline along its far edge. The
+resonator leaves a corner of the near edge in a lead: a quarter turn and a
+straight run of 140 layout units, or `min_straight_length` when that is longer,
+and 50 layout units more. Where the lead ends, the resonator joins the rest of
+its way. So the insertion cuts every resonator at the cell of its way where the
+lead and the rest come closest to `target_resonator_length` times
+`coupler_bias`. The pad lies a quarter turn off the heading of the nearest
+launcher, turned by none, an eighth or a quarter to either side. The resonator
+leaves either corner, and the lead may make a jog: a second quarter turn and a
+straight run of `coupler_jog`. An option of a coupler is refused when what is
+left of the resonator, its lead and jog included, is longer than the target
+length and `resonator_length_tolerance`, or shorter than the target length by
+more than `coupler_max_shortfall`. It is also refused when its pad, its lead or
+the run of the feedline along the pad meets the artwork or the approach of a
+port. Two neighbors of a chain that no plain wire runs between get options built
+as one unit. The link reserves a straight run at each pad and can turn by an
+eighth or a quarter between them. The pair can move up to `coupler_shift` from
+the midpoint between the two resonators. Such a pair starts on plain options,
+and once it stands on a unit, it moves from unit to unit only.
+
+The insertion then searches every chain on its own, greedily: in up to five
+passes it weighs every option of every coupler of the chain, with the other
+couplers as they stand, and takes the cheapest. An option costs 10000 for every
+eighth turn of the feedline edges to its two neighbors, the length of the edges
+in router cells, the difference of their lengths and 20000 for a jog. A feedline
+edge keeps the clearance from the other edges of its chain, the edges of the
+other chains that have a way, the leads and pads of the couplers and the run off
+every launcher but its own. Away from their leads it may run close beside the
+resonators, but not across them, and it may run across every other wire. It
+keeps out of the boxes of the meanders. A chain whose edges then run through the
+couplers, the edges or the terminal edges of a chain before it is searched
+again, for up to three rounds. Last, every resonator is cut back to its coupler,
+and every edge keeps the way the search found or is searched again where that
+way no longer fits. An edge that then finds no way clear of the other chains is
+searched once more across their edges, so two chains can cross where they cannot
+reach their waypoints otherwise. The stage does not count such a crossing as a
+failure.
+
+In the Final artifact, the incoming edge includes the straight segment along the
+far side of the coupler pad. If the chain starts at a termination, its first
+edge includes the segment along the first pad. Consecutive routed edges share an
+endpoint.
+
+The insertion runs its searches in parallel, at most `threads` processes at
+once. Each chain, and each chain that a round searches again, runs in its own
+process. Within a chain, a coupler with at least 16 other options weighs them in
+runs of at least eight consecutive options, each run in its own process. Every
+process is a copy of the stage forked off the state it starts from, so it sees
+no work of the other processes, and the stage takes the answers in a fixed
+order. So the result and the report do not depend on `threads`. With
+`threads = 0`, the insertion takes the performance cores on macOS and, on Linux,
+the cores that the process may run on. On Windows, which has no fork, the
+searches run one after the other.
+
+Once the couplers are in, a resonator runs from its coupler to its qubit, and it
+is short when it misses `target_resonator_length` by more than
+`resonator_length_tolerance`. The lead or the pad of a coupler can come within
+`min_wire_spacing` of another wire, the lead can join the rest of its resonator
+at a sharp corner, and the feedline edges cross the wires that run between two
+couplers. The feedline-constrained routing of a later phase draws those wires
+again. Until then, the wires keep their verdicts in the artifact, the phase
+reports them as `open`, and the stage counts as failures the wires that the
+pre-feedline phases leave without a usable way and the feedline edges without a
+way. A resonator that no coupler option fits keeps its way and gets no coupler;
+like a short resonator, it is no failure.
 
 Final checks `min_wire_spacing` between the occupied cell centers of different
 wires on the router grid. The check uses the smaller cell dimension to convert

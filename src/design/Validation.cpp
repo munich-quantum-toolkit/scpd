@@ -42,6 +42,10 @@ using flatbuffers::design::UnassignedRole;
 /// parameter Threads, and far below the largest thread count of HiGHS.
 constexpr std::uint32_t MAX_SOLVER_THREADS = 1024;
 
+/// The most processes that the feedline insertion of the Final stage runs at
+/// once.
+constexpr std::uint32_t MAX_FINAL_THREADS = 64;
+
 /// The highest obstacle penalty of the Detail stage. The stage stores the
 /// penalty of every cell in one byte.
 constexpr std::uint32_t MAX_OBSTACLE_PENALTY = 255;
@@ -409,6 +413,17 @@ Problems validate(const ConfigT& config) {
       if (routing.refinement_fence_pairs == 0) {
         problems.emplace_back(
             "stages.final: refinement_fence_pairs must be at least one");
+      }
+      requireShare(routing.coupler_max_shortfall, 0.0, 1.0,
+                   "stages.final: coupler_max_shortfall", problems);
+      requireNonNegative(routing.coupler_shift, "stages.final: coupler_shift",
+                         problems);
+      requireNonNegative(routing.coupler_jog, "stages.final: coupler_jog",
+                         problems);
+      if (routing.threads > MAX_FINAL_THREADS) {
+        problems.push_back(
+            std::format("stages.final: threads must be at most {}, not {}",
+                        MAX_FINAL_THREADS, routing.threads));
       }
       requirePositive(routing.coupler_length, "stages.final: coupler_length",
                       problems);

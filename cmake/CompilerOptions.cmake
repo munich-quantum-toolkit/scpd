@@ -33,6 +33,8 @@ function(enable_project_options target_name)
     if(ENABLE_COVERAGE)
       target_compile_options(${target_name} INTERFACE --coverage -fprofile-arcs -ftest-coverage -O0)
       target_link_libraries(${target_name} INTERFACE --coverage)
+      # A forked task of MQT SCPD ends with _exit(), so it writes its coverage counts itself.
+      target_compile_definitions(${target_name} INTERFACE MQT_SCPD_COVERAGE)
     endif()
 
     if(NOT DEPLOY)

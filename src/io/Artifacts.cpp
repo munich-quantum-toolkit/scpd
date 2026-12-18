@@ -492,6 +492,34 @@ Problems validate(const ArtifactT& artifact) {
     validateFinalWires(routing.wires, routing.grid.get(), "wire", problems);
     validateFinalWires(routing.inner, routing.grid.get(), "inner wire",
                        problems);
+    validateFinalWires(routing.feedlines, routing.grid.get(), "feedline",
+                       problems);
+    if (routing.feedline_edges.size() != routing.feedlines.size()) {
+      problems.push_back(std::format(
+          "{} for {}", counted(routing.feedline_edges.size(), "feedline edge"),
+          counted(routing.feedlines.size(), "feedline")));
+    }
+    for (std::size_t index = 0; index < routing.feedline_edges.size();
+         ++index) {
+      const auto& edge = routing.feedline_edges[index];
+      if (edge == nullptr) {
+        problems.push_back(std::format("feedline edge {}: missing", index));
+        continue;
+      }
+      if (index == 0 || routing.feedline_edges[index - 1] == nullptr) {
+        continue;
+      }
+      const auto& previous = *routing.feedline_edges[index - 1];
+      if (edge->chain < previous.chain) {
+        problems.push_back(
+            std::format("feedline edge {}: chains are out of order", index));
+      } else if (edge->chain == previous.chain &&
+                 edge->from.index() != previous.to.index()) {
+        problems.push_back(std::format(
+            "feedline edge {}: the chain breaks between ports {} and {}", index,
+            previous.to.index(), edge->from.index()));
+      }
+    }
     for (std::size_t index = 0; index < routing.phases.size(); ++index) {
       const auto* phase = routing.phases[index].get();
       if (phase == nullptr) {
@@ -511,6 +539,29 @@ Problems validate(const ArtifactT& artifact) {
       validateFinalWires(phase->inner, routing.grid.get(),
                          std::format("phase {} inner wire", index), problems,
                          true);
+      const bool beforeInsertion = phase->name == "pre-feedline-routing" ||
+                                   phase->name == "pre-feedline-refinement";
+      if (beforeInsertion &&
+          (!phase->feedlines.empty() || !phase->couplers.empty())) {
+        problems.push_back(std::format(
+            "phase {}: feedlines and couplers must be empty before insertion",
+            index));
+      }
+      if ((phase->name == "feedline-insertion" || !phase->feedlines.empty()) &&
+          phase->feedlines.size() != routing.feedlines.size()) {
+        problems.push_back(std::format(
+            "phase {}: feedline count differs from the final routing", index));
+      }
+      if (phase->name == "feedline-insertion" &&
+          phase->couplers.size() != routing.couplers.size()) {
+        problems.push_back(std::format(
+            "phase {}: coupler count differs from the final routing", index));
+      }
+      validateFinalWires(phase->feedlines, routing.grid.get(),
+                         std::format("phase {} feedline", index), problems,
+                         true);
+      validateEach(phase->couplers, std::format("phase {} coupler", index),
+                   problems);
     }
     validateEach(routing.couplers, "coupler", problems);
     validateEach(routing.bridges, "bridge", problems);
@@ -685,7 +736,38 @@ Problems validate(const ArtifactT& artifact,
     }
     break;
   }
-  case StageOutput::FinalRouting:
+  case StageOutput::FinalRouting: {
+    const auto& routing = *artifact.output.AsFinalRouting();
+    const auto ports = count + routing.couplers.size();
+    for (std::size_t index = 0; index < routing.feedline_edges.size();
+         ++index) {
+      if (routing.feedline_edges[index] == nullptr) {
+        continue;
+      }
+      const auto& edge = *routing.feedline_edges[index];
+      bool terminal = false;
+      for (const auto port : {edge.from.index(), edge.to.index()}) {
+        if (port >= ports) {
+          problems.push_back(std::format("feedline edge {} names port {} of {}",
+                                         index, port, ports));
+        } else if (port < count) {
+          terminal = true;
+          if (chip.ports[port] == nullptr ||
+              chip.ports[port]->role !=
+                  flatbuffers::design::UnassignedRole::Launcher) {
+            problems.push_back(std::format(
+                "feedline edge {}: port {} is not a launcher", index, port));
+          }
+        }
+      }
+      if (edge.terminal != terminal) {
+        problems.push_back(std::format(
+            "feedline edge {}: terminal flag does not match the endpoints",
+            index));
+      }
+    }
+    break;
+  }
   case StageOutput::Geometry:
   case StageOutput::CorridorRouting:
   case StageOutput::DetailRouting:

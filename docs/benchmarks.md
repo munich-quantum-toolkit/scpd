@@ -60,7 +60,7 @@ A run writes one artifact per step into its directory, in this order:
 | assign   | `03-assign.fb`   | Assigns the ring ports to launchers and feedline chains                                    |
 | corridor | `04-corridor.fb` | Routes every connection through the partitions                                             |
 | detail   | `05-detail.fb`   | Draws every wire on the detail grid and checks clearance between routed cells              |
-| final    | `06-final.fb`    | Draws every wire with its bends on the router grid, with a meander in every resonator      |
+| final    | `06-final.fb`    | Draws every wire on the router grid, a coupler on every resonator and the feedline edges   |
 
 Global determines which bridge ports join the outer ring. Assignment uses that
 ring. The run saves its inputs as `config.toml` and `00-chip.json`. Check those
@@ -123,6 +123,8 @@ role as the datatype. Planning layers start at 20. Key layers include
 30 contains the coarse routes and separate paths that illustrate the approaches
 to their target ports. Detail and Final write `route.wire` (40),
 `route.resonator` (41), `route.inner-wire` (42), and `route.clearance` (44).
+Final also writes its feedline edges to `plan.feedline` (32) and the pads of its
+couplers to `route.coupler` (43).
 
 The published routed layouts and Table I metrics come from the research
 prototype.

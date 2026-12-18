@@ -311,6 +311,12 @@ table FinalPhase {
   wires: [FinalWire] (required);
   /// One entry per connection of the Global stage, in its order.
   inner: [FinalWire] (required);
+  /// One entry per edge of the feedline chains, in the order of
+  /// `FinalRouting.feedline_edges`. Empty before the feedline insertion.
+  feedlines: [FinalWire] (required);
+  /// The couplers as they stand at the end of the phase. Empty before the
+  /// feedline insertion.
+  couplers: [design.CpwCoupler] (required);
 }
 
 /// Output of the Final stage.
@@ -327,12 +333,33 @@ table FinalRouting {
   grid: GridExtent (required);
   wires: [FinalWire] (required);
   inner: [FinalWire] (required);
+  /// One entry per edge of the feedline chains, in chain order and from the
+  /// first waypoint of a chain to its last. An edge without a way carries no
+  /// cells.
+  feedlines: [FinalWire] (required);
+  /// What each entry of `feedlines` runs between, parallel to it.
+  feedline_edges: [FeedlineEdge] (required);
   /// What the stage had drawn at the end of each phase it ran, in order.
   phases: [FinalPhase] (required);
+  /// One coupler per resonator that the feedline insertion gave one, in the
+  /// order of the resonators in `wires`.
   couplers: [design.CpwCoupler] (required);
   bridges: [design.Bridge] (required);
   /// The connections of the Assignment whose wire has no way of its own.
   unresolved: [design.ConnectionRef] (required);
+}
+
+/// One edge of a feedline chain: the two waypoints it runs between.
+table FeedlineEdge {
+  /// The chain of the Assignment the edge belongs to.
+  chain: uint32;
+  /// The ports the edge runs from and to: a launcher of the chip, or the
+  /// port of a coupler. The port of coupler `i` follows the ports of the
+  /// chip, so its PortRef is the number of input ports plus `i`.
+  from: design.PortRef (required, native_inline);
+  to: design.PortRef (required, native_inline);
+  /// Whether the edge starts or ends at a launcher.
+  terminal: bool;
 }
 
 /// One connection's wire in its exact analytic form.
@@ -371,5 +398,5 @@ root_type Artifact;
 // The identifier records the schema version. Change the digit on an
 // incompatible schema change, so that loading an artifact written by an
 // incompatible version fails with a clear message rather than misreading it.
-file_identifier "SCP3";
+file_identifier "SCP4";
 file_extension "fb";

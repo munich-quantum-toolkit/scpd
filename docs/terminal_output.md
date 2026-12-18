@@ -154,12 +154,13 @@ mqt-scpd plan 17q → runs/17q  ·  HiGHS 1.16.0
    drawn 72/72 · 7 rounds · unrouted 0 · too close 0               0.33s
    ✓ 05-detail.fb  76.8 kB · fails 0
 🧷 final
-   pre-feedline-routing drawn 72/72 · short 0 · bad 0              1.69s
-   pre-feedline-refinement drawn 72/72 · short 0 · bad 0           3.20s
-   drawn 72/72 · short 0 · bad 0                                   3.20s
-   ✓ 06-final.fb  1.5 MB · fails 0
+   pre-feedline-routing drawn 72/72 · short 0 · bad 0              1.53s
+   pre-feedline-refinement drawn 72/72 · short 0 · bad 0           3.02s
+   feedline-insertion drawn 72/72 · edges 20/20 · turns 52 · short 3 · open 6 · bad 0  28.67s
+   drawn 72/72 · edges 20/20 · turns 52 · short 3 · open 6 · bad 0  28.67s
+   ✓ 06-final.fb  2.2 MB · fails 0
 
-✓ 6 stages · 6.82s · stopped after final · fails 0
+✓ 6 stages · 29.78s · stopped after final · fails 0
 ```
 
 With `--stage`, the header shows the run directory in place of the chip name.
@@ -234,11 +235,17 @@ could not route through the partitions. Detail counts connections with a
 corridor and inner connections that have no path, and wires that come within the
 wire clearance of another wire. The result of Detail shows the two counts as
 `unrouted` and `too close`. Final reports one entry per phase it ran, labeled
-`pre-feedline-routing` and, when enabled, `pre-feedline-refinement`. Each phase
-and the final result show how many wires have a path, how many resonators are
-`short` and how many wires are `bad`. A wire is bad if it has no path, violates
-`min_wire_spacing` or meets itself. A short resonator alone does not count as a
-failure.
+`pre-feedline-routing`, when enabled, `pre-feedline-refinement`, and
+`feedline-insertion`. Each phase and the final result show how many wires have a
+path, how many resonators are `short` and how many wires are `bad`. A wire is
+bad if it has no path, violates `min_wire_spacing` or meets itself. A short
+resonator alone does not count as a failure.
+
+The entry of `feedline-insertion` and the final result also show how many
+feedline edges have a path, as `edges`, and how many eighth turns they make in
+all, as `turns`. There `open` counts the wires that violate `min_wire_spacing`,
+mostly at the lead of a coupler, and `bad` counts the wires that the earlier
+phases leave bad and the feedline edges without a path.
 
 With `-v`, Final reports each pass and round. During routing, `open` counts
 released wires that still need a path. During refinement and at the end of a

@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -58,6 +59,9 @@ TEST(MeanderInsertion, LeavesAWayThatIsLongEnoughAsItIs) {
   EXPECT_FALSE(result.inserted);
   EXPECT_EQ(way, before);
   EXPECT_NEAR(result.lengthBefore, 200.0, 1e-9);
+  // Without a meander, the box of the meander is empty.
+  EXPECT_GT(result.meander.minX, result.meander.maxX);
+  EXPECT_GT(result.meander.minY, result.meander.maxY);
 }
 
 TEST(MeanderInsertion, LengthensAWayWithOneLoopThatDoesNotMeetTheWay) {
@@ -74,6 +78,28 @@ TEST(MeanderInsertion, LengthensAWayWithOneLoopThatDoesNotMeetTheWay) {
   EXPECT_TRUE(way.back().samePlace(straightWay().back()));
   PathLoopScratch scratch;
   EXPECT_FALSE(pathSelfIntersects(way, SIDE, SIDE, scratch));
+  // The box of the meander holds every cell of the way that the straight
+  // way does not have, and lies inside the box of the whole way.
+  const auto& box = result.meander;
+  ASSERT_LE(box.minX, box.maxX);
+  ASSERT_LE(box.minY, box.maxY);
+  const auto straight = straightWay();
+  for (const auto& point : way) {
+    if (std::ranges::none_of(straight, [&](const PathPoint& cell) {
+          return cell.samePlace(point);
+        })) {
+      EXPECT_TRUE(point.x >= box.minX && point.x <= box.maxX &&
+                  point.y >= box.minY && point.y <= box.maxY);
+    }
+  }
+  const auto [lowX, highX] = std::ranges::minmax(
+      way, {}, [](const PathPoint& point) { return point.x; });
+  const auto [lowY, highY] = std::ranges::minmax(
+      way, {}, [](const PathPoint& point) { return point.y; });
+  EXPECT_GE(box.minX, lowX.x);
+  EXPECT_LE(box.maxX, highX.x);
+  EXPECT_GE(box.minY, lowY.y);
+  EXPECT_LE(box.maxY, highY.y);
 }
 
 TEST(MeanderInsertion, PrefersTheSideOfTheWayThatCostsLess) {
