@@ -291,7 +291,7 @@ class FakeModel:
         self.NodeCount = 12.0
 
     @property
-    def ObjBound(self) -> float:  # ruff: ignore[invalid-function-name]
+    def ObjBound(self) -> float:  # ruff: ignore[non-lowercase-function-name]
         """The best bound, or the error of Gurobi when the fake has none to give.
 
         Raises:
@@ -303,11 +303,11 @@ class FakeModel:
         return self.gurobi.bound
 
     @property
-    def MIPGap(self) -> float:  # ruff: ignore[invalid-function-name]
+    def MIPGap(self) -> float:  # ruff: ignore[non-lowercase-function-name]
         """The relative gap."""
         return self.gurobi.gap
 
-    def setParam(self, name: str, value: float) -> None:  # ruff: ignore[invalid-function-name]
+    def setParam(self, name: str, value: float) -> None:  # ruff: ignore[non-lowercase-function-name]
         """Record a parameter of the solve."""
         self.gurobi.parameters[name] = value
 
@@ -327,7 +327,7 @@ class FakeModel:
         self.gurobi.released.append("model")
 
     @staticmethod
-    def getVars() -> list[FakeVariable]:  # ruff: ignore[invalid-function-name]
+    def getVars() -> list[FakeVariable]:  # ruff: ignore[non-lowercase-function-name]
         """The variables, in an order other than the one of the model.
 
         Returns:
@@ -344,7 +344,7 @@ class FakeEnvironment:
         self.gurobi = gurobi
 
     @staticmethod
-    def setParam(name: str, value: float) -> None:  # ruff: ignore[invalid-function-name]
+    def setParam(name: str, value: float) -> None:  # ruff: ignore[non-lowercase-function-name]
         """Accept a parameter of the environment."""
         del name, value
 
@@ -384,7 +384,7 @@ class FakeGurobi:
         self.disposed = 0
         self.released: list[str] = []
 
-    def Env(self, *, empty: bool) -> FakeEnvironment:  # ruff: ignore[invalid-function-name]
+    def Env(self, *, empty: bool) -> FakeEnvironment:  # ruff: ignore[non-lowercase-function-name]
         """A new environment.
 
         Returns:
