@@ -181,7 +181,7 @@ def _run_plan(
             # A stage that fails in any way ends the run with the reason in its block and the
             # closing line, never with a traceback: the core raises ValueError and RuntimeError,
             # but a solver of the user's own may raise anything.
-            except Exception as error:  # ruff: ignore[blind-except]
+            except Exception as error:  # ruff: ignore[catch-exception-or-base-exception]
                 return _stage_failed(console, block, error, last, step)
             block.artifact(result.path.name, result.size)
         last = step

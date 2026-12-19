@@ -311,7 +311,7 @@ def _final_phase_problems(phase: FinalPhaseT) -> list[str]:
     return problems
 
 
-def _check_list(items: list | None, name: str, check, problems: list[str]) -> None:  # ruff: ignore[missing-type-function-argument]
+def _check_list(items: list | None, name: str, check, problems: list[str]) -> None:  # ruff: ignore[unannotated-parameter]
     """Report a missing list, then the problems of each of its items with the item's index."""
     if items is None:
         problems.append(f"{name} is missing")
