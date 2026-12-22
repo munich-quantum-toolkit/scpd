@@ -131,24 +131,24 @@ NearestBlocked nearestBlocked(const BitGrid& blocked) {
   }
   // Along each row: the column of the nearest blocked cell of the row. Of
   // two columns at the same distance, the left one.
-  constexpr auto NONE = static_cast<uint32_t>(-1);
-  std::vector<uint32_t> column(blocked.size(), NONE);
+  constexpr auto none = static_cast<uint32_t>(-1);
+  std::vector<uint32_t> column(blocked.size(), none);
   for (uint32_t y = 0; y < height; ++y) {
     const std::size_t row = static_cast<std::size_t>(y) * width;
-    uint32_t last = NONE;
+    uint32_t last = none;
     for (uint32_t x = 0; x < width; ++x) {
       if (blocked.test(row + x)) {
         last = x;
       }
       column[row + x] = last;
     }
-    last = NONE;
+    last = none;
     for (uint32_t x = width; x-- > 0;) {
       if (blocked.test(row + x)) {
         last = x;
       }
       auto& own = column[row + x];
-      if (last != NONE && (own == NONE || last - x < x - own)) {
+      if (last != none && (own == none || last - x < x - own)) {
         own = last;
       }
     }
@@ -168,7 +168,7 @@ NearestBlocked nearestBlocked(const BitGrid& blocked) {
     };
     for (uint32_t y = 0; y < height; ++y) {
       const auto nearest = column[(static_cast<std::size_t>(y) * width) + x];
-      if (nearest == NONE) {
+      if (nearest == none) {
         continue;
       }
       const auto dx = static_cast<int64_t>(nearest) - static_cast<int64_t>(x);

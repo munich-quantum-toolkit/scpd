@@ -51,6 +51,7 @@
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -2217,9 +2218,9 @@ public:
             distanceToWay(cell, option.arc) <= limit ||
             std::ranges::any_of(option.body, [&](const std::size_t body) {
               const auto at = static_cast<std::int64_t>(body);
+              const std::int64_t row = at / width;
               return std::hypot(static_cast<double>(at % width) - cell.x,
-                                static_cast<double>(at / width) - cell.y) <=
-                     limit;
+                                static_cast<double>(row) - cell.y) <= limit;
             });
         if (near && places[index].first != NO_OWNER) {
           marks[places[index].first][places[index].second].insert(fail);
@@ -2495,9 +2496,11 @@ public:
       }
     }
     for (std::uint32_t round = 0; round <= rings; ++round) {
-      const auto direct = candidates;
-      for (const auto index : direct) {
-        const auto [chain, at] = places[index];
+      // add() appends to the candidates, so the ring takes only those that
+      // stood before it.
+      const auto direct = candidates.size();
+      for (std::size_t k = 0; k < direct; ++k) {
+        const auto [chain, at] = places[candidates[k]];
         if (chain == NO_OWNER) {
           continue;
         }
@@ -4431,19 +4434,16 @@ private:
         cells);
     const auto searched =
         wire.resonator ? run(std::min(cells, wire.lead.size()), cells) : Path{};
-    for (const auto& edge : edges) {
+    return std::ranges::any_of(edges, [&](const Edge& edge) {
       const auto& other = wires[edge.wire];
       if (!other.drawn || other.way.empty()) {
-        continue;
+        return false;
       }
-      if ((!head.empty() && waysCross(head, other.way)) ||
-          (!tail.empty() && waysCross(tail, other.way)) ||
-          (!edge.terminal && !searched.empty() &&
-           waysCross(searched, other.way))) {
-        return true;
-      }
-    }
-    return false;
+      return (!head.empty() && waysCross(head, other.way)) ||
+             (!tail.empty() && waysCross(tail, other.way)) ||
+             (!edge.terminal && !searched.empty() &&
+              waysCross(searched, other.way));
+    });
   }
 
   /// Whether a way breaks the crossing rule or a feedline rule under the
@@ -4481,9 +4481,11 @@ private:
       const bool runEnds = at + 1 == way.size() ||
                            way[at + 1].primitive != point.primitive ||
                            way[at + 1].heading != point.heading;
-      exitOf[at] =
-          runEnds ? (at + 1 < way.size() ? way[at + 1].heading : point.heading)
-                  : exitOf[at + 1];
+      if (!runEnds) {
+        exitOf[at] = exitOf[at + 1];
+      } else {
+        exitOf[at] = at + 1 < way.size() ? way[at + 1].heading : point.heading;
+      }
     }
     const auto own = ownAnchor(wire);
     const auto reach = couplerReach();
@@ -5638,7 +5640,7 @@ private:
       const auto here = static_cast<std::size_t>((y * boxWidth) + x);
       const auto q = nearest.cell[here];
       if (q == grid::NO_NEAREST || end[q] || nearest.squared[here] == 0 ||
-          nearest.squared[here] > static_cast<std::uint32_t>(r * r)) {
+          std::cmp_greater(nearest.squared[here], r * r)) {
         return 0;
       }
       const auto qx = static_cast<std::int64_t>(q % boxWidth);
@@ -5651,7 +5653,8 @@ private:
     for (const auto& point : own) {
       const auto x = static_cast<std::int64_t>(point.x) - minX;
       const auto y = static_cast<std::int64_t>(point.y) - minY;
-      if (x >= 0 && y >= 0 && x < boxWidth && y < boxHeight) {
+      if (x >= 0 && y >= 0 && std::cmp_less(x, boxWidth) &&
+          std::cmp_less(y, boxHeight)) {
         vote += sideOf(x, y);
       }
     }
@@ -5661,8 +5664,8 @@ private:
     const auto ownSide = vote > 0 ? 1 : -1;
     const auto limit = static_cast<double>(reach);
     const auto rise = static_cast<double>(peak - std::min(peak, base));
-    for (std::int64_t y = 0; y < boxHeight; ++y) {
-      for (std::int64_t x = 0; x < boxWidth; ++x) {
+    for (std::int64_t y = 0; std::cmp_less(y, boxHeight); ++y) {
+      for (std::int64_t x = 0; std::cmp_less(x, boxWidth); ++x) {
         const auto side = sideOf(x, y);
         if (side == 0 || side == ownSide) {
           continue;
@@ -7569,10 +7572,8 @@ private:
       const bool endpoint = point.coupler == points[edge.from].coupler ||
                             point.coupler == points[edge.to].coupler;
       for (const auto& cell : option.feedline) {
-        if (!endpoint) {
-          closeCell(cell.x, cell.y);
-        } else if (!cell.samePlace(objective.source) &&
-                   !cell.samePlace(objective.target)) {
+        if (!endpoint || (!cell.samePlace(objective.source) &&
+                          !cell.samePlace(objective.target))) {
           closeCell(cell.x, cell.y);
         }
       }

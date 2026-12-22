@@ -160,9 +160,9 @@ struct MeanderResult {
  * and only then with loops along the diagonals. The length is measured as
  * samplePath() renders the path.
  *
- * @param primitives The primitive tables that @p path refers to.
- * @param path The path. It carries the meander when one was inserted, and is
- * unchanged otherwise.
+ * @param primitives The primitive tables that @p original refers to.
+ * @param original The path. It carries the meander when one was inserted, and
+ * is unchanged otherwise.
  * @param required The length the path has to reach, in cells.
  * @param enterable Whether a cell may carry the meander.
  * @param options The shape of the meander.
@@ -170,7 +170,7 @@ struct MeanderResult {
  * @return What came of the insertion.
  */
 [[nodiscard]] MQT_SCPD_ROUTING_EXPORT MeanderResult
-insertMeander(const MovePrimitives& primitives, Path& path, double required,
+insertMeander(const MovePrimitives& primitives, Path& original, double required,
               const CellPredicate& enterable, const MeanderOptions& options,
               const CellPrice& price);
 
