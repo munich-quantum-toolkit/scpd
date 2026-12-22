@@ -746,6 +746,16 @@ def test_the_final_picture_draws_the_routed_centerlines(run: RunDirectory) -> No
         assert sum(x for x, _ in pad) / 4 == pytest.approx(coupler.center.x)
         assert sum(y for _, y in pad) / 4 == pytest.approx(coupler.center.y)
         assert math.dist(pad[0], pad[1]) == pytest.approx(coupler.length)
+        # The resonator leaves the pad off a corner of its near edge, the edge from the third corner
+        # to the fourth.
+        port = (coupler.port.center.x, coupler.port.center.y)
+        along, across = (
+            sum((port[k] - pad[start][k]) * (pad[end][k] - pad[start][k]) for k in range(2))
+            / math.dist(pad[start], pad[end])
+            for start, end in ((0, 1), (1, 2))
+        )
+        assert min(abs(along), abs(along - coupler.length)) == pytest.approx(0.0, abs=1e-6)
+        assert coupler.height < across <= coupler.height + 2 * routing.grid.cellHeight
         assert math.dist(pad[1], pad[2]) == pytest.approx(coupler.height)
     svg = layout_svg(chip, stage="final", planning=geometry)
     assert svg.count('class="l-coupler"') == 1
