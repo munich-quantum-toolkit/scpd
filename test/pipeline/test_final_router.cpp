@@ -886,8 +886,7 @@ TEST(FinalRouter, CountsAFeedlineEdgeWithoutAWayAsAFail) {
 TEST(FinalRouter, SolvesAChainAgainThatMeetsAChainBeforeIt) {
   // Two chains of one resonator each cross the chip, one from left to right
   // and one from bottom to top, so the second meets the first. The second is
-  // solved again, and where it finds no way clear of the first, the commit
-  // draws it across.
+  // solved again, and its edges may cross the first.
   auto config = launcherToLauncherConfig();
   config.rules->target_resonator_length = 700.0;
   RingPlan planned;

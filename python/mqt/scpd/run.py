@@ -730,7 +730,7 @@ class RunDirectory:
 
         Raises:
             RunError: If an artifact has no readable record or its bytes or inputs have changed.
-        """  # ruff: ignore[docstring-extraneous-exception]  # _check_records() raises it
+        """  # ruff: ignore[extraneous-docstring-exception]  # _check_records() raises it
         names = list(STAGE_FILES)
         return self._check_records(names[: names.index(stage) + 1], digests, {stage: data} if data is not None else {})
 
