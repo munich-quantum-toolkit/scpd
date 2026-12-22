@@ -1442,7 +1442,7 @@ bool DubinsRouter::reaches(const PathPoint& source, const PathPoint& target) {
   if (start == goal) {
     return true;
   }
-  reachMarks.resize((static_cast<std::size_t>(gridWidth) * gridHeight + 63) /
+  reachMarks.resize(((static_cast<std::size_t>(gridWidth) * gridHeight) + 63) /
                     64);
   const auto mark = [&](const std::size_t cell) {
     reachMarks[cell / 64] |= uint64_t{1} << (cell % 64);
