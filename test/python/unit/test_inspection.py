@@ -241,9 +241,9 @@ STAGE_OUTPUTS = [
                     couplers=[],
                 )
             ],
-            couplers=[coupler(3)],
+            couplers=[coupler(0)],
             bridges=[BridgeT(center=PointT(5.0, 6.0), rotation=Rotation.R45, width=60.0, height=60.0)],
-            unresolved=[ConnectionRefT(7)],
+            unresolved=[ConnectionRefT(0)],
         ),
         {
             "grid": {
@@ -279,9 +279,9 @@ STAGE_OUTPUTS = [
             ],
             "couplers": [
                 {
-                    "connection": {"index": 3},
+                    "connection": {"index": 0},
                     "port": {
-                        "label": "Coupler3.port0",
+                        "label": "Coupler0.port0",
                         "center": {"x": 1.0, "y": 2.0},
                         "orientation": 90.0,
                         "role": "Coupler",
@@ -295,7 +295,7 @@ STAGE_OUTPUTS = [
             "bridges": [
                 {"center": {"x": 5.0, "y": 6.0}, "rotation": "R45", "width": 60.0, "height": 60.0},
             ],
-            "unresolved": [{"index": 7}],
+            "unresolved": [{"index": 0}],
         },
         id="final",
     ),

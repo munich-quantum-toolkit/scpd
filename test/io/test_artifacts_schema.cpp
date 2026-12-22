@@ -734,6 +734,9 @@ TEST(ArtifactSchema, FinalRoutingKeepsTheCreatedPortsAndTheFailures) {
   // so a reloaded run can rebuild the grown port list without the stage.
   FinalRoutingT final;
   final.grid = std::make_unique<GridExtentT>();
+  for (int wire = 0; wire < 8; ++wire) {
+    final.wires.push_back(std::make_unique<FinalWireT>());
+  }
   final.couplers.push_back(makeCoupler(3));
   final.bridges.push_back(makeBridge());
   final.unresolved = {ConnectionRef(7)};
@@ -781,6 +784,36 @@ TEST(ArtifactSchema, FinalRoutingKeepsTheCreatedPortsAndTheFailures) {
       (std::vector<std::string>{"feedline edge 1: chains are out of order"}));
   next.chain = 4;
   EXPECT_TRUE(validate(wrap(final)).empty());
+
+  // A coupler completes a connection of its own.
+  final.couplers.push_back(makeCoupler(3));
+  final.couplers.push_back(makeCoupler(8));
+  final.unresolved = {ConnectionRef(9)};
+  EXPECT_EQ(
+      validate(wrap(final)),
+      (std::vector<std::string>{"coupler 1: connection 3 already has a coupler",
+                                "coupler 2 names connection 8 of 8",
+                                "unresolved connection 9 of 8"}));
+}
+
+TEST(ArtifactSchema, RefusesACouplerThatCannotBeDrawn) {
+  FinalRoutingT final;
+  final.grid = std::make_unique<GridExtentT>();
+  final.wires.push_back(std::make_unique<FinalWireT>());
+  auto& coupler = *final.couplers.emplace_back(makeCoupler(0));
+  EXPECT_TRUE(validate(wrap(final)).empty());
+
+  constexpr auto nan = std::numeric_limits<double>::quiet_NaN();
+  coupler.center = Point(nan, 800.0);
+  coupler.rotation = std::bit_cast<Rotation>(std::uint8_t{200});
+  coupler.port->center = Point(1200.0, nan);
+  coupler.port->orientation = nan;
+  EXPECT_EQ(
+      validate(wrap(final)),
+      (std::vector<std::string>{
+          "coupler 0: center must be finite", "coupler 0: rotation is unknown",
+          "coupler 0: port: center must be finite",
+          "coupler 0: port: orientation must be finite"}));
 }
 
 TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
@@ -942,6 +975,7 @@ TEST(ArtifactSchema, ReadArtifactRejectsAnUnsetRole) {
 TEST(ArtifactSchema, WriteArtifactRejectsIncompleteComponents) {
   FinalRoutingT final;
   final.grid = std::make_unique<GridExtentT>();
+  final.wires.push_back(std::make_unique<FinalWireT>());
   final.couplers.push_back(makeCoupler(0));
   final.couplers.back()->port.reset();
   final.bridges.push_back(makeBridge());

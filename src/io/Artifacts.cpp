@@ -564,6 +564,30 @@ Problems validate(const ArtifactT& artifact) {
                    problems);
     }
     validateEach(routing.couplers, "coupler", problems);
+    std::vector<bool> coupled(routing.wires.size(), false);
+    for (std::size_t index = 0; index < routing.couplers.size(); ++index) {
+      if (routing.couplers[index] == nullptr) {
+        continue;
+      }
+      const auto connection = routing.couplers[index]->connection.index();
+      if (connection >= coupled.size()) {
+        problems.push_back(std::format("coupler {} names connection {} of {}",
+                                       index, connection, coupled.size()));
+      } else if (coupled[connection]) {
+        problems.push_back(
+            std::format("coupler {}: connection {} already has a coupler",
+                        index, connection));
+      } else {
+        coupled[connection] = true;
+      }
+    }
+    for (const auto connection : routing.unresolved) {
+      if (connection.index() >= routing.wires.size()) {
+        problems.push_back(std::format("unresolved connection {} of {}",
+                                       connection.index(),
+                                       routing.wires.size()));
+      }
+    }
     validateEach(routing.bridges, "bridge", problems);
     break;
   }
