@@ -17,6 +17,7 @@
 #include "mqt-scpd/flatbuffers/design.hpp"
 #include "mqt-scpd/flatbuffers/geometry.hpp"
 #include "mqt-scpd/grid/BitGrid.hpp"
+#include "mqt-scpd/grid/DistanceTransform.hpp"
 #include "mqt-scpd/grid/GridMetrics.hpp"
 #include "mqt-scpd/grid/PortBands.hpp"
 #include "mqt-scpd/grid/Rasterize.hpp"
@@ -50,6 +51,7 @@
 #include <numeric>
 #include <optional>
 #include <ranges>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -193,6 +195,49 @@ constexpr std::size_t GREEDY_RUN = 8;
 /// No cost: an option or a way that cannot be built.
 constexpr std::uint64_t UNREACHABLE = std::numeric_limits<std::uint64_t>::max();
 
+/// How many ring neighbors to each side fence a wire in the
+/// feedline-constrained routing. The edges of the chains cut the order of
+/// the ring, so one neighbor to each side no longer says where a wire may
+/// run.
+constexpr std::uint32_t FEEDLINE_FENCE_PAIRS = 3;
+
+/// How far the rising halo of a released wire reaches in the
+/// feedline-constrained routing, in clearances.
+constexpr std::uint32_t RISING_HALO_CLEARANCES = 3;
+
+/// The price at the outer edge of the rising halo of a released wire in the
+/// feedline-constrained routing, as a multiple of the price at the wire.
+constexpr std::uint32_t RISING_HALO_PEAK = 3;
+
+/// How far the meander of the feedline-constrained routing may miss the
+/// target length, as a multiple of the length tolerance. The phase counts
+/// a resonator against the tolerance itself.
+constexpr double SWEEP_LENGTH_BAND = 4.0;
+
+/// The repair of the feedline-constrained routing: how many trials it makes
+/// at most, how many options of one coupler a wave tries, how many rounds a
+/// trial sweeps, and after how many rounds without fewer fails a trial ends.
+/// A trial ends early when more wires than the bad wires before it and
+/// REPAIR_FAIL_MARGIN find no way in a round.
+constexpr std::uint32_t REPAIR_TRIALS = 100;
+constexpr std::size_t REPAIR_OPTIONS = 2;
+constexpr std::uint32_t REPAIR_ROUNDS = 4;
+constexpr std::uint32_t REPAIR_STALE_ROUNDS = 1;
+constexpr std::uint32_t REPAIR_FAIL_MARGIN = 1;
+
+/// How many times the repair adds the chain neighbors of its candidates when
+/// every option of the candidates has been tried.
+constexpr std::uint32_t REPAIR_WIDENINGS = 2;
+
+/// How many trials of one wave that do better than the chip may be routed
+/// in full, the best first, until one of them stays better.
+constexpr std::size_t REPAIR_ACCEPTS = 21;
+
+/// The squeeze of a feedline edge: every how many cells of the edge it is
+/// measured, and how far to each side, in cells.
+constexpr std::uint32_t SQUEEZE_STEP = 5;
+constexpr std::uint32_t SQUEEZE_REACH = 300;
+
 // --------------------------------------------------------------- The tuning
 
 /// Every parameter of the stage, converted once onto the router grid.
@@ -277,8 +322,8 @@ struct Tuning {
   std::uint32_t terminalSlot = 0;
   std::uint32_t terminalStubExtra = 0;
   std::int64_t edgeBoxMargin = 0;
-  /// How many processes the greedy search of the feedline insertion runs at
-  /// once; zero takes the available cores (forked::Budget).
+  /// How many processes the feedline insertion and the repair run at once;
+  /// zero takes the available cores (forked::Budget).
   std::uint32_t threads = 0;
 };
 
@@ -415,6 +460,12 @@ struct Scene {
   /// Assigned feeds outside the launcher rectangle whose cells are free of
   /// artwork and keepout. A wire may start at its own feed there.
   std::unordered_set<std::size_t> boundaryFeeds;
+  /// The cells that the approach bands close behind the ports and that
+  /// nothing else closes. Before the feedline insertion they keep the wires
+  /// out of the room behind a port. The feedline-constrained routing opens
+  /// them, so that from then on a band closes only the run in front of its
+  /// port.
+  std::vector<std::size_t> behindPorts;
   /// The cell each routable port is reached at, by port index.
   std::unordered_map<std::uint32_t, std::size_t> targetCell;
   /// The heading a wire arrives at each routable port with, by port index.
@@ -549,6 +600,12 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
     scene.launcherHeading.emplace(index, routing::reverse(heading));
   }
 
+  // The cells of the bands behind the ports, and the cells that stay closed
+  // when the feedline-constrained routing opens them: the run of every band
+  // in front of its port, and the gaps behind the islands.
+  std::vector<std::size_t> behind;
+  std::unordered_set<std::size_t> kept;
+  grid::BitGrid front(scene.router.width, scene.router.height);
   // The approach of every routable port: a band one wire spacing wide that
   // runs the minimum straight length out of the port and further back behind
   // it, so that a wire reaches the port along its orientation and no other
@@ -600,6 +657,17 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
         .halfWidth =
             grid::bandHalfWidth(rules.min_wire_spacing, scene.router, step)};
     const auto stamped = grid::stampBand(scene.blocked, band);
+    auto run = band;
+    run.backward = 0;
+    for (const auto cell : grid::stampBand(front, run).cells) {
+      kept.insert(cell);
+      front.set(cell, false);
+    }
+    for (std::size_t k = 0; k < stamped.cells.size(); ++k) {
+      if (!stamped.wasBlocked[k]) {
+        behind.push_back(stamped.cells[k]);
+      }
+    }
     // Behind the port the band seals the artwork for the feedline edges as
     // well: no edge runs between the island of a port and the body behind
     // it.
@@ -621,6 +689,7 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
           .reach = grid::cellsFor(GAP_REACH, scene.router),
           .intoBody = grid::cellsFor(GAP_INTO_BODY, scene.router)};
       for (const auto cell : grid::gapBehindIsland(raster.blocked, gap)) {
+        kept.insert(cell);
         scene.blocked.set(cell, true);
         scene.obstacles.set(cell, true);
         scene.boundaryFeeds.erase(cell);
@@ -631,6 +700,11 @@ void blockOutsideTheLaunchers(const ChipT& chip, Scene& scene) {
                                                       step, &scene.obstacles)) {
       scene.targetCell.emplace(index, *target);
       scene.arrival.emplace(index, heading);
+    }
+  }
+  for (const auto cell : behind) {
+    if (!kept.contains(cell)) {
+      scene.behindPorts.push_back(cell);
     }
   }
   return scene;
@@ -847,6 +921,29 @@ struct Wire {
   std::uint64_t relaxedOut = 0;
   /// Whether it is an edge of a feedline chain.
   bool feedline = false;
+  /// The coupler a resonator leaves once the feedline insertion put it in,
+  /// by index; NO_OWNER where there is none. A feedline edge also names the
+  /// coupler it arrives at.
+  std::uint32_t couplerAtSource = NO_OWNER;
+  std::uint32_t couplerAtTarget = NO_OWNER;
+  /// The straight run a wire leaves its source on, in cells, where it differs
+  /// from the default of startStubOf(). A resonator from its coupler leaves on
+  /// no run, because its lead is one.
+  std::optional<std::uint32_t> startStub;
+  /// The straight run a wire arrives at its target on, in cells.
+  std::uint32_t endStub = 0;
+  /// The lead of a resonator from its coupler up to the source of its
+  /// search. No search sees it, so the way found is put behind it.
+  Path lead;
+  /// Whether its way is longer than the target length and the tolerance
+  /// once its coupler is in.
+  bool tooLong = false;
+  /// The feedline edge that a plain wire of the ring crosses: the edge
+  /// between the couplers of the resonators to either side of it in the
+  /// ring, by key; NO_OWNER for none.
+  std::uint32_t bridged = NO_OWNER;
+  /// Whether a relaxation released it and it has not been drawn since.
+  bool ripped = false;
 };
 
 /// What one pass of the driver does.
@@ -859,6 +956,20 @@ struct Pass {
   std::uint32_t reach = 0;
   /// The straight run out of the source, in cells.
   std::uint32_t straightStart = 0;
+  /// Whether it runs under the feedline constraints: every wire is drawn
+  /// again against the edges of the chains and the crossing rule.
+  bool feedlines = false;
+  /// Under the feedline constraints: whether the wires that hold already
+  /// stay as they are, and whether a settled wire whose way no longer holds
+  /// is drawn again.
+  bool onlyUnsettled = false;
+  bool recheckSettled = false;
+  /// How many rounds without fewer fails end the pass; zero for
+  /// STALE_ROUNDS.
+  std::uint32_t staleRounds = 0;
+  /// How many wires may find no way in a round before the pass ends; zero
+  /// for no limit.
+  std::uint32_t failBudget = 0;
 };
 
 /// The heading of one step between two neighboring cells, or the heading of
@@ -942,18 +1053,29 @@ struct Fails {
   std::uint32_t open = 0;
   /// Resonators whose way is shorter than the target length asks.
   std::uint32_t tooShort = 0;
+  /// Resonators whose way is longer than the target length and the
+  /// tolerance, once the couplers are in.
+  std::uint32_t tooLong = 0;
+  /// Wires that break the rule of the feedline crossings.
+  std::uint32_t crossing = 0;
   /// Wires whose way meets itself.
   std::uint32_t loops = 0;
   /// Wires with any of the above, each counted once.
   std::uint32_t failing = 0;
-  /// Wires without a usable way: unrouted, open or meeting themselves, each
-  /// counted once.
+  /// Wires without a usable way: unrouted, open, crossing or meeting
+  /// themselves, each counted once.
   std::uint32_t broken = 0;
   /// Which ones, for the lines at the level of the items.
   std::vector<std::string> unroutedIds;
   std::vector<std::string> openIds;
   std::vector<std::string> shortIds;
+  std::vector<std::string> longIds;
+  std::vector<std::string> crossingIds;
   std::vector<std::string> loopIds;
+  /// The keys of the unrouted, open and crossing wires, for the repair.
+  std::vector<std::uint32_t> unroutedKeys;
+  std::vector<std::uint32_t> openKeys;
+  std::vector<std::uint32_t> crossingKeys;
   /// The verdict against every wire, by key, as the bits of FinalVerdict.
   std::vector<std::uint8_t> verdicts;
 };
@@ -964,7 +1086,7 @@ struct Fails {
 /// direction, and differs from another pass only in its parameters.
 class Driver {
 public:
-  Driver(const Scene& routingScene, const Tuning& settings, Report reporter)
+  Driver(Scene& routingScene, const Tuning& settings, Report reporter)
       : scene(routingScene), tuning(settings), report(std::move(reporter)),
         primitives(std::make_shared<const MovePrimitives>(BEND_RADIUS)),
         scratch(scene.router.width, scene.router.height),
@@ -1083,8 +1205,13 @@ public:
     }
     fixPlaces(wires, members, pass);
     seed(wires, members, pass);
+    if (pass.feedlines) {
+      beginFeedlinePass(wires, members, pass);
+    }
     auto fewest = std::numeric_limits<std::uint32_t>::max();
     std::uint32_t stale = 0;
+    const auto staleLimit =
+        pass.staleRounds > 0 ? pass.staleRounds : STALE_ROUNDS;
     say(std::format("{}: {}{}up to {}{}{} each way", pass.name,
                     counted(total, "wire"), FIGURE_SEPARATOR,
                     counted(pass.rounds, "round"), FIGURE_SEPARATOR,
@@ -1097,9 +1224,18 @@ public:
       currentRound = round;
       std::uint32_t tried = 0;
       std::uint32_t won = 0;
+      bool aborted = false;
       for (std::uint32_t at = 0; at < total; ++at) {
+        if (pass.failBudget > 0 && tried - won > pass.failBudget) {
+          aborted = true;
+          break;
+        }
         report.progress(pass.name, roundName, at, total);
         auto& wire = wires[members[forward ? at : (total - 1 - at)]];
+        if (wire.feasible && wire.routed && pass.recheckSettled &&
+            !isLegal(wire, wires, false)) {
+          wire.routed = false;
+        }
         if (!wire.feasible || wire.routed) {
           continue;
         }
@@ -1112,7 +1248,8 @@ public:
       // Unrouted is a wire without a way of its own; open is a wire whose
       // way is not settled, because a wire released it and it has not been
       // drawn again; short is a resonator that kept a way without room for
-      // its meander. A round without any of them ends the pass.
+      // its meander, or once its coupler is in a way too long. A round
+      // without any of them ends the pass.
       std::uint32_t unrouted = 0;
       std::uint32_t open = 0;
       std::uint32_t tooShort = 0;
@@ -1121,9 +1258,10 @@ public:
         if (!wire.feasible) {
           continue;
         }
+        const bool offLength = wire.tooShort || wire.tooLong;
         unrouted += wire.drawn ? 0 : 1;
-        tooShort += (wire.drawn && wire.tooShort) ? 1 : 0;
-        open += (wire.drawn && !wire.tooShort && !wire.routed) ? 1 : 0;
+        tooShort += (wire.drawn && offLength) ? 1 : 0;
+        open += (wire.drawn && !offLength && !wire.routed) ? 1 : 0;
       }
       const auto fails = unrouted + open + tooShort;
       report.progress(pass.name, roundName, total, total);
@@ -1136,13 +1274,18 @@ public:
       if (fails == 0) {
         break;
       }
+      if (aborted) {
+        say(std::format("{}: more than {} without a way in a round, stopping",
+                        pass.name, counted(pass.failBudget, "wire")));
+        break;
+      }
       // A round that leaves as many fails as the best round before it has
       // moved nothing the next round can use. The rounds let a wire take
       // room that a later one has not claimed yet, and once that stops they
       // only cost searches.
       stale = fails < fewest ? 0 : stale + 1;
       fewest = std::min(fewest, fails);
-      if (stale >= STALE_ROUNDS) {
+      if (stale >= staleLimit) {
         say(std::format("{}: {} without fewer fails, stopping", pass.name,
                         counted(stale, "round")));
         break;
@@ -1158,6 +1301,10 @@ public:
     }
     const auto fails = failsOf(wires, members);
     sayFails(pass.name, fails, total);
+    if (pass.feedlines) {
+      say(std::format("{}: {} refused for not crossing the edge of the wire",
+                      pass.name, counted(bridgeRefusals, "way")));
+    }
     return fails.failing;
   }
 
@@ -1299,15 +1446,19 @@ public:
         ++fails.failing;
         ++fails.broken;
         fails.unroutedIds.push_back(wireId(wire));
+        fails.unroutedKeys.push_back(wire.key);
         hold(wire, fba::FinalVerdict::Unrouted);
         continue;
       }
       ++fails.drawn;
       lift(wire);
-      const bool open =
-          crossed[wire.key] || conflictsIn(wire.way, wire, wires) != 0;
+      const bool open = crossed[wire.key] ||
+                        conflictsIn(wire.way, wire, wires) != 0 ||
+                        crossesItsChain(wire, wires);
       place(wire);
       wire.tooShort = isShort(wire);
+      wire.tooLong = isLong(wire);
+      const bool crossing = breaksTheCrossingRule(wire, wire.way, wires);
       // A search never returns a way that meets itself, but a way the Detail
       // stage drew may, and the check counts it.
       const bool loop = routing::pathSelfIntersects(
@@ -1315,6 +1466,7 @@ public:
       if (open) {
         ++fails.open;
         fails.openIds.push_back(wireId(wire));
+        fails.openKeys.push_back(wire.key);
         hold(wire, fba::FinalVerdict::Open);
       }
       if (wire.tooShort) {
@@ -1322,15 +1474,26 @@ public:
         fails.shortIds.push_back(wireId(wire));
         hold(wire, fba::FinalVerdict::Short);
       }
+      if (wire.tooLong) {
+        ++fails.tooLong;
+        fails.longIds.push_back(wireId(wire));
+        hold(wire, fba::FinalVerdict::Long);
+      }
+      if (crossing) {
+        ++fails.crossing;
+        fails.crossingIds.push_back(wireId(wire));
+        fails.crossingKeys.push_back(wire.key);
+        hold(wire, fba::FinalVerdict::Crossing);
+      }
       if (loop) {
         ++fails.loops;
         fails.loopIds.push_back(wireId(wire));
         hold(wire, fba::FinalVerdict::Loop);
       }
-      if (open || wire.tooShort || loop) {
+      if (open || wire.tooShort || wire.tooLong || crossing || loop) {
         ++fails.failing;
       }
-      if (open || loop) {
+      if (open || crossing || loop) {
         ++fails.broken;
       }
     }
@@ -1388,6 +1551,16 @@ public:
             verdict("bad", fails.broken)};
   }
 
+  /// The figures of the feedline-constrained routing: how many wires have a
+  /// way, how many resonators miss the target length to either side, how
+  /// many wires break the crossing rule, and how many are bad.
+  [[nodiscard]] static std::vector<Figure>
+  feedlineFigures(const Fails& fails, const std::uint32_t total) {
+    return {drawnFigure(fails, total), verdict("short", fails.tooShort),
+            verdict("long", fails.tooLong), verdict("crossing", fails.crossing),
+            verdict("bad", fails.broken)};
+  }
+
   /// The figures of the feedline insertion: how many wires have a way, how
   /// many feedline edges have one and how many eighth turns they make in
   /// all, how many resonators are short, how many wires come within the
@@ -1433,6 +1606,8 @@ public:
          {std::pair{"unrouted", &fails.unroutedIds},
           std::pair{"open", &fails.openIds},
           std::pair{"short", &fails.shortIds},
+          std::pair{"long", &fails.longIds},
+          std::pair{"crossing", &fails.crossingIds},
           std::pair{"meeting itself", &fails.loopIds}}) {
       if (!ids->empty()) {
         tell(std::format("{}: {} {}", name, verdictName, joined(*ids)));
@@ -1466,6 +1641,9 @@ public:
     PathPoint anchor;
     PathPoint centre;
     std::uint32_t secondStraight = 0;
+    /// How many cells of `arc` the first quarter turn and its straight take.
+    std::size_t firstLead = 0;
+    PathPoint arcEnd;
     Path arc;
     std::vector<std::size_t> body;
     PathPoint in;
@@ -1487,6 +1665,12 @@ public:
     std::uint32_t wire = NO_OWNER;
     std::vector<CouplerOption> options;
     std::size_t chosen = 0;
+    /// Whether the chosen option stands: its body is an obstacle.
+    bool applied = false;
+    /// The wires of the feedline edges that arrive at the coupler and leave
+    /// it, by key; NO_OWNER until the insertion commits them.
+    std::uint32_t edgeIn = NO_OWNER;
+    std::uint32_t edgeOut = NO_OWNER;
   };
 
   /// A point of a feedline chain: a launcher, or a coupler.
@@ -1508,6 +1692,34 @@ public:
     std::uint32_t wire = NO_OWNER;
     bool terminal = false;
   };
+
+  /// The way of a wire as the artifact holds it. A feedline edge also takes
+  /// the straight segment along the far side of the pad it arrives at, and the
+  /// first edge of a chain that starts at a termination also takes the segment
+  /// along the first pad, so that consecutive edges share an endpoint.
+  [[nodiscard]] Path drawnWay(const Wire& wire) const {
+    if (!wire.feedline || !wire.drawn || wire.slot >= edges.size()) {
+      return wire.way;
+    }
+    const auto& edge = edges[wire.slot];
+    const auto& points = chains[edge.chain];
+    Path way = wire.way;
+    if (edge.from == 0 && !points.front().fixed) {
+      const auto& coupler = couplers[points.front().coupler];
+      const auto& run = coupler.options[coupler.chosen].feedline;
+      if (!run.empty() && run.back().samePlace(way.front())) {
+        way.insert(way.begin(), run.begin(), run.end() - 1);
+      }
+    }
+    if (!points[edge.to].fixed) {
+      const auto& coupler = couplers[points[edge.to].coupler];
+      const auto& run = coupler.options[coupler.chosen].feedline;
+      if (!run.empty() && run.front().samePlace(way.back())) {
+        way.insert(way.end(), run.begin() + 1, run.end());
+      }
+    }
+    return way;
+  }
 
   /// The coupler of every resonator that the feedline insertion put one on.
   [[nodiscard]] const std::vector<Coupler>& couplerList() const {
@@ -1549,6 +1761,7 @@ public:
     greedyRouted = 0;
     couplersIn = true;
     foreignRoomStale = true;
+    bodies = grid::BitGrid(scene.router.width, scene.router.height);
     closeMeanders(wires);
     buildApproaches(wires);
 
@@ -1706,6 +1919,854 @@ public:
     return {drawn, angle};
   }
 
+  // ---------------------------------- The feedline-constrained routing
+
+  /// Starts the feedline-constrained routing: the cells of the approach
+  /// bands behind the ports open (Scene::behindPorts), the edges of the
+  /// chains bind every other wire from now on, and every plain wire of the
+  /// ring learns the edge it crosses.
+  void startFeedlineRouting(std::vector<Wire>& wires) {
+    feedlinesIn = true;
+    std::uint64_t opened = 0;
+    for (const auto cell : scene.behindPorts) {
+      if (scene.blocked.test(cell)) {
+        scene.blocked.set(cell, false);
+        ++opened;
+      }
+    }
+    say(std::format("feedline routing: {} behind the ports opened",
+                    counted(opened, "band cell")));
+    foreignRoomStale = true;
+    // The insertion draws the edges without charging them; from here on
+    // they stand in the field like every other wire.
+    for (const auto& edge : edges) {
+      place(wires[edge.wire]);
+    }
+    assignBridges(wires);
+    const auto bridging = std::ranges::count_if(
+        wires, [](const Wire& wire) { return wire.bridged != NO_OWNER; });
+    say(std::format(
+        "feedline routing: {} cross an edge between couplers",
+        counted(static_cast<std::uint64_t>(bridging), "plain wire")));
+  }
+
+  /// Tells every plain wire of the ring which feedline edge it crosses: the
+  /// edge between the couplers of the resonators to either side of it in the
+  /// ring (bridgersOf()). It crosses that edge at a right angle, and no
+  /// other.
+  void assignBridges(std::vector<Wire>& wires) const {
+    for (const auto& edge : edges) {
+      if (edge.terminal) {
+        continue;
+      }
+      for (const auto key : bridgers[edge.chain][edge.from]) {
+        wires[key].bridged = edge.wire;
+      }
+    }
+  }
+
+  /// The ring with the terminal edges of the chains in it: the edge that
+  /// arrives at a coupler from a launcher right before the resonator of the
+  /// coupler, and the edge that leaves it for a launcher right after. The
+  /// edge of a chain without a coupler runs from launcher to launcher and
+  /// stands next to no resonator, so it comes after the ring. The edges
+  /// between couplers are drawn where their wires cross them.
+  [[nodiscard]] std::vector<std::uint32_t>
+  ringWithEdges(const std::vector<Wire>& wires,
+                const std::vector<std::uint32_t>& members) const {
+    std::vector<std::uint32_t> withEdges;
+    for (const auto key : members) {
+      const auto coupler = wires[key].couplerAtSource;
+      const auto terminal = [&](const std::uint32_t edge) {
+        return edge != NO_OWNER && edges[wires[edge].slot].terminal;
+      };
+      if (coupler != NO_OWNER && terminal(couplers[coupler].edgeIn)) {
+        withEdges.push_back(couplers[coupler].edgeIn);
+      }
+      withEdges.push_back(key);
+      if (coupler != NO_OWNER && terminal(couplers[coupler].edgeOut)) {
+        withEdges.push_back(couplers[coupler].edgeOut);
+      }
+    }
+    for (const auto& edge : edges) {
+      const auto& wire = wires[edge.wire];
+      if (wire.couplerAtSource == NO_OWNER &&
+          wire.couplerAtTarget == NO_OWNER) {
+        withEdges.push_back(edge.wire);
+      }
+    }
+    return withEdges;
+  }
+
+  /// The state a trial of the repair changes: the wires, the option of every
+  /// coupler with its pad, and the count of the sweeps, which the relaxation
+  /// reads.
+  struct Snapshot {
+    std::vector<Wire> wires;
+    std::vector<std::size_t> chosen;
+    grid::BitGrid bodies;
+    std::uint32_t sweepSerial = 0;
+  };
+
+  [[nodiscard]] Snapshot snapshotOf(const std::vector<Wire>& wires) const {
+    Snapshot taken{.wires = wires,
+                   .chosen = {},
+                   .bodies = bodies,
+                   .sweepSerial = sweepSerial};
+    for (const auto& coupler : couplers) {
+      taken.chosen.push_back(coupler.chosen);
+    }
+    return taken;
+  }
+
+  /// Puts a snapshot back. The field is charged again from what the wires
+  /// hold, in the order of their keys, and the crossing rule is built again,
+  /// so that every trial starts from the same state.
+  void restore(std::vector<Wire>& wires, const Snapshot& taken) {
+    wires = taken.wires;
+    bodies = taken.bodies;
+    sweepSerial = taken.sweepSerial;
+    for (std::size_t index = 0; index < couplers.size(); ++index) {
+      couplers[index].chosen = taken.chosen[index];
+    }
+    foreignRoomStale = true;
+    field = Field(scene.router, tuning);
+    for (auto& wire : wires) {
+      const bool placed = std::exchange(wire.placed, false);
+      const bool endsOnly = std::exchange(wire.endsOnly, false);
+      if (placed) {
+        place(wire);
+      } else if (endsOnly) {
+        field.charge(wire.fixed);
+        wire.endsOnly = true;
+      }
+    }
+    rebuildCrossingRule(wires);
+  }
+
+  /// The couplers that turn together: a coupler on an option, and on an
+  /// option of a merged pair its partner on the option tied to it.
+  [[nodiscard]] std::vector<std::pair<std::uint32_t, std::size_t>>
+  unitOf(const std::uint32_t index, const std::size_t option) const {
+    std::vector<std::pair<std::uint32_t, std::size_t>> unit{{index, option}};
+    const auto& chosen = couplers[index].options[option];
+    if (chosen.mergedWith != NO_OWNER) {
+      unit.emplace_back(chosen.mergedWith, chosen.mergedOption);
+    }
+    return unit;
+  }
+
+  /// Turns couplers to other options and draws every edge at them again, in
+  /// chain order, as the insertion draws an edge (routeEdge()). Nothing
+  /// changes when an edge finds no way.
+  ///
+  /// An edge that is not drawn stands on the way the insertion chose for it
+  /// (edgeWayOf()). So the edge into a turned coupler keeps the clearance
+  /// from the way that the insertion chose for the edge out of it, and a
+  /// turn whose new edges need that room finds no way.
+  [[nodiscard]] bool turnCouplers(
+      std::vector<Wire>& wires,
+      const std::vector<std::pair<std::uint32_t, std::size_t>>& turns) {
+    const auto taken = snapshotOf(wires);
+    std::vector<std::uint32_t> keys;
+    for (const auto& [index, option] : turns) {
+      for (const auto key : {couplers[index].edgeIn, couplers[index].edgeOut}) {
+        if (key != NO_OWNER && std::ranges::find(keys, key) == keys.end()) {
+          keys.push_back(key);
+        }
+      }
+    }
+    std::ranges::sort(keys, {}, [&](const std::uint32_t key) {
+      return edges[wires[key].slot].from;
+    });
+    for (const auto key : keys) {
+      auto& wire = wires[key];
+      lift(wire);
+      wire.way.clear();
+      wire.drawn = false;
+    }
+    for (const auto& [index, option] : turns) {
+      applyOption(wires, index, option);
+    }
+    for (const auto key : keys) {
+      auto& wire = wires[key];
+      const auto edge = edges[wire.slot];
+      const auto& points = chains[edge.chain];
+      wire.objective.source = sourceOf(points[edge.from]);
+      wire.objective.target = targetOf(points[edge.to]);
+      const auto [startRun, endRun] = runsOfEdge(edge);
+      wire.startStub = startRun;
+      wire.endStub = endRun;
+      wire.fixed.clear();
+      wire.way = routeEdge(wires, wire.objective, edge);
+      if (wire.way.empty()) {
+        restore(wires, taken);
+        return false;
+      }
+      wire.drawn = true;
+      wire.routed = false;
+      place(wire);
+    }
+    return true;
+  }
+
+  /// The wires a turned coupler unsettles: its resonator, its two edges and
+  /// every wire of the ring between it and the next resonator to either
+  /// side.
+  [[nodiscard]] std::vector<std::uint32_t>
+  unsettledBy(const std::vector<Wire>& wires,
+              const std::vector<std::uint32_t>& members,
+              const std::uint32_t index) const {
+    const auto& coupler = couplers[index];
+    std::vector<std::uint32_t> unsettled{coupler.wire};
+    for (const auto key : {coupler.edgeIn, coupler.edgeOut}) {
+      if (key != NO_OWNER) {
+        unsettled.push_back(key);
+      }
+    }
+    const auto found = std::ranges::find(members, coupler.wire);
+    const auto total = members.size();
+    if (found == members.end() || total < 2) {
+      return unsettled;
+    }
+    const auto at = static_cast<std::size_t>(found - members.begin());
+    for (const std::size_t back : {std::size_t{0}, std::size_t{1}}) {
+      for (std::size_t step = 1; step < total; ++step) {
+        const auto place =
+            back == 0 ? (at + step) % total : (at + total - step) % total;
+        const auto& wire = wires[members[place]];
+        if (wire.resonator) {
+          break;
+        }
+        unsettled.push_back(wire.key);
+      }
+    }
+    return unsettled;
+  }
+
+  /// The chain and the waypoint of every coupler, by index.
+  [[nodiscard]] std::vector<std::pair<std::uint32_t, std::size_t>>
+  placesOfCouplers() const {
+    std::vector<std::pair<std::uint32_t, std::size_t>> places(couplers.size(),
+                                                              {NO_OWNER, 0});
+    for (std::uint32_t chain = 0; chain < chains.size(); ++chain) {
+      for (std::size_t at = 0; at < chains[chain].size(); ++at) {
+        if (!chains[chain][at].fixed) {
+          places[chains[chain][at].coupler] = {chain, at};
+        }
+      }
+    }
+    return places;
+  }
+
+  /// The drawn feedline edges with a cell within `reach` of a cell, by index.
+  [[nodiscard]] std::vector<std::size_t>
+  edgesNear(const std::vector<Wire>& wires, const PathPoint& cell,
+            const double reach) const {
+    std::vector<std::size_t> near;
+    for (std::size_t index = 0; index < edges.size(); ++index) {
+      const auto& wire = wires[edges[index].wire];
+      if (wire.drawn && distanceToWay(cell, wire.way) <= reach) {
+        near.push_back(index);
+      }
+    }
+    return near;
+  }
+
+  /// The couplers that the bad wires blame, in the order of the stretches of
+  /// their chains (blame segments) that hold the most bad wires.
+  ///
+  /// - An open wire blames its own edge, the edge it bridges, and the edge
+  ///   of every wire it conflicts with and the edge that wire bridges. At
+  ///   the first cell of each conflict it also blames the edges within
+  ///   couplerReach() and the couplers whose lead or pad lies within the
+  ///   clearance.
+  /// - A wire that breaks the crossing rule blames the edges within the
+  ///   clearance and two cells of the first cell that breaks it.
+  /// - Either blames the edges within the clearance and a cell of where
+  ///   its search starts, its own edge excepted.
+  ///
+  /// An edge marks its two waypoints, a coupler its own. The runs of marked
+  /// waypoints of a chain, widened by one waypoint to either side, are the
+  /// stretches.
+  [[nodiscard]] std::vector<std::uint32_t>
+  blamedCouplers(std::vector<Wire>& wires, const Fails& fails) {
+    const auto places = placesOfCouplers();
+    std::vector<std::vector<std::set<std::uint32_t>>> marks(chains.size());
+    for (std::uint32_t chain = 0; chain < chains.size(); ++chain) {
+      marks[chain].assign(chains[chain].size(), {});
+    }
+    const auto blameEdge = [&](const std::size_t index,
+                               const std::uint32_t fail) {
+      if (index < edges.size()) {
+        marks[edges[index].chain][edges[index].from].insert(fail);
+        marks[edges[index].chain][edges[index].to].insert(fail);
+      }
+    };
+    const auto edgeOfWire = [&](const std::uint32_t key) {
+      return key != NO_OWNER && wires[key].feedline
+                 ? static_cast<std::size_t>(wires[key].slot)
+                 : edges.size();
+    };
+    const auto width = static_cast<std::int64_t>(scene.router.width);
+    const auto limit = static_cast<double>(tuning.clearance);
+    const auto blameCouplersNear = [&](const PathPoint& cell,
+                                       const std::uint32_t fail) {
+      for (std::uint32_t index = 0; index < couplers.size(); ++index) {
+        const auto& option = couplers[index].options[couplers[index].chosen];
+        const bool near =
+            distanceToWay(cell, option.arc) <= limit ||
+            std::ranges::any_of(option.body, [&](const std::size_t body) {
+              const auto at = static_cast<std::int64_t>(body);
+              const std::int64_t row = at / width;
+              return std::hypot(static_cast<double>(at % width) - cell.x,
+                                static_cast<double>(row) - cell.y) <= limit;
+            });
+        if (near && places[index].first != NO_OWNER) {
+          marks[places[index].first][places[index].second].insert(fail);
+        }
+      }
+    };
+    const auto blameAtTheStart = [&](const Wire& wire,
+                                     const std::uint32_t fail) {
+      const auto stub =
+          static_cast<std::int64_t>(startStubOf(wire, tuning.straightStart));
+      const auto& source = wire.objective.source;
+      const auto v = routing::headingVector(source.heading);
+      const auto x = static_cast<std::int64_t>(source.x) + (v.dx * stub);
+      const auto y = static_cast<std::int64_t>(source.y) + (v.dy * stub);
+      if (!scene.router.contains(x, y)) {
+        return;
+      }
+      const PathPoint start{.x = static_cast<std::uint32_t>(x),
+                            .y = static_cast<std::uint32_t>(y),
+                            .heading = source.heading,
+                            .primitive = 0};
+      for (const auto index : edgesNear(wires, start, limit + 1.0)) {
+        if (edges[index].wire != wire.key) {
+          blameEdge(index, fail);
+        }
+      }
+    };
+    for (const auto key : fails.openKeys) {
+      auto& wire = wires[key];
+      std::vector<std::pair<std::uint32_t, PathPoint>> where;
+      std::vector<std::uint8_t> near(wires.size(), 0);
+      lift(wire);
+      static_cast<void>(conflictsIn(wire.way, wire, wires, near, &where));
+      place(wire);
+      blameEdge(edgeOfWire(key), key);
+      blameEdge(edgeOfWire(wire.bridged), key);
+      for (const auto& [owner, cell] : where) {
+        blameEdge(edgeOfWire(owner), key);
+        blameEdge(edgeOfWire(wires[owner].bridged), key);
+        for (const auto index : edgesNear(wires, cell, couplerReach())) {
+          blameEdge(index, key);
+        }
+        blameCouplersNear(cell, key);
+      }
+      blameAtTheStart(wire, key);
+    }
+    for (const auto key : fails.crossingKeys) {
+      const auto& wire = wires[key];
+      if (const auto cell = crossingCellOf(wire, wire.way); cell.has_value()) {
+        for (const auto index : edgesNear(wires, *cell, limit + 2.0)) {
+          blameEdge(index, key);
+        }
+      }
+      blameAtTheStart(wire, key);
+    }
+    // The stretches: the runs of marked waypoints, widened by one to either
+    // side and merged where they touch.
+    struct Stretch {
+      std::uint32_t chain = 0;
+      std::size_t lo = 0;
+      std::size_t hi = 0;
+      std::size_t fails = 0;
+    };
+    std::vector<Stretch> stretches;
+    for (std::uint32_t chain = 0; chain < chains.size(); ++chain) {
+      const auto size = chains[chain].size();
+      for (std::size_t at = 0; at < size;) {
+        if (marks[chain][at].empty()) {
+          ++at;
+          continue;
+        }
+        auto end = at;
+        while (end + 1 < size && !marks[chain][end + 1].empty()) {
+          ++end;
+        }
+        const auto lo = at > 0 ? at - 1 : 0;
+        const auto hi = std::min(size - 1, end + 1);
+        if (!stretches.empty() && stretches.back().chain == chain &&
+            stretches.back().hi >= lo) {
+          stretches.back().hi = hi;
+        } else {
+          stretches.push_back({.chain = chain, .lo = lo, .hi = hi, .fails = 0});
+        }
+        at = end + 1;
+      }
+    }
+    for (auto& stretch : stretches) {
+      std::set<std::uint32_t> held;
+      for (auto at = stretch.lo; at <= stretch.hi; ++at) {
+        held.insert(marks[stretch.chain][at].begin(),
+                    marks[stretch.chain][at].end());
+      }
+      stretch.fails = held.size();
+    }
+    std::ranges::stable_sort(stretches, std::ranges::greater{},
+                             &Stretch::fails);
+    std::vector<std::uint32_t> blamed;
+    for (const auto& stretch : stretches) {
+      if (stretch.hi <= stretch.lo) {
+        continue;
+      }
+      for (auto at = stretch.lo; at <= stretch.hi; ++at) {
+        const auto& point = chains[stretch.chain][at];
+        if (!point.fixed) {
+          blamed.push_back(point.coupler);
+        }
+      }
+    }
+    return blamed;
+  }
+
+  /// The wires that squeeze a way against the artwork, and by how much:
+  /// from every SQUEEZE_STEP-th cell of the way past `skipStart` and before
+  /// `skipEnd`, a line to either side at a right angle runs to the first
+  /// cell of artwork inside the rectangle of the launchers. The wires it
+  /// passes on the way need the clearance and a cell each, and the artwork
+  /// the clearance. The shortfall of the worst line, zero for none, and
+  /// the wires on it.
+  [[nodiscard]] std::pair<double, std::vector<std::uint32_t>>
+  squeezeOf(const Path& way, const std::size_t skipStart,
+            const std::size_t skipEnd, const std::uint32_t self) const {
+    double worst = 0.0;
+    std::vector<std::uint32_t> squeezing;
+    if (way.size() < 3 || skipStart + skipEnd >= way.size()) {
+      return {worst, squeezing};
+    }
+    const auto width = static_cast<std::int64_t>(scene.router.width);
+    std::int64_t minX = width;
+    std::int64_t minY = scene.router.height;
+    std::int64_t maxX = -1;
+    std::int64_t maxY = -1;
+    for (const auto& [port, slot] : scene.launcherCell) {
+      const auto place = scene.router.cell(slot);
+      minX = std::min<std::int64_t>(minX, place.x());
+      maxX = std::max<std::int64_t>(maxX, place.x());
+      minY = std::min<std::int64_t>(minY, place.y());
+      maxY = std::max<std::int64_t>(maxY, place.y());
+    }
+    const auto clearance = static_cast<double>(tuning.clearance);
+    for (auto at = skipStart; at + skipEnd < way.size(); at += SQUEEZE_STEP) {
+      const auto& cell = way[at];
+      for (const int side : {2, -2}) {
+        const auto v =
+            routing::headingVector(routing::turned(cell.heading, side));
+        const bool diagonal = v.dx != 0 && v.dy != 0;
+        std::set<std::uint32_t> owners;
+        const auto noteOwners = [&](const std::int64_t x,
+                                    const std::int64_t y) {
+          field.forEachOwner(static_cast<std::size_t>((y * width) + x),
+                             [&](const std::uint32_t owner) {
+                               if (owner != self) {
+                                 owners.insert(owner);
+                               }
+                             });
+        };
+        auto x = static_cast<std::int64_t>(cell.x);
+        auto y = static_cast<std::int64_t>(cell.y);
+        std::uint32_t steps = 0;
+        for (std::uint32_t step = 1; step <= SQUEEZE_REACH; ++step) {
+          x += v.dx;
+          y += v.dy;
+          if (x <= minX || x >= maxX || y <= minY || y >= maxY) {
+            break;
+          }
+          const auto index = static_cast<std::size_t>((y * width) + x);
+          if (scene.components.test(index) && !bodies.test(index)) {
+            steps = step;
+            break;
+          }
+          noteOwners(x, y);
+          if (diagonal) {
+            // A way can pass between two diagonal cells without standing on
+            // either; the two axial neighbors of the step catch it.
+            noteOwners(x - v.dx, y);
+            noteOwners(x, y - v.dy);
+          }
+        }
+        if (steps == 0 || owners.empty()) {
+          continue;
+        }
+        const auto length =
+            static_cast<double>(steps) * (diagonal ? std::numbers::sqrt2 : 1.0);
+        const auto need = clearance + (static_cast<double>(owners.size()) *
+                                       (clearance + 1.0));
+        if (need - length > worst) {
+          worst = need - length;
+          squeezing.assign(owners.begin(), owners.end());
+        }
+      }
+    }
+    return {worst, squeezing};
+  }
+
+  /// The couplers whose turn may free the bad wires, in the order the
+  /// repair tries them:
+  ///
+  /// 1. The coupler of a bad resonator or the couplers of a bad edge; for a
+  ///    bad plain wire the couplers of the nearest resonator to either side
+  ///    in the ring.
+  /// 2. The couplers the bad wires blame (blamedCouplers()).
+  /// 3. The couplers of every edge that squeezes a bad wire against the
+  ///    artwork (squeezeOf()).
+  /// 4. The neighbors in their chains of all these, `rings` times over.
+  ///
+  /// The second coupler of a merged pair stands for the pair by the first.
+  [[nodiscard]] std::vector<std::uint32_t>
+  repairCandidates(std::vector<Wire>& wires,
+                   const std::vector<std::uint32_t>& members,
+                   const Fails& fails, const std::uint32_t rings) {
+    const auto places = placesOfCouplers();
+    std::vector<std::uint32_t> candidates;
+    const auto add = [&](std::uint32_t index) {
+      if (index == NO_OWNER) {
+        return;
+      }
+      if (const auto [chain, at] = places[index];
+          chain != NO_OWNER && at > 0 && mergedPairAt(chain, at - 1)) {
+        index = chains[chain][at - 1].coupler;
+      }
+      if (std::ranges::find(candidates, index) == candidates.end()) {
+        candidates.push_back(index);
+      }
+    };
+    const auto bad = badKeysOf(fails);
+    for (const auto key : bad) {
+      const auto& wire = wires[key];
+      if (wire.feedline) {
+        add(wire.couplerAtSource);
+        add(wire.couplerAtTarget);
+        continue;
+      }
+      if (wire.couplerAtSource != NO_OWNER) {
+        add(wire.couplerAtSource);
+        continue;
+      }
+      const auto found = std::ranges::find(members, wire.key);
+      if (found == members.end()) {
+        continue;
+      }
+      const auto at = static_cast<std::size_t>(found - members.begin());
+      const auto total = members.size();
+      for (const std::size_t back : {std::size_t{0}, std::size_t{1}}) {
+        for (std::size_t step = 1; step < total; ++step) {
+          const auto& other =
+              wires[members[back == 0 ? (at + step) % total
+                                      : (at + total - step) % total]];
+          if (other.resonator) {
+            add(other.couplerAtSource);
+            break;
+          }
+        }
+      }
+    }
+    for (const auto index : blamedCouplers(wires, fails)) {
+      add(index);
+    }
+    for (const auto& edge : edges) {
+      const auto& wire = wires[edge.wire];
+      if (!wire.drawn) {
+        continue;
+      }
+      const auto [worst, squeezing] = squeezeOf(
+          wire.way, startStubOf(wire, tuning.straightStart) + BEND_RADIUS,
+          wire.endStub + BEND_RADIUS, wire.key);
+      if (worst > 0.0 && std::ranges::any_of(squeezing, [&](const auto key) {
+            return std::ranges::find(bad, key) != bad.end();
+          })) {
+        for (const auto at : {edge.from, edge.to}) {
+          if (!chains[edge.chain][at].fixed) {
+            add(chains[edge.chain][at].coupler);
+          }
+        }
+      }
+    }
+    for (std::uint32_t round = 0; round <= rings; ++round) {
+      // add() appends to the candidates, so the ring takes only those that
+      // stood before it.
+      const auto direct = candidates.size();
+      for (std::size_t k = 0; k < direct; ++k) {
+        const auto [chain, at] = places[candidates[k]];
+        if (chain == NO_OWNER) {
+          continue;
+        }
+        const auto& points = chains[chain];
+        const auto last =
+            at + 1 < points.size() && mergedPairAt(chain, at) ? at + 1 : at;
+        if (at > 0 && !points[at - 1].fixed) {
+          add(points[at - 1].coupler);
+        }
+        if (last + 1 < points.size() && !points[last + 1].fixed) {
+          add(points[last + 1].coupler);
+        }
+      }
+    }
+    return candidates;
+  }
+
+  /// The keys of the bad wires: unrouted, then open, then crossing.
+  [[nodiscard]] static std::vector<std::uint32_t>
+  badKeysOf(const Fails& fails) {
+    std::vector<std::uint32_t> keys = fails.unroutedKeys;
+    keys.insert(keys.end(), fails.openKeys.begin(), fails.openKeys.end());
+    keys.insert(keys.end(), fails.crossingKeys.begin(),
+                fails.crossingKeys.end());
+    return keys;
+  }
+
+  /// How a state of the repair compares: by its bad wires first, then by
+  /// all its fails.
+  using Score = std::pair<std::uint32_t, std::uint32_t>;
+  [[nodiscard]] static Score scoreOf(const Fails& fails) {
+    return {fails.broken, fails.failing};
+  }
+
+  /// Runs `work` with the report of the stage silenced.
+  template <typename Work> void quietly(const Work& work) {
+    const auto loud = std::exchange(report, Report());
+    work();
+    report = loud;
+  }
+
+  /// One trial of the repair: a coupler on an option, and what the state
+  /// came to with it, if its edges found a way.
+  struct Trial {
+    std::uint32_t coupler = 0;
+    std::size_t option = 0;
+    std::optional<Score> score;
+  };
+
+  /// Turns the unit of a coupler and an option and draws what the turn
+  /// unsettles again by a pass: the resonator, its edges and the ring
+  /// between the resonators to either side (unsettledBy()), every wire whose
+  /// way the turn broke, and the bad wires. False when its edges find no
+  /// way.
+  bool tryTurn(std::vector<Wire>& wires,
+               const std::vector<std::uint32_t>& members, const Fails& current,
+               const Trial& trial, const Pass& pass) {
+    bool turned = false;
+    quietly([&] {
+      turned = turnCouplers(wires, unitOf(trial.coupler, trial.option));
+    });
+    if (!turned) {
+      return false;
+    }
+    for (const auto& [index, option] : unitOf(trial.coupler, trial.option)) {
+      for (const auto key : unsettledBy(wires, members, index)) {
+        wires[key].routed = false;
+      }
+    }
+    for (const auto member : members) {
+      auto& wire = wires[member];
+      if (wire.routed && wire.feasible && !isLegal(wire, wires, false)) {
+        wire.routed = false;
+      }
+    }
+    for (const auto key : badKeysOf(current)) {
+      wires[key].routed = false;
+    }
+    quietly([&] { static_cast<void>(sweep(wires, members, pass)); });
+    return true;
+  }
+
+  /// The repair of the feedline-constrained routing: while bad wires are
+  /// left, it turns a coupler near them to another of its options and draws
+  /// what the turn unsettles again.
+  ///
+  /// A wave takes the candidates (repairCandidates()) and the REPAIR_OPTIONS
+  /// options of each not tried yet, those whose pad lies farthest from the
+  /// bad wires first. Options with a jog join once the candidates are spent
+  /// and two more rings of chain neighbors have not helped. Every trial of a
+  /// wave starts from the same state, each in a task of its own
+  /// (runTasks()), and draws again what its turn unsettles, by at most
+  /// REPAIR_ROUNDS rounds. The trials better than the state they start
+  /// from are then turned for good with the whole feedline pass, the best
+  /// first, until one stays better. A trial whose edges find no way does
+  /// not count against REPAIR_TRIALS.
+  ///
+  /// @return The fails the repair ends on.
+  Fails repair(std::vector<Wire>& wires,
+               const std::vector<std::uint32_t>& members,
+               const std::vector<std::uint32_t>& every, const Pass& pass) {
+    auto current = failsOf(wires, every);
+    const auto before = current;
+    // The searches of a trial often find no way. The reach check refuses
+    // such a search before it runs when the corridor does not join its ends
+    // (DubinsRouter::setReachCheck()).
+    router.setReachCheck(true);
+    Pass local = pass;
+    local.onlyUnsettled = true;
+    local.recheckSettled = true;
+    local.rounds = std::min(pass.rounds, REPAIR_ROUNDS);
+    local.staleRounds = REPAIR_STALE_ROUNDS;
+    std::uint32_t trials = 0;
+    std::uint32_t withoutWay = 0;
+    std::uint32_t turned = 0;
+    std::uint32_t widened = 0;
+    bool jogs = false;
+    std::set<std::pair<std::uint32_t, std::size_t>> tried;
+    while (current.broken > 0 && trials < REPAIR_TRIALS &&
+           withoutWay <= 2 * REPAIR_TRIALS) {
+      report.progress("feedline repair", "trials", trials, REPAIR_TRIALS);
+      const auto bad = badKeysOf(current);
+      const auto fromBad = [&](const PathPoint& centre) {
+        double least = std::numeric_limits<double>::max();
+        for (const auto key : bad) {
+          least = std::min(least, distanceToWay(centre, wires[key].way));
+        }
+        return least;
+      };
+      std::vector<Trial> wave;
+      const auto places = placesOfCouplers();
+      for (const auto index :
+           repairCandidates(wires, members, current, widened)) {
+        const auto& coupler = couplers[index];
+        const auto [chain, at] = places[index];
+        if (chain == NO_OWNER) {
+          continue;
+        }
+        std::vector<std::size_t> options;
+        for (const auto option : openOptionsOf(chain, at)) {
+          if (option != coupler.chosen && !tried.contains({index, option}) &&
+              (jogs || coupler.options[option].secondStraight == 0)) {
+            options.push_back(option);
+          }
+        }
+        std::ranges::stable_sort(
+            options, std::ranges::greater{}, [&](const std::size_t option) {
+              return fromBad(coupler.options[option].centre);
+            });
+        for (std::size_t k = 0; k < REPAIR_OPTIONS && k < options.size(); ++k) {
+          wave.push_back({.coupler = index, .option = options[k], .score = {}});
+        }
+      }
+      if (wave.empty()) {
+        if (widened < REPAIR_WIDENINGS) {
+          ++widened;
+          say(std::format("feedline repair: candidates spent, ring {} of "
+                          "chain neighbors joins",
+                          widened));
+          continue;
+        }
+        if (!jogs) {
+          jogs = true;
+          say("feedline repair: candidates spent, options with a jog join");
+          continue;
+        }
+        break;
+      }
+      if (wave.size() > REPAIR_TRIALS - trials) {
+        wave.resize(REPAIR_TRIALS - trials);
+      }
+      local.failBudget = current.broken + REPAIR_FAIL_MARGIN;
+      for (const auto& trial : wave) {
+        tried.insert({trial.coupler, trial.option});
+      }
+      // Every trial starts from the state charged again in key order, here
+      // and in a task alike, so that the trials do not depend on the number
+      // of tasks.
+      const auto start = snapshotOf(wires);
+      restore(wires, start);
+      const bool inTasks = tasksForked();
+      runTasks(
+          wave.size(),
+          [&](const std::size_t index) {
+            forked::Writer out;
+            const bool found =
+                tryTurn(wires, members, current, wave[index], local);
+            out.put(static_cast<std::uint8_t>(found ? 1 : 0));
+            if (found) {
+              const auto score = scoreOf(failsOf(wires, every));
+              out.put(score.first);
+              out.put(score.second);
+            }
+            if (!inTasks) {
+              restore(wires, start);
+            }
+            return out.take();
+          },
+          [&](const std::size_t index, const std::string& answer) {
+            forked::Reader in(answer);
+            if (in.get<std::uint8_t>() != 0) {
+              const auto broken = in.get<std::uint32_t>();
+              wave[index].score = Score{broken, in.get<std::uint32_t>()};
+            }
+          });
+      std::vector<const Trial*> better;
+      for (const auto& trial : wave) {
+        if (!trial.score.has_value()) {
+          ++withoutWay;
+          tell(std::format("feedline repair: coupler of {} on option {}{}its "
+                           "edges find no way",
+                           wireId(wires[couplers[trial.coupler].wire]),
+                           trial.option, FIGURE_SEPARATOR));
+          continue;
+        }
+        ++trials;
+        tell(std::format("feedline repair: trial {}{}coupler of {} on option "
+                         "{}{}bad {}{}{}",
+                         trials, FIGURE_SEPARATOR,
+                         wireId(wires[couplers[trial.coupler].wire]),
+                         trial.option, FIGURE_SEPARATOR, trial.score->first,
+                         FIGURE_SEPARATOR,
+                         counted(trial.score->second, "fail")));
+        if (*trial.score < scoreOf(current)) {
+          better.push_back(&trial);
+        }
+      }
+      std::ranges::stable_sort(
+          better, {}, [](const Trial* trial) { return *trial->score; });
+      if (better.size() > REPAIR_ACCEPTS) {
+        better.resize(REPAIR_ACCEPTS);
+      }
+      for (const auto* best : better) {
+        const auto kept = snapshotOf(wires);
+        const auto fallback = current;
+        if (tryTurn(wires, members, current, *best, pass)) {
+          current = failsOf(wires, every);
+          if (scoreOf(current) < scoreOf(fallback)) {
+            ++turned;
+            say(std::format("feedline repair: coupler of {} turned to option "
+                            "{} after {}{}bad {}",
+                            wireId(wires[couplers[best->coupler].wire]),
+                            best->option, counted(trials, "trial"),
+                            FIGURE_SEPARATOR, current.broken));
+            break;
+          }
+        }
+        restore(wires, kept);
+        current = fallback;
+      }
+    }
+    report.progress("feedline repair", "trials", REPAIR_TRIALS, REPAIR_TRIALS);
+    for (auto& wire : wires) {
+      if (wire.feasible) {
+        place(wire);
+      }
+    }
+    router.setReachCheck(false);
+    current = failsOf(wires, every);
+    say(std::format("feedline repair: {} of {}{}{} turned{}bad {} to {}",
+                    counted(trials, "trial"), REPAIR_TRIALS, FIGURE_SEPARATOR,
+                    counted(turned, "coupler"), FIGURE_SEPARATOR, before.broken,
+                    current.broken));
+    return current;
+  }
+
 private:
   [[nodiscard]] static Figure drawnFigure(const Fails& fails,
                                           const std::uint32_t total) {
@@ -1718,6 +2779,10 @@ private:
     std::vector<Figure> figures{
         drawnFigure(fails, total), verdict("unrouted", fails.unrouted),
         verdict("open", fails.open), verdict("short", fails.tooShort)};
+    if (feedlinesIn) {
+      figures.push_back(verdict("long", fails.tooLong));
+      figures.push_back(verdict("crossing", fails.crossing));
+    }
     if (fails.loops != 0) {
       figures.push_back(verdict("meeting itself", fails.loops));
     }
@@ -1748,6 +2813,17 @@ private:
     }
     const auto tolerance = couplersIn ? tuning.lengthTolerance : 0.0;
     return lengthOf(wire.way) < requiredLength(wire, wire.way) - tolerance;
+  }
+
+  /// Whether the way of a wire is longer than the target length and the
+  /// tolerance. Before the couplers are in, a resonator may be as long as
+  /// it gets: the coupler cuts it.
+  [[nodiscard]] bool isLong(const Wire& wire) const {
+    if (!needsLength(wire) || !couplersIn) {
+      return false;
+    }
+    return lengthOf(wire.way) >
+           requiredLength(wire, wire.way) + tuning.lengthTolerance;
   }
 
   /// How long the way of a resonator has to be, in cells: the target length
@@ -1852,6 +2928,8 @@ private:
   /// What lengthening a way came to, and the words for it.
   struct Lengthened {
     bool reached = false;
+    /// Whether the way is longer than the tolerance allows already.
+    bool tooLong = false;
     std::string note;
   };
 
@@ -1862,27 +2940,49 @@ private:
   /// the coupler box, the meander stays inside the box and behind the cell
   /// where the way enters it, because the coupler goes in there and cuts
   /// off what lies before it.
-  [[nodiscard]] Lengthened lengthen(const Wire& wire, Path& way) const {
+  ///
+  /// Once the couplers are in, the meander makes the target length within
+  /// `band` times the length tolerance, leaves the lead of the coupler
+  /// alone, and keeps out of the cells of the crossing rule but those near
+  /// its own coupler: a meander there would cross a feedline edge.
+  [[nodiscard]] Lengthened lengthen(const Wire& wire, Path& way,
+                                    const double band = 1.0) const {
     const auto required = requiredLength(wire, way);
     routing::MeanderOptions options{.width = scene.router.width,
                                     .height = scene.router.height,
                                     .legSpacing = tuning.meanderLegSpacing,
                                     .bendPrice = MEANDER_BEND_PRICE,
                                     .cellSize = tuning.cellSize};
-    const auto entry = !wire.resonator || wire.feedsABridge
+    const auto entry = !wire.resonator || wire.feedsABridge || couplersIn
                            ? std::optional<CouplerEntry>{}
                            : couplerEntry(way);
     if (entry.has_value()) {
       options.keepBefore = entry->index + 1;
     }
+    if (couplersIn) {
+      options.exact = true;
+      options.tolerance = band * tuning.lengthTolerance;
+      options.startMargin =
+          std::max(tuning.couplerLeadStraight, tuning.straightStart);
+    }
     const bool inBox = entry.has_value();
-    const auto enterable = [this, inBox](const std::uint32_t x,
-                                         const std::uint32_t y) {
+    const auto anchor = ownAnchor(wire);
+    const auto reach = couplerReach();
+    const auto enterable = [this, inBox, anchor, reach](const std::uint32_t x,
+                                                        const std::uint32_t y) {
       if (inBox && !couplerBox.holds(x, y, tuning.couplerBoxMargin)) {
         return false;
       }
-      return x < scene.router.width && y < scene.router.height &&
-             !corridor.testCell(x, y);
+      if (x >= scene.router.width || y >= scene.router.height ||
+          corridor.testCell(x, y)) {
+        return false;
+      }
+      if (!feedlinesIn || router.constraintMaskAt(x, y) == 0U) {
+        return true;
+      }
+      return anchor.has_value() &&
+             std::hypot(static_cast<double>(x) - anchor->x,
+                        static_cast<double>(y) - anchor->y) <= reach;
     };
     const routing::CellPrice price = [this](const std::uint32_t x,
                                             const std::uint32_t y) {
@@ -1902,8 +3002,13 @@ private:
         kept.erase(kept.begin());
       }
     }
-    Lengthened result{.reached = made.reached, .note = {}};
-    if (!made.reached) {
+    Lengthened result{
+        .reached = made.reached, .tooLong = made.tooLong, .note = {}};
+    if (made.tooLong) {
+      result.note = std::format("too long: {:.0f} of {:.0f} cells and {:.0f} "
+                                "of tolerance",
+                                made.lengthBefore, required, options.tolerance);
+    } else if (!made.reached) {
       std::string said;
       for (const auto& [reason, times] : made.refusals.said()) {
         said += std::format("{}{} {}", said.empty() ? "" : ", ", times, reason);
@@ -1919,8 +3024,9 @@ private:
     } else if (made.inserted) {
       // The meander can be the first part of the path to enter the coupler
       // box. An existing entry is fixed by keepBefore.
-      const auto needed = inBox ? required : requiredLength(wire, way);
-      result.reached = made.lengthAfter >= needed;
+      const auto needed =
+          inBox || couplersIn ? required : requiredLength(wire, way);
+      result.reached = couplersIn || made.lengthAfter >= needed;
       result.note =
           std::format("meander from {:.0f} to {:.0f} cells for {:.0f}",
                       made.lengthBefore, made.lengthAfter, needed);
@@ -2035,6 +3141,27 @@ private:
         continue;
       }
       const auto length = startStubOf(wire, pass.straightStart);
+      if (pass.feedlines) {
+        // A resonator cut back to its coupler, or a feedline edge: its lead,
+        // the straight run off its source and the run into its target. Both
+        // ends stand on the chip as the feedline insertion laid them.
+        wire.fixed = wire.lead;
+        const auto out =
+            router.straightStub(wire.objective.source, false, length);
+        wire.fixed.insert(wire.fixed.end(), out.begin(), out.end());
+        if (wire.endStub > 0) {
+          const auto in =
+              router.straightStub(wire.objective.target, true, wire.endStub);
+          wire.fixed.insert(wire.fixed.end(), in.begin(), in.end());
+        } else {
+          wire.fixed.push_back(wire.objective.target);
+        }
+        if (!wire.placed) {
+          field.charge(wire.fixed);
+          wire.endsOnly = true;
+        }
+        continue;
+      }
       const auto& source = wire.objective.source;
       const auto direction = routing::headingVector(source.heading);
       const auto steps = static_cast<std::int64_t>(length);
@@ -2135,14 +3262,34 @@ private:
   void closeFirstSearch(std::vector<Wire>& wires,
                         const std::vector<std::uint32_t>& members,
                         const std::uint32_t slot, const Pass& pass) {
+    const auto total = static_cast<std::uint32_t>(members.size());
     const auto& wire = wires[members[slot]];
     const auto& before = wires[ringNeighbour(members, slot, -1)];
     const auto& after = wires[ringNeighbour(members, slot, 1)];
-    buildCorridor(wire, pass.reach);
+    buildCorridor(wire, reachOf(pass));
     fence(wire, {&before, &after});
+    if (pass.feedlines) {
+      for (std::uint32_t k = 2;
+           total > 4 && k <= FEEDLINE_FENCE_PAIRS && 2 * k < total; ++k) {
+        fence(wire, {&wires[ringNeighbour(members, slot,
+                                          -static_cast<std::int64_t>(k))],
+                     &wires[ringNeighbour(members, slot, k)]});
+      }
+      resetPrices(0);
+      constrainByFeedlines(wire, wires, {});
+      return;
+    }
     closeLengthBands(wire, {&before, &after});
     resetPrices(0);
     priceRingLengthBands(wires, members, slot);
+  }
+
+  /// How far to either side of its way a search of a pass may move a wire,
+  /// in cells. Under the feedline constraints the band grows by the reach of
+  /// the pass every round, so that a wire that found no way is offered more
+  /// room rather than the same room again.
+  [[nodiscard]] std::uint32_t reachOf(const Pass& pass) const {
+    return pass.feedlines ? (currentRound + 1) * pass.reach : pass.reach;
   }
 
   /// One level of the relaxation: the wire `step` places round the ring
@@ -2181,6 +3328,13 @@ private:
   /// The band of every search lies around the way the wire has. A wire that
   /// the Detail stage left without a path has no band, so it is not searched
   /// and releases nothing, and its fixed places stay down.
+  ///
+  /// Under the feedline constraints (constrainByFeedlines()) a level fences
+  /// FEEDLINE_FENCE_PAIRS pairs of ring neighbors beyond the released wire
+  /// and behind this one, the meander makes the target length within the
+  /// tolerance, and a resonator without room for its meander releases
+  /// nothing: it keeps the way it had when that way holds every rule, and
+  /// else the way found.
   bool attempt(std::vector<Wire>& wires,
                const std::vector<std::uint32_t>& members,
                const std::uint32_t slot, const bool forward, const Pass& pass) {
@@ -2193,27 +3347,61 @@ private:
     }
     const auto& before = wires[ringNeighbour(members, slot, -1)];
     const auto& after = wires[ringNeighbour(members, slot, 1)];
+    // Under the feedline constraints every wire is drawn again, but a way
+    // that holds every rule, its length included, stays when the way found
+    // has no room for its meander. A way that holds every rule but its
+    // length takes the meander instead of the way found.
+    const bool wasReleased = std::exchange(wire.ripped, false);
+    const bool kept = pass.feedlines && wire.drawn && !wasReleased;
+    const bool lengthened = needsLength(wire);
+    const Path held =
+        kept && lengthened && isLegal(wire, wires, true) ? wire.way : Path{};
+    const Path shortOf =
+        kept && lengthened && held.empty() && isLegal(wire, wires, false)
+            ? wire.way
+            : Path{};
     lift(wire);
 
     closeFirstSearch(wires, members, slot, pass);
-    const bool lengthened = needsLength(wire);
-    auto found = search(wire, pass.straightStart);
+    auto found = search(wire, wires, pass.straightStart);
     const auto id = wireId(wire);
     const auto where = std::format("round {} {}", currentRound + 1,
                                    forward ? "forward" : "backward");
+    const auto band = pass.feedlines ? SWEEP_LENGTH_BAND : 1.0;
+    // A plain wire that has to cross a feedline edge has to cross its own
+    // edge. A way that does not is refused as no way, so that the wire fails
+    // here rather than stand in the way of every wire drawn after it.
+    const auto refuseTheDetour = [&](const std::string_view phase) {
+      if (found.empty() || !pass.feedlines || wire.bridged == NO_OWNER) {
+        return;
+      }
+      const auto& bridge = wires[wire.bridged];
+      if (!bridge.drawn || waysCross(found, bridge.way)) {
+        return;
+      }
+      tell(std::format("wire {}{}{}{}found {} cells that do not cross edge {}, "
+                       "refused",
+                       id, FIGURE_SEPARATOR, phase, FIGURE_SEPARATOR,
+                       found.size(), wireId(bridge)));
+      ++bridgeRefusals;
+      found.clear();
+    };
+    refuseTheDetour("first search");
     // The last way found that could not be made long enough. A way found is
     // kept only when it is long enough.
     Path plain;
+    bool plainTooLong = false;
     std::string note;
     const auto lengthenFound = [&]() {
       note.clear();
       if (!lengthened || found.empty()) {
         return;
       }
-      const auto made = lengthen(wire, found);
+      const auto made = lengthen(wire, found, band);
       note = std::string(FIGURE_SEPARATOR) + made.note;
       if (!made.reached) {
         plain = std::move(found);
+        plainTooLong = made.tooLong;
         found.clear();
       }
     };
@@ -2234,6 +3422,47 @@ private:
       tell(std::format("wire {}{}{}{}first search{}{}, relaxing", id,
                        FIGURE_SEPARATOR, where, FIGURE_SEPARATOR,
                        FIGURE_SEPARATOR, outcome()));
+    }
+    if (found.empty() && !plain.empty()) {
+      if (!held.empty()) {
+        settle(wire, held);
+        tell(std::format("wire {}{}{}{}no room for its meander, keeps the way "
+                         "it had",
+                         id, FIGURE_SEPARATOR, where, FIGURE_SEPARATOR));
+        return true;
+      }
+      if (!shortOf.empty()) {
+        Path again = shortOf;
+        const auto made = lengthen(wire, again, band);
+        if (made.reached) {
+          const Path had = std::exchange(wire.way, std::move(again));
+          if (isLegal(wire, wires, true)) {
+            settle(wire, std::move(wire.way));
+            tell(std::format("wire {}{}{}{}no room for its meander, the way "
+                             "it had takes one{}{}",
+                             id, FIGURE_SEPARATOR, where, FIGURE_SEPARATOR,
+                             FIGURE_SEPARATOR, made.note));
+            return true;
+          }
+          wire.way = had;
+        }
+      }
+      // Under the feedline constraints a resonator without room for its
+      // meander releases nothing: the relaxation would draw the meander
+      // into the room of the wires it releases. It keeps the way found and
+      // is drawn again in the next round.
+      if (pass.feedlines) {
+        wire.way = std::move(plain);
+        wire.drawn = true;
+        wire.tooShort = !plainTooLong;
+        wire.tooLong = plainTooLong;
+        place(wire);
+        wire.routed = false;
+        tell(std::format("wire {}{}{}{}no room for its meander, keeps the "
+                         "way found",
+                         id, FIGURE_SEPARATOR, where, FIGURE_SEPARATOR));
+        return false;
+      }
     }
     // The way of the first search that had no room for its meander, which
     // the wire keeps when the relaxation finds no way long enough.
@@ -2296,23 +3525,69 @@ private:
       if (at.both) {
         const auto& farAhead = wires[ringNeighbour(members, slot, 2)];
         const auto& farBehind = wires[ringNeighbour(members, slot, -2)];
-        buildCorridor(wire, pass.reach);
+        buildCorridor(wire, reachOf(pass));
         fence(wire, {&farAhead, &farBehind});
         fenceFixedPlaces(wire, wires, released);
+        if (pass.feedlines) {
+          constrainByFeedlines(wire, wires, released);
+        }
         return {farAhead.key, farBehind.key};
       }
       const bool fwd = forward != at.flip;
       const auto& ripped = wires[members[at.step]];
       const auto& beside = fwd ? before : after;
-      buildCorridor(wire, pass.reach);
-      fence(wire, {&ripped, &beside});
-      // Only the neighbor on the far side keeps its length point at a level.
-      // The released wire is drawn again, and its length point moves with it.
-      closeLengthBands(wire, {&beside});
+      buildCorridor(wire, reachOf(pass));
+      if (!pass.feedlines || total <= 4) {
+        fence(wire, {&ripped, &beside});
+        // Only the neighbor on the far side keeps its length point at a
+        // level. The released wire is drawn again, and its length point
+        // moves with it.
+        closeLengthBands(wire, {&beside});
+        fenceFixedPlaces(wire, wires, released);
+        priceLane(wires, members, slot, fwd, at.reach);
+        priceLengthBands(wire, {&beside});
+        if (pass.feedlines) {
+          constrainByFeedlines(wire, wires, released);
+        }
+        return {ripped.key, beside.key};
+      }
+      // Under the feedline constraints the released wire stays crossable.
+      // The wires beyond it and behind this one are fenced, as many pairs
+      // as FEEDLINE_FENCE_PAIRS, but none of the wires released before.
+      std::vector<std::uint32_t> closed;
+      const auto onward = [&](const std::uint32_t place) {
+        return fwd ? (place + 1) % total : (place + total - 1) % total;
+      };
+      const auto backward = [&](const std::uint32_t place) {
+        return fwd ? (place + total - 1) % total : (place + 1) % total;
+      };
+      auto on = at.step;
+      auto back = slot;
+      for (std::uint32_t k = 1; k <= FEEDLINE_FENCE_PAIRS; ++k) {
+        on = onward(on);
+        back = backward(back);
+        if (on == slot || back == at.step || on == back) {
+          break;
+        }
+        for (const auto place : {on, back}) {
+          const auto& other = wires[members[place]];
+          const bool letGoBefore =
+              std::ranges::any_of(released, [&](const auto& entry) {
+                return entry.first == other.key;
+              });
+          if (letGoBefore || other.key == wire.key) {
+            continue;
+          }
+          fence(wire, {&other});
+          if (std::ranges::find(closed, other.key) == closed.end()) {
+            closed.push_back(other.key);
+          }
+        }
+      }
       fenceFixedPlaces(wire, wires, released);
       priceLane(wires, members, slot, fwd, at.reach);
-      priceLengthBands(wire, {&beside});
-      return {ripped.key, beside.key};
+      constrainByFeedlines(wire, wires, released);
+      return closed;
     };
     for (const auto& at : levels) {
       if (!found.empty()) {
@@ -2320,7 +3595,8 @@ private:
       }
       letGo(at);
       const auto closed = prepare(at);
-      found = search(wire, pass.straightStart);
+      found = search(wire, wires, pass.straightStart);
+      refuseTheDetour(std::format("relax {}", at.level));
       lengthenFound();
       std::vector<std::string> fenced;
       fenced.reserve(closed.size());
@@ -2334,7 +3610,8 @@ private:
                                 wireId(wires[ringNeighbour(members, slot, -1)]),
                                 wireId(wires[ringNeighbour(members, slot, 1)]))
                   : wireId(wires[members[at.step]]),
-          at.flip ? " against the sweep" : "", FIGURE_SEPARATOR, joined(fenced),
+          at.flip ? " against the sweep" : "", FIGURE_SEPARATOR,
+          fenced.empty() ? std::string("nothing") : joined(fenced),
           FIGURE_SEPARATOR, outcome()));
     }
     wire.relaxedOut = found.empty() ? thisRound : 0;
@@ -2368,12 +3645,21 @@ private:
                                      : std::string{}));
       return false;
     }
-    wire.way = std::move(found);
+    for (const auto& [key, routed] : released) {
+      wires[key].ripped = true;
+    }
+    settle(wire, std::move(found));
+    return true;
+  }
+
+  /// Puts a wire down on a way that holds, settled.
+  void settle(Wire& wire, Path way) {
+    wire.way = std::move(way);
     wire.drawn = true;
     wire.routed = true;
     wire.tooShort = false;
+    wire.tooLong = false;
     place(wire);
-    return true;
   }
 
   using DiagonalOwners = std::unordered_multimap<std::uint64_t, std::uint32_t>;
@@ -2526,14 +3812,14 @@ private:
     const auto& had = wire.way;
     lift(wire);
     closeRefinement(wires, members, slot, pass);
-    auto found = search(wire, pass.straightStart);
+    auto found = search(wire, wires, pass.straightStart);
     std::string note;
     if (found.empty() && tuning.lengthPointRadius != 0 &&
         tuning.lengthPointPrice != 0) {
       ++counts.pricedTried;
       pricedLengthPoints = true;
       closeRefinement(wires, members, slot, pass);
-      found = search(wire, pass.straightStart);
+      found = search(wire, wires, pass.straightStart);
       counts.pricedFound += found.empty() ? 0U : 1U;
       note += std::format("{}length points priced", FIGURE_SEPARATOR);
     }
@@ -2552,7 +3838,7 @@ private:
         // Keep the corridor and length-point policy of the previous search.
         resetPrices(0);
         priceRingLengthBands(wires, members, slot);
-        found = search(wire, pass.straightStart);
+        found = search(wire, wires, pass.straightStart);
         note +=
             std::format("{}without the price of the room: ", FIGURE_SEPARATOR);
         if (found.empty()) {
@@ -2601,22 +3887,635 @@ private:
   }
 
   /// The search itself, with the stubs of this pass.
-  [[nodiscard]] Path search(const Wire& wire,
+  ///
+  /// Under the feedline constraints a wire that is no feedline edge crosses
+  /// the edges at a right angle only (DubinsRouter::routeOrthogonal()), but
+  /// anywhere near its own coupler, where the edges of its chain run beside
+  /// it on purpose. A resonator from its coupler gets its lead in front of
+  /// the way found. A way that meets itself then, or that breaks the rules
+  /// of the stubs (breaksAFeedlineRule()), is no way.
+  [[nodiscard]] Path search(const Wire& wire, const std::vector<Wire>& wires,
                             const std::uint32_t straightStart) {
     router.setParams({.startStraightLength = startStubOf(wire, straightStart),
-                      .endStraightLength = 0,
+                      .endStraightLength = wire.endStub,
                       .minRadius = BEND_RADIUS,
                       .bendPenalty = tuning.bendPenalty});
     router.attachCorridor(&corridor);
     // routeEdge() attaches a proximity of its own.
     router.attachWireProximity(&proximity);
-    return router.route(wire.objective, true);
+    if (!feedlinesIn || wire.feedline) {
+      return router.route(wire.objective, true);
+    }
+    router.setCrossingExemption(nearOwnCoupler(wire));
+    auto found = router.routeOrthogonal(wire.objective, true);
+    if (!found.empty() && !wire.lead.empty()) {
+      // The search starts on the last cell of the lead, which the way
+      // holds once.
+      Path whole = wire.lead;
+      auto first = found.begin();
+      if (first->samePlace(whole.back())) {
+        ++first;
+      }
+      whole.insert(whole.end(), first, found.end());
+      if (routing::pathSelfIntersects(whole, scene.router.width,
+                                      scene.router.height, loopScratch)) {
+        return {};
+      }
+      found = std::move(whole);
+    }
+    if (!found.empty() && breaksAFeedlineRule(wire, found, wires)) {
+      return {};
+    }
+    return found;
+  }
+
+  /// The cells within couplerReach() of the anchor of the coupler of a
+  /// resonator, where the crossing rule does not bind it; none for any other
+  /// wire.
+  [[nodiscard]] std::vector<std::uint32_t>
+  nearOwnCoupler(const Wire& wire) const {
+    std::vector<std::uint32_t> cells;
+    const auto anchor = ownAnchor(wire);
+    if (!anchor.has_value()) {
+      return cells;
+    }
+    const auto limit = couplerReach();
+    const auto reach = static_cast<std::int64_t>(std::ceil(limit));
+    const auto width = static_cast<std::int64_t>(scene.router.width);
+    const auto height = static_cast<std::int64_t>(scene.router.height);
+    for (std::int64_t dy = -reach; dy <= reach; ++dy) {
+      for (std::int64_t dx = -reach; dx <= reach; ++dx) {
+        const auto x = static_cast<std::int64_t>(anchor->x) + dx;
+        const auto y = static_cast<std::int64_t>(anchor->y) + dy;
+        if (x < 0 || y < 0 || x >= width || y >= height ||
+            std::hypot(static_cast<double>(dx), static_cast<double>(dy)) >
+                limit) {
+          continue;
+        }
+        cells.push_back(static_cast<std::uint32_t>((y * width) + x));
+      }
+    }
+    return cells;
+  }
+
+  /// The anchor of the coupler that a resonator leaves, where it has one.
+  [[nodiscard]] std::optional<PathPoint> ownAnchor(const Wire& wire) const {
+    if (wire.feedline || wire.couplerAtSource == NO_OWNER) {
+      return std::nullopt;
+    }
+    const auto& coupler = couplers[wire.couplerAtSource];
+    return coupler.options[coupler.chosen].anchor;
+  }
+
+  // ------------------------------------------ Under the feedline constraints
+
+  /// What a pass under the feedline constraints starts with: every wire of
+  /// it drawn again, unless the pass keeps the wires that hold, and the
+  /// crossing rule built from the edges between couplers as they stand.
+  void beginFeedlinePass(std::vector<Wire>& wires,
+                         const std::vector<std::uint32_t>& members,
+                         const Pass& pass) {
+    if (!pass.onlyUnsettled) {
+      for (const auto member : members) {
+        wires[member].routed = false;
+      }
+    }
+    bridgeRefusals = 0;
+    rebuildCrossingRule(wires);
+  }
+
+  /// Builds the crossing rule from the drawn edges between couplers. A
+  /// terminal edge runs from a launcher on the border to the first coupler,
+  /// deep in the fan-in, and a rule over it would close the plane from the
+  /// border inward, so it is left out. The zone of an edge reaches the
+  /// clearance, and its outer band, as wide as the bend radius, lets a wire
+  /// turn into the right angle on its way to the crossing. Built when a pass
+  /// under the feedline constraints starts and whenever a trial of the
+  /// repair is put back, so that the rule never is the one of a trial thrown
+  /// away.
+  void rebuildCrossingRule(const std::vector<Wire>& wires) {
+    std::vector<Path> crossable;
+    for (const auto& edge : edges) {
+      const auto& wire = wires[edge.wire];
+      if (!edge.terminal && wire.drawn) {
+        crossable.push_back(stepWayOf(wire.way));
+      }
+    }
+    router.buildOrthogonalConstraints(
+        crossable, {}, static_cast<int>(tuning.clearance),
+        static_cast<int>(router.primitives().minRadius()));
+  }
+
+  /// A way as the steps between its cells: every cell once, tagged as a
+  /// straight step on the heading of the step into it, the first cell on
+  /// the heading of the step out of it. The crossing rule built from it
+  /// closes the cells where the step changes its heading, and binds every
+  /// other cell to the heading of its step: a wire may cross an arc where
+  /// the arc runs straight from cell to cell.
+  [[nodiscard]] Path stepWayOf(const Path& way) const {
+    Path steps;
+    for (const auto& point : way) {
+      if (steps.empty() || !steps.back().samePlace(point)) {
+        steps.push_back({.x = point.x, .y = point.y});
+      }
+    }
+    for (std::size_t at = 1; at < steps.size(); ++at) {
+      steps[at].heading = headingOfStep(steps[at - 1], steps[at]);
+    }
+    if (steps.size() >= 2) {
+      steps.front().heading = steps[1].heading;
+    }
+    const auto& moves = router.primitives();
+    for (auto& point : steps) {
+      point.primitive = moves.straight(point.heading);
+    }
+    return steps;
+  }
+
+  /// Fences a search by the feedline edges, and prices the room around them.
+  ///
+  /// - A resonator crosses no edge between couplers, its own coupler's
+  ///   included: their copper, a cell to each side, is closed to it.
+  /// - The run a terminal edge makes at its coupler, and
+  ///   `terminal_stub_extra` beyond it, is closed to every other wire
+  ///   (guardTerminalStub()), whether or not the edge is drawn.
+  /// - Every other drawn edge is fenced, except the edge the wire bridges,
+  ///   which it crosses at a right angle, and the edges that a level of the
+  ///   relaxation let go. A feedline edge is not fenced by a terminal edge.
+  /// - A feedline edge cannot cross another edge of its chain, and keeps
+  ///   the clearance from every resonator. The runs out of its ports stay
+  ///   open (openTheRunsOut()).
+  /// - The room around every drawn edge costs five times the wire price
+  ///   (priceTheEdges()).
+  void constrainByFeedlines(
+      const Wire& wire, const std::vector<Wire>& wires,
+      const std::vector<std::pair<std::uint32_t, bool>>& letGo) {
+    const auto width = static_cast<std::int64_t>(scene.router.width);
+    const auto closeCopper = [&](const Path& way) {
+      alongDisc(scene.router, way, stencilFor(1),
+                [&](const std::int64_t x, const std::int64_t y) {
+                  corridor.set(static_cast<std::size_t>((y * width) + x), true);
+                });
+    };
+    if (wire.resonator) {
+      for (const auto& edge : edges) {
+        if (!edge.terminal && wires[edge.wire].drawn) {
+          closeCopper(wires[edge.wire].way);
+        }
+      }
+    }
+    const auto isLetGo = [&letGo](const std::uint32_t key) {
+      return std::ranges::any_of(
+          letGo, [key](const auto& released) { return released.first == key; });
+    };
+    for (const auto& edge : edges) {
+      const auto& other = wires[edge.wire];
+      if (edge.terminal && other.key != wire.key) {
+        guardTerminalStub(wire, other);
+      }
+      if (isLetGo(other.key) || !other.drawn || other.key == wire.key ||
+          other.key == wire.bridged || (edge.terminal && wire.feedline)) {
+        continue;
+      }
+      fence(wire, {&other});
+    }
+    if (wire.feedline) {
+      const auto chain = edges[wire.slot].chain;
+      for (const auto& edge : edges) {
+        const auto& other = wires[edge.wire];
+        if (edge.chain == chain && other.key != wire.key && other.drawn) {
+          closeCopper(other.way);
+        }
+      }
+      for (const auto& other : wires) {
+        if (other.resonator && other.drawn && other.key != wire.key) {
+          fence(wire, {&other});
+        }
+      }
+      openTheRunsOut(wire, wires);
+    }
+    priceTheEdges(wire, wires);
+  }
+
+  /// Prices the room around every drawn edge, but the wire itself and the
+  /// edge it bridges, at five times the wire price: the price along the
+  /// bridged edge would favor the crossing that holds the fewest priced
+  /// cells, a diagonal one.
+  void priceTheEdges(const Wire& wire, const std::vector<Wire>& wires) {
+    const auto strong = static_cast<std::uint16_t>(std::min<std::uint32_t>(
+        MAX_CELL_PRICE, 5U * tuning.wireProximityPenalty));
+    for (const auto& edge : edges) {
+      const auto& other = wires[edge.wire];
+      if (other.drawn && other.key != wire.key && other.key != wire.bridged) {
+        stampDisc(other.way, tuning.clearance, strong);
+      }
+    }
+  }
+
+  /// Closes the straight run that a terminal edge makes at its coupler, and
+  /// `terminal_stub_extra` beyond it, with the clearance around it, to the
+  /// search of a wire: the run into the first coupler of a chain, or the run
+  /// out of the last. The launcher end needs nothing, because the approach
+  /// of the launcher walls it.
+  void guardTerminalStub(const Wire& wire, const Wire& edge) {
+    Path cells;
+    if (edge.couplerAtSource == NO_OWNER) {
+      cells = router.straightStub(edge.objective.target, true,
+                                  edge.endStub + tuning.terminalStubExtra);
+    }
+    if (edge.couplerAtTarget == NO_OWNER) {
+      const auto out = router.straightStub(
+          edge.objective.source, false,
+          startStubOf(edge, tuning.straightStart) + tuning.terminalStubExtra);
+      cells.insert(cells.end(), out.begin(), out.end());
+    }
+    closeRoomOf(wire, edge, cells);
+    openFixedPlaces(wire);
+  }
+
+  /// The straight run of an edge out of its port at a coupler: from the port
+  /// along the heading the edge leaves it on, through its stub and a
+  /// clearance beyond, in steps of (`dx`, `dy`).
+  struct RunOut {
+    double x = 0.0;
+    double y = 0.0;
+    std::int64_t dx = 0;
+    std::int64_t dy = 0;
+    std::int64_t steps = 0;
+    /// The distance from a point to the run.
+    [[nodiscard]] double distanceTo(const double px, const double py) const {
+      const auto ex = static_cast<double>(dx * steps);
+      const auto ey = static_cast<double>(dy * steps);
+      const auto squared = (ex * ex) + (ey * ey);
+      const auto t =
+          squared > 0.0
+              ? std::clamp((((px - x) * ex) + ((py - y) * ey)) / squared, 0.0,
+                           1.0)
+              : 0.0;
+      return std::hypot(px - (x + (t * ex)), py - (y + (t * ey)));
+    }
+  };
+
+  /// The run out of the port of an edge at a coupler; none when the edge
+  /// has no port there.
+  [[nodiscard]] std::optional<RunOut>
+  runOutOf(const Wire& edge, const std::uint32_t coupler) const {
+    if (!edge.feedline || coupler == NO_OWNER) {
+      return std::nullopt;
+    }
+    const bool source = edge.couplerAtSource == coupler;
+    if (!source && edge.couplerAtTarget != coupler) {
+      return std::nullopt;
+    }
+    const auto& port = source ? edge.objective.source : edge.objective.target;
+    const auto v = routing::headingVector(
+        source ? port.heading : routing::turned(port.heading, 4));
+    const auto stub =
+        source ? startStubOf(edge, tuning.straightStart) : edge.endStub;
+    return RunOut{.x = static_cast<double>(port.x),
+                  .y = static_cast<double>(port.y),
+                  .dx = v.dx,
+                  .dy = v.dy,
+                  .steps = static_cast<std::int64_t>(stub) +
+                           static_cast<std::int64_t>(tuning.clearance)};
+  }
+
+  /// Opens the straight runs out of the ports of an edge at its couplers:
+  /// along the heading the edge leaves a port on, the cells within the
+  /// clearance of that coupler's resonator and the cell to either side of
+  /// each. The fence of the resonator closes them, and the search of an
+  /// edge starts only after its stub, so without them an edge whose
+  /// resonator runs beside its port has no first move. A run stops at the
+  /// first wall or copper.
+  void openTheRunsOut(const Wire& edge, const std::vector<Wire>& wires) {
+    const auto width = static_cast<std::int64_t>(scene.router.width);
+    const auto height = static_cast<std::int64_t>(scene.router.height);
+    const auto limit = static_cast<double>(tuning.clearance);
+    for (const auto coupler : {edge.couplerAtSource, edge.couplerAtTarget}) {
+      if (coupler == NO_OWNER) {
+        continue;
+      }
+      const auto& resonator = wires[couplers[coupler].wire];
+      const auto run = runOutOf(edge, coupler);
+      if (!run.has_value() || resonator.way.empty()) {
+        continue;
+      }
+      const auto nearest = [&](const std::int64_t px, const std::int64_t py) {
+        double best = std::numeric_limits<double>::max();
+        for (const auto& cell : resonator.way) {
+          best = std::min(
+              best, std::hypot(
+                        static_cast<double>(cell.x) - static_cast<double>(px),
+                        static_cast<double>(cell.y) - static_cast<double>(py)));
+        }
+        return best;
+      };
+      const auto open = [&](const std::int64_t px, const std::int64_t py) {
+        if (px < 0 || py < 0 || px >= width || py >= height) {
+          return false;
+        }
+        const auto cell = static_cast<std::size_t>((py * width) + px);
+        if (scene.blocked.test(cell) ||
+            field.anyOwner(cell, [](const auto) { return true; })) {
+          return false;
+        }
+        corridor.set(cell, false);
+        return true;
+      };
+      const auto most = run->steps + static_cast<std::int64_t>(limit);
+      const auto x0 = static_cast<std::int64_t>(run->x);
+      const auto y0 = static_cast<std::int64_t>(run->y);
+      for (std::int64_t k = 0; k <= most; ++k) {
+        const auto px = x0 + (k * run->dx);
+        const auto py = y0 + (k * run->dy);
+        if (nearest(px, py) >= limit) {
+          if (k > run->steps) {
+            break;
+          }
+          continue;
+        }
+        if (!open(px, py)) {
+          break;
+        }
+        static_cast<void>(open(px - run->dy, py + run->dx));
+        static_cast<void>(open(px + run->dy, py - run->dx));
+      }
+    }
+  }
+
+  /// The coupler that two wires share, or NO_OWNER: a resonator and an edge
+  /// at its coupler, or two edges that meet at one coupler.
+  [[nodiscard]] static std::uint32_t sharedCoupler(const Wire& one,
+                                                   const Wire& two) {
+    for (const auto coupler : {one.couplerAtSource, one.couplerAtTarget}) {
+      if (coupler != NO_OWNER &&
+          (coupler == two.couplerAtSource || coupler == two.couplerAtTarget)) {
+        return coupler;
+      }
+    }
+    return NO_OWNER;
+  }
+
+  /// How far from the anchor of the coupler two wires share the rule does
+  /// not bind between them, in cells. Two edges of the coupler meet on the
+  /// pad only: half the coupler length and a clearance. A resonator meets
+  /// the edges of its coupler on its lead only (`onLead`), within
+  /// couplerReach(). Anything else meets nowhere by the anchor.
+  [[nodiscard]] double meetingReach(const Wire& one, const Wire& two,
+                                    const bool onLead) const {
+    if (one.feedline && two.feedline) {
+      return (0.5 * static_cast<double>(tuning.couplerLength)) +
+             static_cast<double>(tuning.clearance);
+    }
+    if (one.resonator && two.feedline && onLead) {
+      return couplerReach();
+    }
+    return 0.0;
+  }
+
+  /// Whether two wires that share a coupler meet at a place under the
+  /// feedline constraints: within meetingReach() of the anchor, or, for an
+  /// edge and its resonator, within the clearance of the run out of the
+  /// port of the edge (runOutOf()), unless the place lies on the lead of
+  /// the resonator.
+  [[nodiscard]] bool meetAtCoupler(const Wire& one, const Wire& two,
+                                   const double x, const double y,
+                                   const bool onLead) const {
+    const auto shared = sharedCoupler(one, two);
+    if (shared == NO_OWNER) {
+      return false;
+    }
+    const auto& coupler = couplers[shared];
+    const auto& anchor = coupler.options[coupler.chosen].anchor;
+    if (std::hypot(x - anchor.x, y - anchor.y) <=
+        meetingReach(one, two, onLead)) {
+      return true;
+    }
+    if (one.feedline == two.feedline || (one.resonator && onLead)) {
+      return false;
+    }
+    const auto run = runOutOf(one.feedline ? one : two, shared);
+    return run.has_value() &&
+           run->distanceTo(x, y) <= static_cast<double>(tuning.clearance);
+  }
+
+  /// Whether a plain wire and a feedline edge may come within the rule of
+  /// each other: the wire crosses the edge at a right angle, because it
+  /// bridges the edge or runs in the inner circuit.
+  [[nodiscard]] static bool crossesOnPurpose(const Wire& wire,
+                                             const Wire& other) {
+    const auto crossedBy = [](const Wire& plain, const Wire& edge) {
+      return !plain.resonator && !plain.feedline &&
+             (plain.inner || plain.bridged == edge.key);
+    };
+    return (wire.feedline && crossedBy(other, wire)) ||
+           (other.feedline && crossedBy(wire, other));
+  }
+
+  /// Whether the way a wire has holds every rule the pass judges it by: the
+  /// rule against every other wire, the crossing rule, the feedline rules,
+  /// and with `length` the length of a resonator.
+  [[nodiscard]] bool isLegal(Wire& wire, const std::vector<Wire>& wires,
+                             const bool length) {
+    if (!wire.drawn || wire.way.empty()) {
+      return false;
+    }
+    const bool placed = wire.placed;
+    lift(wire);
+    const bool open =
+        conflictsIn(wire.way, wire, wires) != 0 || crossesItsChain(wire, wires);
+    if (placed) {
+      place(wire);
+    }
+    if (open || breaksTheCrossingRule(wire, wire.way, wires)) {
+      return false;
+    }
+    return !length || (!isShort(wire) && !isLong(wire));
+  }
+
+  /// Whether a feedline edge crosses another edge of its chain (waysCross()).
+  /// The rule does not bind between two edges at the coupler they share, so
+  /// conflictsIn() does not see such a crossing.
+  [[nodiscard]] bool crossesItsChain(const Wire& wire,
+                                     const std::vector<Wire>& wires) const {
+    if (!feedlinesIn || !wire.feedline || !wire.drawn) {
+      return false;
+    }
+    const auto chain = edges[wire.slot].chain;
+    return std::ranges::any_of(edges, [&](const Edge& edge) {
+      const auto& other = wires[edge.wire];
+      return edge.chain == chain && other.key != wire.key && other.drawn &&
+             waysCross(wire.way, other.way);
+    });
+  }
+
+  /// Whether two ways cross: they share a cell, or they take the two
+  /// diagonals of one unit square. Two such diagonal steps share no cell.
+  [[nodiscard]] static bool waysCross(const Path& one, const Path& two) {
+    const auto cellKey = [](const PathPoint& at) {
+      return (static_cast<std::uint64_t>(at.x) << 32U) | at.y;
+    };
+    std::unordered_set<std::uint64_t> cells;
+    cells.reserve(one.size());
+    for (const auto& at : one) {
+      cells.insert(cellKey(at));
+    }
+    if (std::ranges::any_of(two, [&](const PathPoint& at) {
+          return cells.contains(cellKey(at));
+        })) {
+      return true;
+    }
+    // The diagonal steps of a way, by the corner of their unit square and
+    // the way they lean.
+    const auto diagonals = [](const Path& way) {
+      std::unordered_set<std::uint64_t> seen;
+      for (std::size_t at = 0; at + 1 < way.size(); ++at) {
+        const auto fromX = static_cast<std::int64_t>(way[at].x);
+        const auto fromY = static_cast<std::int64_t>(way[at].y);
+        const auto dx = static_cast<std::int64_t>(way[at + 1].x) - fromX;
+        const auto dy = static_cast<std::int64_t>(way[at + 1].y) - fromY;
+        if (std::abs(dx) != 1 || std::abs(dy) != 1) {
+          continue;
+        }
+        const auto cornerX =
+            static_cast<std::uint64_t>(std::min(fromX, fromX + dx));
+        const auto cornerY =
+            static_cast<std::uint64_t>(std::min(fromY, fromY + dy));
+        const std::uint64_t lean = dx * dy > 0 ? 1U : 0U;
+        seen.insert((cornerX << 33U) | (cornerY << 1U) | lean);
+      }
+      return seen;
+    };
+    const auto mine = diagonals(one);
+    if (mine.empty()) {
+      return false;
+    }
+    return std::ranges::any_of(diagonals(two), [&mine](const auto step) {
+      return mine.contains(step ^ 1U);
+    });
+  }
+
+  /// Whether a way breaks a feedline rule that the search cannot hold by
+  /// itself. The stubs of a plain wire or a resonator, at least the straight
+  /// start long, cross no feedline edge, because the router lays them
+  /// without a search. A resonator leaves its coupler on its lead, which
+  /// meets the edges of its chain on purpose, so only its target stub
+  /// counts; beyond its lead it crosses no edge between couplers.
+  [[nodiscard]] bool breaksAFeedlineRule(const Wire& wire, const Path& way,
+                                         const std::vector<Wire>& wires) const {
+    if (!feedlinesIn || wire.feedline || wire.inner || way.empty()) {
+      return false;
+    }
+    const auto cells = way.size();
+    const auto run = [&way](const std::size_t from, const std::size_t to) {
+      return Path(way.begin() + static_cast<std::ptrdiff_t>(from),
+                  way.begin() + static_cast<std::ptrdiff_t>(to));
+    };
+    // How many cells of the way, from one end, span a length.
+    const auto span = [&way, cells](const double length, const bool fromEnd) {
+      double walked = 0.0;
+      std::size_t taken = 1;
+      while (taken < cells && walked < length) {
+        const auto& a = way[fromEnd ? cells - taken : taken - 1];
+        const auto& b = way[fromEnd ? cells - taken - 1 : taken];
+        walked += std::hypot(static_cast<double>(a.x) - b.x,
+                             static_cast<double>(a.y) - b.y);
+        ++taken;
+      }
+      return taken;
+    };
+    const auto rule = static_cast<double>(tuning.straightStart);
+    const auto start =
+        static_cast<double>(startStubOf(wire, tuning.straightStart));
+    const auto head =
+        wire.resonator ? Path{} : run(0, span(std::max(rule, start), false));
+    const auto tail = run(
+        cells - span(std::max(rule, static_cast<double>(wire.endStub)), true),
+        cells);
+    const auto searched =
+        wire.resonator ? run(std::min(cells, wire.lead.size()), cells) : Path{};
+    return std::ranges::any_of(edges, [&](const Edge& edge) {
+      const auto& other = wires[edge.wire];
+      if (!other.drawn || other.way.empty()) {
+        return false;
+      }
+      return (!head.empty() && waysCross(head, other.way)) ||
+             (!tail.empty() && waysCross(tail, other.way)) ||
+             (!edge.terminal && !searched.empty() &&
+              waysCross(searched, other.way));
+    });
+  }
+
+  /// Whether a way breaks the crossing rule or a feedline rule under the
+  /// feedline constraints (crossingCellOf(), breaksAFeedlineRule()). A
+  /// feedline edge, which the rule is built from, breaks none.
+  [[nodiscard]] bool
+  breaksTheCrossingRule(const Wire& wire, const Path& way,
+                        const std::vector<Wire>& wires) const {
+    if (!feedlinesIn || wire.feedline || way.empty()) {
+      return false;
+    }
+    return breaksAFeedlineRule(wire, way, wires) ||
+           crossingCellOf(wire, way).has_value();
+  }
+
+  /// The first cell of a way that breaks the crossing rule, by the tests of
+  /// the orthogonal search (DubinsRouter::routeOrthogonal()): a cell holds
+  /// when the straight step on the heading of the move through it, or on
+  /// the heading the way arrives with, may enter it, or when the move
+  /// through it or the move that ends on it passes as a turn. Within
+  /// couplerReach() of the anchor of its own coupler a resonator is free of
+  /// the rule, as its search is. None when the way holds the rule.
+  [[nodiscard]] std::optional<PathPoint> crossingCellOf(const Wire& wire,
+                                                        const Path& way) const {
+    const auto& rule = router.crossingConstraints();
+    if (rule.empty()) {
+      return std::nullopt;
+    }
+    // The heading each move leaves on: the cells of a move carry the heading
+    // it starts on and its primitive, and the first cell of the next move
+    // carries the heading the move ends on.
+    std::vector<Heading> exitOf(way.size(), 0);
+    for (std::size_t at = way.size(); at-- > 0;) {
+      const auto& point = way[at];
+      const bool runEnds = at + 1 == way.size() ||
+                           way[at + 1].primitive != point.primitive ||
+                           way[at + 1].heading != point.heading;
+      if (!runEnds) {
+        exitOf[at] = exitOf[at + 1];
+      } else {
+        exitOf[at] = at + 1 < way.size() ? way[at + 1].heading : point.heading;
+      }
+    }
+    const auto own = ownAnchor(wire);
+    const auto reach = couplerReach();
+    for (std::size_t at = 0; at < way.size(); ++at) {
+      const auto& point = way[at];
+      if (own.has_value() &&
+          std::hypot(static_cast<double>(point.x) - own->x,
+                     static_cast<double>(point.y) - own->y) <= reach) {
+        continue;
+      }
+      const auto arrived = at == 0 ? point.heading : way[at - 1].heading;
+      const bool holds =
+          rule.allowed(point.x, point.y, point.heading) ||
+          rule.allowed(point.x, point.y, arrived) ||
+          rule.turnAllowed(point.x, point.y, point.heading, exitOf[at]) ||
+          rule.turnAllowed(point.x, point.y, arrived, point.heading);
+      if (!holds) {
+        return point;
+      }
+    }
+    return std::nullopt;
   }
 
   /// The straight run a wire leaves its source on, in cells: none for a
   /// resonator, which is fed on the segment between two launchers.
   [[nodiscard]] static std::uint32_t
   startStubOf(const Wire& wire, const std::uint32_t straightStart) {
+    if (wire.startStub.has_value()) {
+      return *wire.startStub;
+    }
     return wire.resonator ? 0U : straightStart;
   }
 
@@ -2713,17 +4612,27 @@ private:
     const auto lastMask = (bw % 64) == 0
                               ? ~std::uint64_t{0}
                               : ((std::uint64_t{1} << (bw % 64)) - 1);
-    // The free cells of the box, a row of words at a time.
+    // The free cells of the box, a row of words at a time. Under the
+    // feedline constraints the pads of the couplers stand in the way of
+    // every wire but a feedline edge, which runs along them on purpose.
     const auto& source = scene.blocked.words();
+    const bool aroundPads = feedlinesIn && !wire.feedline;
+    const auto wordOf = [](const std::vector<std::uint64_t>& bits,
+                           const std::size_t at, const unsigned shift) {
+      const auto lo = at < bits.size() ? bits[at] : 0;
+      const auto hi = at + 1 < bits.size() ? bits[at + 1] : 0;
+      return shift == 0 ? lo : ((lo >> shift) | (hi << (64U - shift)));
+    };
     for (std::size_t y = 0; y < rows; ++y) {
       const auto first = static_cast<std::size_t>(
           ((by0 + static_cast<std::int64_t>(y)) * width) + bx0);
       const auto q = first >> 6U;
       const auto r = static_cast<unsigned>(first & 63U);
       for (std::size_t w = 0; w < words; ++w) {
-        const auto lo = q + w < source.size() ? source[q + w] : 0;
-        const auto hi = q + w + 1 < source.size() ? source[q + w + 1] : 0;
-        const auto closed = r == 0 ? lo : ((lo >> r) | (hi << (64U - r)));
+        auto closed = wordOf(source, q + w, r);
+        if (aroundPads) {
+          closed |= wordOf(bodies.words(), q + w, r);
+        }
         freeBits[(y * words) + w] =
             ~closed & (w + 1 == words ? lastMask : ~std::uint64_t{0});
       }
@@ -2868,6 +4777,9 @@ private:
   /// clearance around the target cell alone leaves the corners at the outer
   /// end of the run open, and a way that cuts them keeps the other wire from
   /// turning into its run. Nothing is closed where the two wires may meet.
+  /// Under the feedline constraints the box closes only its cells within the
+  /// clearance of the target, so a way may pass the corners at its outer
+  /// end.
   void closeArrivalBox(const Wire& wire, const Wire& other) {
     if (!other.feasible || couldMeet(wire, other)) {
       return;
@@ -2892,11 +4804,18 @@ private:
     const std::int64_t perpY = dirX;
     const auto width = static_cast<std::int64_t>(scene.router.width);
     const auto height = static_cast<std::int64_t>(scene.router.height);
+    const auto radius2 = static_cast<std::int64_t>(tuning.clearance) *
+                         static_cast<std::int64_t>(tuning.clearance);
     const auto strip = [&](const std::int64_t cx, const std::int64_t cy) {
       for (std::int64_t t = -half; t <= half; ++t) {
         const auto x = cx + (t * perpX);
         const auto y = cy + (t * perpY);
         if (x < 0 || y < 0 || x >= width || y >= height) {
+          continue;
+        }
+        const auto ex = x - static_cast<std::int64_t>(end.x);
+        const auto ey = y - static_cast<std::int64_t>(end.y);
+        if (feedlinesIn && (ex * ex) + (ey * ey) > radius2) {
           continue;
         }
         corridor.set(static_cast<std::size_t>((y * width) + x), true);
@@ -2933,7 +4852,9 @@ private:
     }
     // Where the two may meet, a cell stays open only when every pair it forms
     // with a cell of the other wire within the rule meets, judged at the
-    // middle of the pair as conflictsIn() judges a laid way.
+    // middle of the pair as conflictsIn() judges a laid way. What the search
+    // draws of a resonator starts where its lead ends.
+    const bool onLead = !wire.resonator;
     for (const auto& point : cells) {
       for (const auto& [dx, dy] : field.clearanceStencil().full) {
         const auto x = static_cast<std::int64_t>(point.x) + dx;
@@ -2944,7 +4865,7 @@ private:
         const auto cell = static_cast<std::size_t>((y * width) + x);
         if (!field.holds(cell, other.key) &&
             meetAt(wire, other, static_cast<double>(point.x) + (0.5 * dx),
-                   static_cast<double>(point.y) + (0.5 * dy))) {
+                   static_cast<double>(point.y) + (0.5 * dy), onLead)) {
           continue;
         }
         corridor.set(cell, true);
@@ -2953,8 +4874,12 @@ private:
   }
 
   /// Whether two wires meet anywhere: a terminal of one within the clearance
-  /// of a terminal of the other.
+  /// of a terminal of the other, or under the feedline constraints a coupler
+  /// they share.
   [[nodiscard]] bool couldMeet(const Wire& one, const Wire& two) const {
+    if (feedlinesIn && sharedCoupler(one, two) != NO_OWNER) {
+      return true;
+    }
     const auto link = static_cast<double>(tuning.clearance);
     for (const auto* const a : {&one.objective.source, &one.objective.target}) {
       for (const auto* const b :
@@ -2973,9 +4898,14 @@ private:
   /// other, and the place lies within one and a half clearances of either.
   /// Two ports that close together are reached by two wires whose approaches
   /// converge, and no arrangement holds them apart. This is the exemption of
-  /// the design-rule check.
+  /// the design-rule check. Under the feedline constraints two wires that
+  /// share a coupler also meet by it (meetAtCoupler()); `onLead` says whether
+  /// the place lies on the lead of a resonator.
   [[nodiscard]] bool meetAt(const Wire& one, const Wire& two, const double x,
-                            const double y) const {
+                            const double y, const bool onLead = true) const {
+    if (feedlinesIn && meetAtCoupler(one, two, x, y, onLead)) {
+      return true;
+    }
     const auto link = static_cast<double>(tuning.clearance);
     const auto reach = 1.5 * link;
     for (const auto* const a : {&one.objective.source, &one.objective.target}) {
@@ -3000,16 +4930,24 @@ private:
   /// cells another wire guards, by the whole cells of the clearance; a cell
   /// it guards is a fail only when the copper of the other wire lies within
   /// the rule itself, in cells of the smaller cell side, and the two wires
-  /// do not meet there. That is the test of the design-rule check. With
-  /// `near`, mark all conflicting wires. Otherwise stop at the first conflict.
-  [[nodiscard]] std::uint32_t
-  conflictsIn(const Path& way, const Wire& wire, const std::vector<Wire>& wires,
-              const std::span<std::uint8_t> near = {}) {
+  /// do not meet there. That is the test of the design-rule check. Under
+  /// the feedline constraints the rule does not bind between a plain wire
+  /// and the edge it crosses on purpose (crossesOnPurpose()). With `near`,
+  /// mark all conflicting wires, and with `where`, list each of them once
+  /// with the first cell of the way where it conflicts. Otherwise stop at
+  /// the first conflict.
+  [[nodiscard]] std::uint32_t conflictsIn(
+      const Path& way, const Wire& wire, const std::vector<Wire>& wires,
+      const std::span<std::uint8_t> near = {},
+      std::vector<std::pair<std::uint32_t, PathPoint>>* where = nullptr) {
     const auto width = static_cast<std::int64_t>(scene.router.width);
     const auto height = static_cast<std::int64_t>(scene.router.height);
     const auto limit = tuning.spacing * tuning.spacing;
     std::uint32_t found = 0;
-    for (const auto& point : way) {
+    for (std::size_t at = 0; at < way.size(); ++at) {
+      const auto& point = way[at];
+      // A resonator's way begins with its lead.
+      const bool onLead = !wire.resonator || at < wire.lead.size();
       if (point.x >= scene.router.width || point.y >= scene.router.height) {
         continue;
       }
@@ -3030,20 +4968,35 @@ private:
         }
         const auto neighbor = static_cast<std::size_t>((y * width) + x);
         const auto conflicts = [&](const std::uint32_t owner) {
-          return owner != wire.key && wires[owner].drawn &&
-                 !meetAt(wire, wires[owner],
-                         0.5 * static_cast<double>(point.x + x),
-                         0.5 * static_cast<double>(point.y + y));
+          if (owner == wire.key || !wires[owner].drawn) {
+            return false;
+          }
+          const auto& other = wires[owner];
+          const auto midX = 0.5 * static_cast<double>(point.x + x);
+          const auto midY = 0.5 * static_cast<double>(point.y + y);
+          if (feedlinesIn && crossesOnPurpose(wire, other)) {
+            return false;
+          }
+          return !meetAt(wire, other, midX, midY, onLead);
         };
-        if (near.empty()) {
+        if (near.empty() && where == nullptr) {
           if (field.anyOwner(neighbor, conflicts)) {
             return 1;
           }
         } else {
           field.forEachOwner(neighbor, [&](const std::uint32_t owner) {
-            if (conflicts(owner)) {
-              close = true;
+            if (!conflicts(owner)) {
+              return;
+            }
+            close = true;
+            if (!near.empty()) {
               near[owner] = 1;
+            }
+            if (where != nullptr &&
+                std::ranges::none_of(*where, [owner](const auto& listed) {
+                  return listed.first == owner;
+                })) {
+              where->emplace_back(owner, point);
             }
           });
         }
@@ -3405,6 +5358,333 @@ private:
     return members[static_cast<std::size_t>(at)];
   }
 
+  /// The three ways the lane polygon of a wire is drawn between.
+  struct Lane {
+    Path before;
+    Path after;
+    Path current;
+  };
+
+  /// The edge that a feedline wire draws, or none for any other wire.
+  [[nodiscard]] const Edge* edgeOfFeedline(const Wire& wire) const {
+    if (!wire.feedline) {
+      return nullptr;
+    }
+    const auto found = std::ranges::find(edges, wire.key, &Edge::wire);
+    return found == edges.end() ? nullptr : &*found;
+  }
+
+  /// Whether a feedline wire leaves a launcher.
+  [[nodiscard]] bool startsAtLauncher(const Wire& wire) const {
+    const auto* edge = edgeOfFeedline(wire);
+    return edge != nullptr && edge->chain < chains.size() &&
+           edge->from < chains[edge->chain].size() &&
+           chains[edge->chain][edge->from].fixed;
+  }
+
+  /// Whether a feedline wire arrives at a launcher.
+  [[nodiscard]] bool endsAtLauncher(const Wire& wire) const {
+    const auto* edge = edgeOfFeedline(wire);
+    return edge != nullptr && edge->chain < chains.size() &&
+           edge->to < chains[edge->chain].size() &&
+           chains[edge->chain][edge->to].fixed;
+  }
+
+  /// The index of the cell of a way nearest a point, by the distance cut to
+  /// whole cells; the first of a tie.
+  [[nodiscard]] static std::size_t nearestCellOf(const Path& way,
+                                                 const PathPoint& to) {
+    std::size_t best = 0;
+    auto least = std::numeric_limits<std::uint32_t>::max();
+    for (std::size_t at = 0; at < way.size(); ++at) {
+      const auto dx = static_cast<double>(way[at].x) - to.x;
+      const auto dy = static_cast<double>(way[at].y) - to.y;
+      const auto span =
+          static_cast<std::uint32_t>(std::sqrt((dx * dx) + (dy * dy)));
+      if (span < least) {
+        least = span;
+        best = at;
+      }
+    }
+    return best;
+  }
+
+  /// Keeps the stretch of a way between its cells nearest the two ends of
+  /// another way, in the order of that other way.
+  static void trimAlong(Path& way, const Path& current) {
+    if (way.size() < 2 || current.empty()) {
+      return;
+    }
+    const auto head = nearestCellOf(way, current.front());
+    const auto tail = nearestCellOf(way, current.back());
+    const auto low = std::min(head, tail);
+    const auto high = std::max(head, tail);
+    if (high <= low) {
+      return;
+    }
+    Path kept(way.begin() + static_cast<std::ptrdiff_t>(low),
+              way.begin() + static_cast<std::ptrdiff_t>(high) + 1);
+    if (head > tail) {
+      std::ranges::reverse(kept);
+    }
+    way = std::move(kept);
+  }
+
+  /// Cuts a way after its cell nearest a point.
+  static void cutAfterNearest(Path& way, const PathPoint& to) {
+    if (way.empty()) {
+      return;
+    }
+    way.erase(way.begin() +
+                  static_cast<std::ptrdiff_t>(nearestCellOf(way, to)) + 1,
+              way.end());
+  }
+
+  /// The ways the lane polygon of a wire under the feedline constraints is
+  /// drawn between.
+  ///
+  /// In the outer routing the polygon runs between the ways of the two ring
+  /// neighbors. Under the feedline constraints a neighbor may be a feedline
+  /// edge, which runs across the ring rather than beside it, or a resonator,
+  /// which the wire may have to pass. Neither bounds the room of the wire,
+  /// so the walk goes on along the ring to a way that does:
+  ///
+  /// - A feedline edge of its own: an edge from a launcher takes the way two
+  ///   places after it as the after side. An edge to a launcher takes the
+  ///   way two places before it as the before side, and its own way runs
+  ///   backward.
+  /// - A feedline edge beside a resonator: the way beyond the edge replaces
+  ///   it. Beside a plain wire, the plain wire's lane goes on along the way
+  ///   beyond the edge.
+  /// - A resonator beside: the walk passes every resonator and stops at the
+  ///   first other wire. The way of that wire is cut after its cell nearest
+  ///   the source of the resonator beside, and goes in front of the side. On
+  ///   the after side, a way that ends at a launcher runs backward instead
+  ///   of being cut.
+  /// - A resonator between two plain wires: both sides are cut to the
+  ///   stretch between their cells nearest the two ends of the resonator.
+  [[nodiscard]] Lane laneOf(const std::vector<Wire>& wires,
+                            const std::vector<std::uint32_t>& members,
+                            const std::uint32_t slot) const {
+    const auto total = static_cast<std::int64_t>(members.size());
+    const auto step = [&](const std::int64_t k) -> const Wire& {
+      return wires[ringNeighbour(members, slot, k)];
+    };
+    const auto& wire = step(0);
+    Lane lane{
+        .before = step(-1).way, .after = step(1).way, .current = wire.way};
+    if (wire.feedline) {
+      if (startsAtLauncher(wire)) {
+        lane.after = step(2).way;
+      }
+      if (endsAtLauncher(wire)) {
+        lane.before = step(-2).way;
+        std::ranges::reverse(lane.current);
+      }
+      return lane;
+    }
+    const auto& next = step(1);
+    if (next.feedline) {
+      if (wire.resonator) {
+        lane.after = step(2).way;
+      } else {
+        const auto& beyond = step(2).way;
+        lane.after.insert(lane.after.end(), beyond.begin(), beyond.end());
+      }
+    } else if (next.resonator) {
+      std::int64_t k = 2;
+      while (k < total && step(k).resonator) {
+        ++k;
+      }
+      auto beyond = step(k).way;
+      if (endsAtLauncher(step(k))) {
+        std::ranges::reverse(beyond);
+      } else {
+        cutAfterNearest(beyond, next.objective.source);
+      }
+      lane.after.insert(lane.after.begin(), beyond.begin(), beyond.end());
+    }
+    const auto& previous = step(-1);
+    if (previous.feedline) {
+      if (wire.resonator) {
+        lane.before = step(-2).way;
+      } else {
+        std::ranges::reverse(lane.before);
+        const auto& beyond = step(-2).way;
+        lane.before.insert(lane.before.end(), beyond.begin(), beyond.end());
+      }
+    } else if (previous.resonator) {
+      std::int64_t k = -2;
+      while (k > -total && step(k).resonator) {
+        --k;
+      }
+      auto beyond = step(k).way;
+      cutAfterNearest(beyond, previous.objective.source);
+      lane.before.insert(lane.before.begin(), beyond.begin(), beyond.end());
+    }
+    if (wire.resonator && !next.feedline && !next.resonator &&
+        !previous.feedline && !previous.resonator) {
+      trimAlong(lane.before, lane.current);
+      trimAlong(lane.after, lane.current);
+    }
+    return lane;
+  }
+
+  /// The prices of a relaxation level under the feedline constraints.
+  ///
+  /// The lane polygon runs between the ways laneOf() picks. A polygon of at
+  /// least three corners prices every cell outside it; a smaller one prices
+  /// nothing. Every released wire gets a flat halo one clearance wide, and a
+  /// rising halo on the far side of it (stampRisingHalo()). The approaches
+  /// of the wires around the wire are not priced.
+  void priceFeedlineLane(const std::vector<Wire>& wires,
+                         const std::vector<std::uint32_t>& members,
+                         const std::uint32_t slot, const bool forward,
+                         const std::uint32_t level) {
+    const auto total = static_cast<std::uint32_t>(members.size());
+    const auto& wire = wires[members[slot]];
+    const auto price = tuning.wireProximityPenalty;
+    resetPrices(0);
+    const auto lane = laneOf(wires, members, slot);
+    if (price != 0 && !lane.current.empty() &&
+        lane.before.size() + lane.after.size() >= 1) {
+      resetPrices(price);
+      fillLane(lane.current, lane.before, lane.after, price);
+    }
+    const auto halo =
+        static_cast<std::uint16_t>(std::min<std::uint32_t>(127U, price));
+    if (halo == 0 || tuning.clearance == 0) {
+      return;
+    }
+    const auto neighbour =
+        forward ? (slot + 1) % total : (slot + total - 1) % total;
+    for (std::uint32_t step = 0; step <= level; ++step) {
+      const auto at = forward ? (neighbour + step) % total
+                              : (neighbour + total - step) % total;
+      const auto& released = wires[members[at]].way;
+      stampDisc(released, tuning.clearance, halo);
+      stampRisingHalo(released, RISING_HALO_CLEARANCES * tuning.clearance,
+                      static_cast<std::uint16_t>(RISING_HALO_PEAK * halo),
+                      wire.way, halo);
+    }
+  }
+
+  /// Prices the far side of a released way: the side away from the wire
+  /// being drawn.
+  ///
+  /// A cell within `reach` of the way pays a price that grows with its
+  /// distance from the way, from `base` at the way to `peak` at `reach`. A
+  /// cell on the way, on the side of the way where most of `own` lies, or
+  /// nearest an end of the way pays nothing. The side of a cell is the side
+  /// of the way at the cell of the way nearest it, by the heading the way
+  /// holds there. So a way pays only once it has crossed the released wire,
+  /// and pays more the farther it runs beyond it. Without `own`, or when
+  /// `own` lies on neither side, nothing is priced.
+  void stampRisingHalo(const Path& way, const std::uint32_t reach,
+                       const std::uint16_t peak, const Path& own,
+                       const std::uint16_t base) {
+    if (way.size() < 2 || own.empty() || reach == 0) {
+      return;
+    }
+    const auto width = static_cast<std::int64_t>(scene.router.width);
+    const auto height = static_cast<std::int64_t>(scene.router.height);
+    const auto r = static_cast<std::int64_t>(reach);
+    std::int64_t minX = width;
+    std::int64_t minY = height;
+    std::int64_t maxX = -1;
+    std::int64_t maxY = -1;
+    for (const auto& point : way) {
+      minX = std::min<std::int64_t>(minX, point.x);
+      minY = std::min<std::int64_t>(minY, point.y);
+      maxX = std::max<std::int64_t>(maxX, point.x);
+      maxY = std::max<std::int64_t>(maxY, point.y);
+    }
+    minX = std::max<std::int64_t>(0, minX - r);
+    minY = std::max<std::int64_t>(0, minY - r);
+    maxX = std::min<std::int64_t>(width - 1, maxX + r);
+    maxY = std::min<std::int64_t>(height - 1, maxY + r);
+    const auto boxWidth = static_cast<std::uint32_t>(maxX - minX + 1);
+    const auto boxHeight = static_cast<std::uint32_t>(maxY - minY + 1);
+    const auto cells = static_cast<std::size_t>(boxWidth) * boxHeight;
+    grid::BitGrid on(boxWidth, boxHeight);
+    // The heading of the way at each of its cells, and its two end cells.
+    std::vector<routing::HeadingVector> heading(cells);
+    std::vector<bool> end(cells, false);
+    const auto local = [&](const PathPoint& point) {
+      return static_cast<std::size_t>(
+          ((static_cast<std::int64_t>(point.y) - minY) * boxWidth) +
+          (static_cast<std::int64_t>(point.x) - minX));
+    };
+    for (std::size_t at = 1; at < way.size(); ++at) {
+      const auto& from = way[at - 1];
+      const auto& to = way[at];
+      if (from.samePlace(to)) {
+        continue;
+      }
+      const auto toward = routing::headingVector(to.heading);
+      for (const auto cell : grid::lineCells(
+               static_cast<std::int64_t>(from.x) - minX,
+               static_cast<std::int64_t>(from.y) - minY,
+               static_cast<std::int64_t>(to.x) - minX,
+               static_cast<std::int64_t>(to.y) - minY, boxWidth, boxHeight)) {
+        on.set(cell);
+        heading[cell] = toward;
+      }
+    }
+    end[local(way.front())] = true;
+    end[local(way.back())] = true;
+    const auto nearest = grid::nearestBlocked(on);
+    // +1 left of the way, -1 right of it, 0 on it, nearest an end of it or
+    // beyond the reach.
+    const auto sideOf = [&](const std::int64_t x, const std::int64_t y) {
+      const auto here = static_cast<std::size_t>((y * boxWidth) + x);
+      const auto q = nearest.cell[here];
+      if (q == grid::NO_NEAREST || end[q] || nearest.squared[here] == 0 ||
+          std::cmp_greater(nearest.squared[here], r * r)) {
+        return 0;
+      }
+      const auto qx = static_cast<std::int64_t>(q % boxWidth);
+      const auto qy = static_cast<std::int64_t>(q / boxWidth);
+      const auto cross =
+          (heading[q].dx * (y - qy)) - (heading[q].dy * (x - qx));
+      return static_cast<int>((cross > 0) - (cross < 0));
+    };
+    int vote = 0;
+    for (const auto& point : own) {
+      const auto x = static_cast<std::int64_t>(point.x) - minX;
+      const auto y = static_cast<std::int64_t>(point.y) - minY;
+      if (x >= 0 && y >= 0 && std::cmp_less(x, boxWidth) &&
+          std::cmp_less(y, boxHeight)) {
+        vote += sideOf(x, y);
+      }
+    }
+    if (vote == 0) {
+      return;
+    }
+    const auto ownSide = vote > 0 ? 1 : -1;
+    const auto limit = static_cast<double>(reach);
+    const auto rise = static_cast<double>(peak - std::min(peak, base));
+    for (std::int64_t y = 0; std::cmp_less(y, boxHeight); ++y) {
+      for (std::int64_t x = 0; std::cmp_less(x, boxWidth); ++x) {
+        const auto side = sideOf(x, y);
+        if (side == 0 || side == ownSide) {
+          continue;
+        }
+        const auto d = std::sqrt(static_cast<double>(
+            nearest.squared[static_cast<std::size_t>((y * boxWidth) + x)]));
+        const auto price =
+            std::lround(static_cast<double>(base) + (rise * d / limit));
+        if (price <= 0) {
+          continue;
+        }
+        auto& cell = proximity[static_cast<std::size_t>(((y + minY) * width) +
+                                                        x + minX)];
+        cell = static_cast<std::uint16_t>(std::min<std::int64_t>(
+            CEILING, static_cast<std::int64_t>(cell) + price));
+      }
+    }
+  }
+
   /// The prices of a relaxation level.
   ///
   /// The lane is the closed polygon from the source of the wire along the
@@ -3418,10 +5698,16 @@ private:
   /// price: a released wire may be crossed, but the straight run it leaves
   /// its source on and the run it arrives on are the two places it cannot be
   /// drawn elsewhere, and a way through either takes them for good.
+  ///
+  /// Under the feedline constraints priceFeedlineLane() prices the level.
   void priceLane(const std::vector<Wire>& wires,
                  const std::vector<std::uint32_t>& members,
                  const std::uint32_t slot, const bool forward,
                  const std::uint32_t level) {
+    if (feedlinesIn) {
+      priceFeedlineLane(wires, members, slot, forward, level);
+      return;
+    }
     const auto total = static_cast<std::uint32_t>(members.size());
     const auto& wire = wires[members[slot]];
     const auto& before = wires[ringNeighbour(members, slot, -1)];
@@ -3842,6 +6128,18 @@ private:
     }
     const auto& coupler = couplers[point.coupler];
     return coupler.options[coupler.chosen].in;
+  }
+
+  /// The way a resonator stands on: its own once it is cut back to its
+  /// coupler, and the way of the chosen option of its coupler before.
+  [[nodiscard]] const Path& wayOfResonator(const Wire& wire) const {
+    const auto owner = couplerOfWire.find(wire.key);
+    if (owner != couplerOfWire.end() &&
+        (wire.couplerAtSource != owner->second || !wire.drawn)) {
+      const auto& own = couplers[owner->second];
+      return own.options[own.chosen].way;
+    }
+    return wire.way;
   }
 
   /// The way an edge of a chain has now: the way of its wire once it is
@@ -4344,11 +6642,16 @@ private:
                            .primitive = move.primitive};
       if (step + 1 < leadCells.size()) {
         option.arc.push_back(here);
+      } else {
+        option.arcEnd = here;
       }
     }
     if (option.arc.empty()) {
       return refuse("the lead has no cells");
     }
+    option.firstLead = ask.secondStraight > 0 && !leadTurn.path.empty()
+                           ? leadTurn.path.size() - 1
+                           : option.arc.size();
     // Keep the outgoing move at the tip, including a turn that starts there.
     Path spliced = option.arc;
     spliced.insert(spliced.end(), option.way.begin(), option.way.end());
@@ -4421,6 +6724,74 @@ private:
       }
     }
     return options;
+  }
+
+  /// Where the search of a resonator starts once it stands on an option: at
+  /// the end of its lead without the lead margin, and with a jog at the end
+  /// of the first quarter turn and its straight.
+  [[nodiscard]] PathPoint sourceOf(const CouplerOption& option) const {
+    auto source = option.arcEnd;
+    auto kept = option.arc.size();
+    if (option.secondStraight > 0 && option.firstLead < kept) {
+      source = option.arc[option.firstLead];
+      source.heading = option.couplerOrientation;
+      kept = option.firstLead;
+    }
+    if (kept > tuning.couplerLeadMargin + 1) {
+      const auto& end = option.arc[kept - tuning.couplerLeadMargin - 1];
+      source = {.x = end.x,
+                .y = end.y,
+                .heading = source.heading,
+                .primitive = end.primitive};
+    }
+    return source;
+  }
+
+  /// The lead of an option up to where the search of its resonator starts
+  /// (sourceOf()), that cell included.
+  [[nodiscard]] Path leadOf(const CouplerOption& option) const {
+    auto kept = option.arc.size();
+    if (option.secondStraight > 0 && option.firstLead < kept) {
+      kept = option.firstLead;
+    }
+    if (kept > tuning.couplerLeadMargin + 1) {
+      kept -= tuning.couplerLeadMargin;
+    }
+    return {option.arc.begin(),
+            option.arc.begin() + static_cast<std::ptrdiff_t>(kept)};
+  }
+
+  /// Puts an option of a coupler in place: the resonator is cut back to the
+  /// coupler and runs from its anchor, and the body becomes an obstacle to
+  /// the edges. The body of the option it stood on before is cleared first.
+  void applyOption(std::vector<Wire>& wires, const std::uint32_t index,
+                   const std::size_t option) {
+    auto& coupler = couplers[index];
+    auto& wire = wires[coupler.wire];
+    if (coupler.applied) {
+      for (const auto cell : coupler.options[coupler.chosen].body) {
+        bodies.set(cell, false);
+      }
+    }
+    coupler.chosen = option;
+    const auto& chosen = coupler.options[option];
+    lift(wire);
+    wire.objective.source = sourceOf(chosen);
+    wire.lead = leadOf(chosen);
+    wire.startStub = 0U;
+    wire.fixed.clear();
+    wire.couplerAtSource = index;
+    wire.routed = false;
+    wire.tooShort = false;
+    wire.tooLong = false;
+    wire.way = chosen.way;
+    wire.drawn = true;
+    foreignRoomStale = true;
+    for (const auto cell : chosen.body) {
+      bodies.set(cell, true);
+    }
+    coupler.applied = true;
+    place(wire);
   }
 
   /// The plain wires of the ring that cross the edge from waypoint `at` of a
@@ -4987,7 +7358,7 @@ private:
       }
       const auto& coupler = couplers[index];
       const auto& option = coupler.options[coupler.chosen];
-      const auto& way = option.way;
+      const auto& way = wayOfResonator(wires[coupler.wire]);
       alongDisc(scene.router, option.arc, field.clearanceStencil(), close);
       alongDisc(scene.router, option.arc, stencilFor(RESONATOR_COPPER), close);
       const auto skip = option.arc.empty() ? 0 : option.arc.size() - 1;
@@ -5184,7 +7555,7 @@ private:
       }
       const auto& coupler = couplers[point.coupler];
       const auto& option = coupler.options[coupler.chosen];
-      const auto& way = option.way;
+      const auto& way = wayOfResonator(wires[coupler.wire]);
       alongDisc(scene.router, option.arc, field.clearanceStencil(), closeCell);
       alongDisc(scene.router, option.arc, stencilFor(RESONATOR_COPPER),
                 closeCell);
@@ -5944,6 +8315,11 @@ private:
             .progress = {}});
   }
 
+  /// Whether runTasks() runs its tasks in forked copies of the stage.
+  [[nodiscard]] static bool tasksForked() {
+    return forked::Budget::threads() >= 2;
+  }
+
   /// Runs `work(i)` for every `i` below `count` and hands what each returns
   /// to `done(i, bytes)`, in the order of `i`. With a budget for at least two
   /// processes, every task runs in a copy of the stage forked off its state
@@ -5956,7 +8332,7 @@ private:
   runTasks(const std::size_t count,
            const std::function<std::string(std::size_t)>& work,
            const std::function<void(std::size_t, const std::string&)>& done) {
-    if (forked::Budget::threads() < 2) {
+    if (!tasksForked()) {
       for (std::size_t index = 0; index < count; ++index) {
         done(index, work(index));
       }
@@ -6018,7 +8394,6 @@ private:
   /// chains of one round are solved, and the chains of one round run at once,
   /// each in a task of its own (runTasks()).
   void optimizeChainsGreedy(const std::vector<Wire>& wires) {
-    const forked::Budget budget(tuning.threads);
     const auto count = static_cast<std::uint32_t>(chains.size());
     std::vector<std::size_t> started(couplers.size());
     for (std::size_t index = 0; index < couplers.size(); ++index) {
@@ -6127,19 +8502,9 @@ private:
   /// committed before it, and where that finds no way, across the edges of
   /// the other chains.
   void commitInsertion(std::vector<Wire>& wires) {
-    for (const auto& coupler : couplers) {
-      auto& wire = wires[coupler.wire];
-      const auto& chosen = coupler.options[coupler.chosen];
-      lift(wire);
-      wire.objective.source = chosen.anchor;
-      wire.fixed.clear();
-      wire.routed = false;
-      wire.tooShort = false;
-      wire.way = chosen.way;
-      wire.drawn = true;
-      place(wire);
+    for (std::uint32_t index = 0; index < couplers.size(); ++index) {
+      applyOption(wires, index, couplers[index].chosen);
     }
-    foreignRoomStale = true;
     for (std::uint32_t chain = 0; chain < chains.size(); ++chain) {
       const auto& points = chains[chain];
       for (std::size_t at = 0; at + 1 < points.size(); ++at) {
@@ -6155,6 +8520,17 @@ private:
         wire.feasible = true;
         wire.objective.source = sourceOf(points[at]);
         wire.objective.target = targetOf(points[at + 1]);
+        const auto [startRun, endRun] = runsOfEdge(edge);
+        wire.startStub = startRun;
+        wire.endStub = endRun;
+        wire.couplerAtSource = points[at].coupler;
+        wire.couplerAtTarget = points[at + 1].coupler;
+        if (points[at].coupler != NO_OWNER) {
+          couplers[points[at].coupler].edgeOut = edge.wire;
+        }
+        if (points[at + 1].coupler != NO_OWNER) {
+          couplers[points[at + 1].coupler].edgeIn = edge.wire;
+        }
         edgeWireOf[chain][at] = edge.wire;
         wires.push_back(std::move(wire));
         edges.push_back(edge);
@@ -6188,21 +8564,9 @@ private:
     report.progress("feedline insertion", "edges", edges.size(), edges.size());
     for (const auto& edge : edges) {
       auto& wire = wires[edge.wire];
+      chainEdgePaths[edge.chain][edge.from] = wire.drawn ? wire.way : Path{};
       if (!wire.drawn) {
         continue;
-      }
-      // Join adjacent edges along the far side of the pad. The incoming
-      // edge owns that segment unless the chain starts at a termination.
-      const auto& points = chains[edge.chain];
-      if (edge.from == 0 && !points.front().fixed) {
-        const auto& coupler = couplers[points.front().coupler];
-        const auto& run = coupler.options[coupler.chosen].feedline;
-        wire.way.insert(wire.way.begin(), run.begin(), run.end() - 1);
-      }
-      if (!points[edge.to].fixed) {
-        const auto& coupler = couplers[points[edge.to].coupler];
-        const auto& run = coupler.options[coupler.chosen].feedline;
-        wire.way.insert(wire.way.end(), run.begin() + 1, run.end());
       }
     }
   }
@@ -6219,7 +8583,9 @@ private:
     std::vector<std::int64_t> nextHi;
   };
 
-  const Scene& scene;
+  /// The scene of the stage. The feedline-constrained routing opens the
+  /// cells behind the ports in it (startFeedlineRouting()).
+  Scene& scene;
   Tuning tuning;
   Report report;
   std::shared_ptr<const MovePrimitives> primitives;
@@ -6269,6 +8635,9 @@ private:
   grid::BitGrid approaches;
   grid::BitGrid meanderKeepout;
   grid::BitGrid foreignRoom;
+  /// The pads of the couplers as they stand, closed to the wires of the
+  /// feedline-constrained routing.
+  grid::BitGrid bodies;
   std::uint32_t foreignRoomChain = NO_OWNER;
   bool foreignRoomStale = true;
   /// The price of every cell for an edge search: nothing.
@@ -6295,6 +8664,13 @@ private:
   /// Whether the couplers are in: the length of a resonator then runs from
   /// its coupler, and the tolerance of the design rule applies to it.
   bool couplersIn = false;
+  /// Whether the feedline-constrained routing runs: the edges of the chains
+  /// are wires of the sweep, and the crossing rule and the feedline rules
+  /// bind every other wire.
+  bool feedlinesIn = false;
+  /// How many ways the pass running now refused because they do not cross
+  /// the edge their wire bridges.
+  std::uint32_t bridgeRefusals = 0;
   /// The last ways of every resonator that got a meander, by key, each with
   /// the box of its meander.
   static constexpr std::size_t MEANDERS_KEPT = 4;
@@ -6455,11 +8831,12 @@ void measureAnchorGap(Wire& wire, const ChipT& chip, const Scene& scene,
                                                       const Driver& driver) {
   auto drawn = std::make_unique<fba::FinalWireT>();
   if (wire.drawn) {
-    drawn->path.reserve(wire.way.size());
-    for (const auto& point : wire.way) {
+    const auto way = driver.drawnWay(wire);
+    drawn->path.reserve(way.size());
+    for (const auto& point : way) {
       drawn->path.emplace_back(point.x, point.y, point.heading);
     }
-    drawn->samples = driver.centerline(wire.way);
+    drawn->samples = driver.centerline(way);
     drawn->length = routing::polylineLength(drawn->samples);
   }
   return drawn;
@@ -6631,8 +9008,11 @@ public:
     if (const auto problems = finalProblems(chip, config); !problems.empty()) {
       throw std::invalid_argument(problems.front());
     }
-    const auto scene = sceneOf(chip, config, planned.first, assignment);
+    auto scene = sceneOf(chip, config, planned.first, assignment);
     const auto tuning = tuningOf(config, scene.router);
+    // The feedline insertion and the repair run their tasks in processes
+    // forked off the stage, at most `threads` at once.
+    const forked::Budget budget(tuning.threads);
 
     auto wires = wiresOf(chip, global, assignment, detail, scene);
     std::vector<std::uint32_t> ring;
@@ -6742,9 +9122,8 @@ public:
     // chains through them. A resonator now runs from its coupler, and the
     // lead or the pad of a coupler can come within the wire spacing of
     // another wire: the feedline-constrained routing draws the wires again.
-    // So the wires keep their verdicts, but the insertion counts as bad only
-    // the wires that the pre-feedline phases left bad and the feedline edges
-    // without a way.
+    // So the insertion counts as bad only the wires that the pre-feedline
+    // phases left bad and the feedline edges without a way.
     const auto badBefore = fails.broken;
     driver.insertCouplers(wires, assignment);
     driver.sayResonatorLengths(wires);
@@ -6753,10 +9132,39 @@ public:
     const auto bad = badBefore + driver.edgesWithoutWay();
     const auto figures = driver.insertionFigures(fails, total, bad);
     report.entry(Detail::Summary, FEEDLINE_INSERTION, figures);
-    report.result(figures, bad);
-    driver.tellFails("final routing", fails);
+    snapshot(FEEDLINE_INSERTION);
 
-    snapshot(FEEDLINE_INSERTION, &fails);
+    // The feedline-constrained routing: every wire of the ring again, with
+    // the terminal edges of the chains, against the edges and the crossing
+    // rule, then the inner circuit; and the repair, which turns couplers near
+    // the wires left bad.
+    driver.startFeedlineRouting(wires);
+    const auto withEdges = driver.ringWithEdges(wires, ring);
+    // From here on the edges are wires of the stage too.
+    every.resize(wires.size());
+    std::iota(every.begin(), every.end(), 0U);
+    const auto all = static_cast<std::uint32_t>(every.size());
+    const Pass feedlinePass{.name = "feedline routing",
+                            .rounds = tuning.rounds,
+                            .maxRelaxation = tuning.maxRelaxation,
+                            .reach = tuning.reach,
+                            .straightStart = tuning.straightStart,
+                            .feedlines = true};
+    driver.sweep(wires, withEdges, feedlinePass);
+    driver.sweep(wires, inner,
+                 {.name = "inner routing under the feedlines",
+                  .rounds = tuning.innerRounds,
+                  .maxRelaxation = tuning.maxRelaxation,
+                  .reach = tuning.innerReach,
+                  .straightStart = 0,
+                  .feedlines = true});
+    fails = driver.repair(wires, withEdges, every, feedlinePass);
+    const auto feedlineFigures = Driver::feedlineFigures(fails, all);
+    report.entry(Detail::Summary, FEEDLINE_CONSTRAINED_ROUTING,
+                 feedlineFigures);
+    report.result(feedlineFigures, fails.broken);
+    driver.tellFails("final routing", fails);
+    snapshot(FEEDLINE_CONSTRAINED_ROUTING, &fails);
     return routing;
   }
 };

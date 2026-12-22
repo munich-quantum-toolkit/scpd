@@ -34,6 +34,11 @@ inline constexpr std::string_view PRE_FEEDLINE_REFINEMENT =
 /// carries it.
 inline constexpr std::string_view FEEDLINE_INSERTION = "feedline-insertion";
 
+/// The name of the fourth phase of the Final stage, as FinalPhase.name
+/// carries it.
+inline constexpr std::string_view FEEDLINE_CONSTRAINED_ROUTING =
+    "feedline-constrained-routing";
+
 /// The bend radius of every wire the Final stage draws, in router cells.
 inline constexpr std::uint32_t FINAL_BEND_RADIUS = 5;
 

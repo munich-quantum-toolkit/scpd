@@ -259,40 +259,39 @@ enum class FinalVerdict : uint8_t {
   Short = 4,
   /// Its way crosses or touches itself.
   Loop = 8,
+  /// It crosses a feedline edge other than at a right angle, or a feedline
+  /// edge that it may not cross at all.
+  Crossing = 16,
+  /// It is a resonator longer than the target length and the tolerance once
+  /// its coupler is in.
+  Long = 32,
   NONE = 0,
-  ANY = 15
+  ANY = 63
 };
 FLATBUFFERS_DEFINE_BITMASK_OPERATORS(FinalVerdict, uint8_t)
 
-inline const FinalVerdict (&EnumValuesFinalVerdict())[4] {
+inline const FinalVerdict (&EnumValuesFinalVerdict())[6] {
   static const FinalVerdict values[] = {
     FinalVerdict::Unrouted,
     FinalVerdict::Open,
     FinalVerdict::Short,
-    FinalVerdict::Loop
+    FinalVerdict::Loop,
+    FinalVerdict::Crossing,
+    FinalVerdict::Long
   };
   return values;
 }
 
-inline const char * const *EnumNamesFinalVerdict() {
-  static const char * const names[9] = {
-    "Unrouted",
-    "Open",
-    "",
-    "Short",
-    "",
-    "",
-    "",
-    "Loop",
-    nullptr
-  };
-  return names;
-}
-
 inline const char *EnumNameFinalVerdict(FinalVerdict e) {
-  if (::flatbuffers::IsOutRange(e, FinalVerdict::Unrouted, FinalVerdict::Loop)) return "";
-  const size_t index = static_cast<size_t>(e) - static_cast<size_t>(FinalVerdict::Unrouted);
-  return EnumNamesFinalVerdict()[index];
+  switch (e) {
+    case FinalVerdict::Unrouted: return "Unrouted";
+    case FinalVerdict::Open: return "Open";
+    case FinalVerdict::Short: return "Short";
+    case FinalVerdict::Loop: return "Loop";
+    case FinalVerdict::Crossing: return "Crossing";
+    case FinalVerdict::Long: return "Long";
+    default: return "";
+  }
 }
 
 /// What a stage produces.
@@ -5012,20 +5011,24 @@ inline const ::flatbuffers::TypeTable *FinalVerdictTypeTable() {
     { ::flatbuffers::ET_UCHAR, 0, 0 },
     { ::flatbuffers::ET_UCHAR, 0, 0 },
     { ::flatbuffers::ET_UCHAR, 0, 0 },
+    { ::flatbuffers::ET_UCHAR, 0, 0 },
+    { ::flatbuffers::ET_UCHAR, 0, 0 },
     { ::flatbuffers::ET_UCHAR, 0, 0 }
   };
   static const ::flatbuffers::TypeFunction type_refs[] = {
     mqt::scpd::flatbuffers::artifacts::FinalVerdictTypeTable
   };
-  static const int64_t values[] = { 1, 2, 4, 8 };
+  static const int64_t values[] = { 1, 2, 4, 8, 16, 32 };
   static const char * const names[] = {
     "Unrouted",
     "Open",
     "Short",
-    "Loop"
+    "Loop",
+    "Crossing",
+    "Long"
   };
   static const ::flatbuffers::TypeTable tt = {
-    ::flatbuffers::ST_ENUM, 4, type_codes, type_refs, nullptr, values, names
+    ::flatbuffers::ST_ENUM, 6, type_codes, type_refs, nullptr, values, names
   };
   return &tt;
 }

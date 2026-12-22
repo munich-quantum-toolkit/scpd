@@ -457,7 +457,7 @@ TEST(FinalRouter,
   ASSERT_FALSE(holds(*initial.inner.front(), FinalVerdict::Open));
   params.refinement_rounds = 1;
   const auto routing = routeMini(planned, {}, config);
-  ASSERT_EQ(routing.phases.size(), 3U);
+  ASSERT_EQ(routing.phases.size(), 4U);
   ASSERT_FALSE(routing.wires.front()->path.empty());
   ASSERT_FALSE(routing.inner.front()->path.empty());
   EXPECT_EQ(routing.wires.front()->path, initial.wires.front()->path);
@@ -504,7 +504,7 @@ TEST(FinalRouter, RefinementKeepsEnoughLengthAfterTheCoupler) {
   // The refinement keeps the way of the routing phase. The feedline
   // insertion then cuts the resonator back to its coupler.
   const auto routing = routeMini(planned, {}, config);
-  ASSERT_EQ(routing.phases.size(), 3U);
+  ASSERT_EQ(routing.phases.size(), 4U);
   const auto& refined = *routing.phases[1]->wires.front();
   ASSERT_FALSE(refined.path.empty());
   EXPECT_EQ(refined.path, routing.phases.front()->wires.front()->path);
@@ -544,12 +544,26 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
           router.toLayout(wire.path.back().x(), wire.path.back().y());
       const auto total = wire.length + std::hypot(end.x() - port.center.x(),
                                                   end.y() - port.center.y());
+      // The insertion leaves a resonator with a coupler at least the target
+      // length less the shortfall. The feedline-constrained routing draws the
+      // resonator again and judges it by the tolerance below.
       if (std::ranges::any_of(routing.couplers, [index](const auto& coupler) {
             return coupler->connection.index() == index;
           })) {
+        const auto inserted =
+            std::ranges::find_if(routing.phases, [](const auto& phase) {
+              return phase->name == FEEDLINE_INSERTION;
+            });
+        ASSERT_NE(inserted, routing.phases.end());
+        const auto& cut = *(*inserted)->wires[index];
+        const auto cutEnd =
+            router.toLayout(cut.path.back().x(), cut.path.back().y());
+        const auto cutTotal =
+            cut.length + std::hypot(cutEnd.x() - port.center.x(),
+                                    cutEnd.y() - port.center.y());
         const auto least = config.rules->target_resonator_length *
                            (1.0 - FinalParamsT{}.coupler_max_shortfall);
-        EXPECT_GE(total, least - 1e-6) << "wire " << index;
+        EXPECT_GE(cutTotal, least - 1e-6) << "wire " << index;
       }
       // Once the couplers are in, a resonator is short when it misses the
       // target length by more than the tolerance of the design rule.
@@ -590,10 +604,11 @@ TEST(FinalRouter, SnapshotsEachPhase) {
       EXPECT_EQ(*snapshot[i], expected) << i;
     }
   };
-  ASSERT_EQ(unrefined.phases.size(), 2U);
+  ASSERT_EQ(unrefined.phases.size(), 3U);
   EXPECT_EQ(unrefined.phases.front()->name, PRE_FEEDLINE_ROUTING);
-  EXPECT_EQ(unrefined.phases.back()->name, FEEDLINE_INSERTION);
-  ASSERT_EQ(routing.phases.size(), 3U);
+  EXPECT_EQ(unrefined.phases[1]->name, FEEDLINE_INSERTION);
+  EXPECT_EQ(unrefined.phases.back()->name, FEEDLINE_CONSTRAINED_ROUTING);
+  ASSERT_EQ(routing.phases.size(), 4U);
   const auto& routed = *routing.phases.front();
   EXPECT_EQ(routed.name, PRE_FEEDLINE_ROUTING);
   EXPECT_EQ(routed.wires.size(), unrefined.phases.front()->wires.size());
@@ -602,19 +617,24 @@ TEST(FinalRouter, SnapshotsEachPhase) {
   }
   const auto& refined = *routing.phases[1];
   EXPECT_EQ(refined.name, PRE_FEEDLINE_REFINEMENT);
-  const auto& inserted = *routing.phases.back();
+  const auto& inserted = *routing.phases[2];
   EXPECT_EQ(inserted.name, FEEDLINE_INSERTION);
-  checkWires(inserted.wires, routing.wires);
-  checkWires(inserted.inner, routing.inner);
-  checkWires(inserted.feedlines, routing.feedlines);
-  ASSERT_EQ(inserted.couplers.size(), routing.couplers.size());
+  // The last phase is the result.
+  const auto& constrained = *routing.phases.back();
+  EXPECT_EQ(constrained.name, FEEDLINE_CONSTRAINED_ROUTING);
+  checkWires(constrained.wires, routing.wires);
+  checkWires(constrained.inner, routing.inner);
+  checkWires(constrained.feedlines, routing.feedlines);
+  ASSERT_EQ(constrained.couplers.size(), routing.couplers.size());
   for (std::size_t i = 0; i < routing.couplers.size(); ++i) {
-    EXPECT_EQ(*inserted.couplers[i], *routing.couplers[i]) << i;
+    EXPECT_EQ(*constrained.couplers[i], *routing.couplers[i]) << i;
   }
   // Only the feedline insertion draws feedline edges and puts couplers in.
   ASSERT_FALSE(routing.feedlines.empty());
   EXPECT_EQ(routing.feedline_edges.size(), routing.feedlines.size());
   EXPECT_FALSE(routing.couplers.empty());
+  EXPECT_EQ(inserted.feedlines.size(), routing.feedlines.size());
+  EXPECT_EQ(inserted.couplers.size(), routing.couplers.size());
   for (const auto* const before : {&routed, &refined}) {
     EXPECT_TRUE(before->feedlines.empty());
     EXPECT_TRUE(before->couplers.empty());
@@ -681,7 +701,9 @@ TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
   Spoken spoken;
   const auto routing = routeMini(planned, spoken.report());
 
-  const auto total = routing.wires.size() + routing.inner.size();
+  // The result counts the feedline edges among the wires.
+  const auto total =
+      routing.wires.size() + routing.inner.size() + routing.feedlines.size();
   const auto drawn = std::format("drawn {}/{}", total, total);
   // The refinement sweeps forward and backward by turns.
   std::vector<std::pair<Detail, std::string>> phases{
@@ -695,9 +717,13 @@ TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
   phases.emplace_back(Detail::Steps, "outer refinement");
   phases.emplace_back(Detail::Summary, std::string(PRE_FEEDLINE_REFINEMENT));
   EXPECT_FALSE(std::ranges::search(spoken.entries, phases).empty());
-  EXPECT_NE(std::ranges::find(
-                spoken.entries,
-                std::pair{Detail::Summary, std::string(FEEDLINE_INSERTION)}),
+  const auto inserted = std::ranges::find(
+      spoken.entries,
+      std::pair{Detail::Summary, std::string(FEEDLINE_INSERTION)});
+  ASSERT_NE(inserted, spoken.entries.end());
+  EXPECT_NE(std::find(inserted, spoken.entries.end(),
+                      std::pair{Detail::Summary,
+                                std::string(FEEDLINE_CONSTRAINED_ROUTING)}),
             spoken.entries.end());
   EXPECT_GT(spoken.progressed, 0U);
   ASSERT_EQ(spoken.results.size(), 1U);
@@ -715,12 +741,10 @@ TEST(FinalRouter, ReportsItsPhasesAndItsResultOnce) {
   EXPECT_TRUE(std::ranges::any_of(
       spoken.results.front(),
       [&drawn](const Figure& figure) { return figure.text == drawn; }));
-  // The result counts the feedline edges with a way.
-  const auto edges = std::format("edges {}/{}", routing.feedlines.size(),
-                                 routing.feedlines.size());
-  EXPECT_TRUE(std::ranges::any_of(
-      spoken.results.front(),
-      [&edges](const Figure& figure) { return figure.text == edges; }));
+  EXPECT_TRUE(
+      std::ranges::any_of(spoken.results.front(), [](const Figure& figure) {
+        return figure.text == "crossing 0";
+      }));
 }
 
 TEST(FinalRouter, MergesNeighboringCouplersWithNoWireBetweenThem) {
@@ -872,21 +896,24 @@ TEST(FinalRouter, CountsAFeedlineEdgeWithoutAWayAsAFail) {
     const auto& edge = *routing.feedlines.front();
     EXPECT_TRUE(edge.path.empty());
     EXPECT_TRUE(holds(edge, FinalVerdict::Unrouted));
-    // An edge without a way is a fail of the stage, and the result says how
-    // many edges have a way.
+    // An edge without a way is a fail of the stage, and the result counts
+    // the edge among the wires.
     ASSERT_EQ(spoken.fails.size(), 1U);
     EXPECT_EQ(spoken.fails.front(), 1U);
-    EXPECT_TRUE(
-        std::ranges::any_of(spoken.results.front(), [](const Figure& figure) {
-          return figure.text == "edges 0/1";
-        }));
+    const auto drawn = std::format("drawn {}/{}", routing.wires.size(),
+                                   routing.wires.size() + 1);
+    EXPECT_TRUE(std::ranges::any_of(
+        spoken.results.front(),
+        [&drawn](const Figure& figure) { return figure.text == drawn; }));
   }
 }
 
 TEST(FinalRouter, SolvesAChainAgainThatMeetsAChainBeforeIt) {
   // Two chains of one resonator each cross the chip, one from left to right
   // and one from bottom to top, so the second meets the first. The second is
-  // solved again, and its edges may cross the first.
+  // solved again, and its edges may cross the first. The bottom launcher lies
+  // below the first chain, so the two chains cannot stay apart, and the
+  // feedline-constrained routing finds the edges that meet open.
   auto config = launcherToLauncherConfig();
   config.rules->target_resonator_length = 700.0;
   RingPlan planned;
@@ -933,8 +960,19 @@ TEST(FinalRouter, SolvesAChainAgainThatMeetsAChainBeforeIt) {
   EXPECT_TRUE(std::ranges::any_of(spoken.lines, [](const std::string& line) {
     return line.find("chains 1 meet a chain before them") != std::string::npos;
   }));
-  ASSERT_EQ(spoken.fails.size(), 1U);
-  EXPECT_EQ(spoken.fails.front(), 0U);
+  EXPECT_TRUE(std::ranges::any_of(routing.feedlines, [](const auto& edge) {
+    return holds(*edge, FinalVerdict::Open);
+  }));
+  // The repair tries other options of the couplers, and its trials give the
+  // same answer when they run in parallel.
+  EXPECT_TRUE(std::ranges::any_of(spoken.lines, [](const std::string& line) {
+    return line.starts_with("feedline repair: trial ");
+  }));
+  config.stages->final->threads = 2;
+  Spoken parallel;
+  const auto forked = routeMini(planned, parallel.report(), config);
+  EXPECT_TRUE(forked == routing);
+  EXPECT_EQ(parallel.lines, spoken.lines);
 }
 
 TEST(FinalRouter, PlacesTwoNeighboringCouplersAsOneUnit) {
@@ -1103,7 +1141,7 @@ TEST(FinalRouter, SearchesOnlyAShortResonatorWithoutThePriceOfTheRoom) {
 
   ASSERT_EQ(planned.assignment.connections.front()->target_role,
             AssignedRole::ResonatorTarget);
-  ASSERT_EQ(routing.phases.size(), 3U);
+  ASSERT_EQ(routing.phases.size(), 4U);
   EXPECT_EQ(routing.phases[1]->wires.front()->path,
             routing.phases.front()->wires.front()->path);
   const auto& connections = planned.assignment.connections;

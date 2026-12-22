@@ -154,13 +154,14 @@ mqt-scpd plan 17q → runs/17q  ·  HiGHS 1.16.0
    drawn 72/72 · 7 rounds · unrouted 0 · too close 0               0.33s
    ✓ 05-detail.fb  76.8 kB · fails 0
 🧷 final
-   pre-feedline-routing drawn 72/72 · short 0 · bad 0              1.53s
-   pre-feedline-refinement drawn 72/72 · short 0 · bad 0           3.02s
-   feedline-insertion drawn 72/72 · edges 20/20 · turns 52 · short 3 · open 6 · bad 0  28.67s
-   drawn 72/72 · edges 20/20 · turns 52 · short 3 · open 6 · bad 0  28.67s
-   ✓ 06-final.fb  2.2 MB · fails 0
+   pre-feedline-routing drawn 72/72 · short 0 · bad 0              1.58s
+   pre-feedline-refinement drawn 72/72 · short 0 · bad 0           3.24s
+   feedline-insertion drawn 72/72 · edges 20/20 · turns 52 · short 2 · open 0 · bad 0  12.54s
+   feedline-constrained-routing drawn 92/92 · short 4 · long 0 · crossing 0 · bad 0  14.37s
+   drawn 92/92 · short 4 · long 0 · crossing 0 · bad 0            14.37s
+   ✓ 06-final.fb  2.8 MB · fails 0
 
-✓ 6 stages · 29.78s · stopped after final · fails 0
+✓ 6 stages · 15.45s · stopped after final · fails 0
 ```
 
 With `--stage`, the header shows the run directory in place of the chip name.
@@ -235,17 +236,23 @@ could not route through the partitions. Detail counts connections with a
 corridor and inner connections that have no path, and wires that come within the
 wire clearance of another wire. The result of Detail shows the two counts as
 `unrouted` and `too close`. Final reports one entry per phase it ran, labeled
-`pre-feedline-routing`, when enabled, `pre-feedline-refinement`, and
-`feedline-insertion`. Each phase and the final result show how many wires have a
-path, how many resonators are `short` and how many wires are `bad`. A wire is
-bad if it has no path, violates `min_wire_spacing` or meets itself. A short
-resonator alone does not count as a failure.
+`pre-feedline-routing`, when enabled, `pre-feedline-refinement`,
+`feedline-insertion` and `feedline-constrained-routing`. Each phase shows how
+many wires have a path, how many resonators are `short` and how many wires are
+`bad`. A wire is bad if it has no path, violates `min_wire_spacing` or meets
+itself. A short resonator alone does not count as a failure.
 
-The entry of `feedline-insertion` and the final result also show how many
-feedline edges have a path, as `edges`, and how many eighth turns they make in
-all, as `turns`. There `open` counts the wires that violate `min_wire_spacing`,
-mostly at the lead of a coupler, and `bad` counts the wires that the earlier
-phases leave bad and the feedline edges without a path.
+The entry of `feedline-insertion` also shows how many feedline edges have a
+path, as `edges`, and how many eighth turns they make in all, as `turns`. There
+`open` counts the wires that violate `min_wire_spacing`, mostly at the lead of a
+coupler, and `bad` counts the wires that the earlier phases leave bad and the
+feedline edges without a path.
+
+The entry of `feedline-constrained-routing` and the final result count the
+feedline edges among the wires. They also show how many resonators are longer
+than `target_resonator_length` and `resonator_length_tolerance`, as `long`, and
+how many wires cross a feedline edge off the crossing rule, as `crossing`. A
+long resonator alone does not count as a failure; a crossing wire is bad.
 
 With `-v`, Final reports each pass and round. During routing, `open` counts
 released wires that still need a path. During refinement and at the end of a
