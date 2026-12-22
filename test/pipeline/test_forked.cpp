@@ -36,7 +36,9 @@
 #ifndef _WIN32
 // SIGKILL is POSIX: the C++ <csignal> does not declare it.
 #include <signal.h> // NOLINT(modernize-deprecated-headers)
+#include <sys/types.h>
 #include <sys/wait.h>
+#include <unistd.h>
 
 #include <cerrno>
 #include <csignal>
@@ -203,23 +205,43 @@ TEST(Forked, ThrowsWhatATaskThrowsThatIsNoException) {
 
 TEST(Forked, ThrowsTheErrorOfATaskAndEndsTheOthers) {
   const auto marker = freshMarker();
+  const auto nested = freshMarker();
+  const auto retry = freshMarker();
   const Budget budget(4);
   const auto start = std::chrono::steady_clock::now();
   try {
     map(
         2,
-        [&marker](const std::size_t index) -> std::string {
+        [&marker, &nested, &retry](const std::size_t index) -> std::string {
           if (index == 1) {
             if (std::filesystem::exists(marker)) {
               return "ran twice";
             }
+            // Wait until a nested task has started so we can check its exit.
+            const auto deadline =
+                std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            pid_t pid = 0;
+            while (!(std::ifstream(nested) >> pid)) {
+              if (std::chrono::steady_clock::now() >= deadline) {
+                throw std::runtime_error("nested task did not start");
+              }
+              std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
             std::ofstream(marker) << "ran";
             throw std::runtime_error("no answer");
+          }
+          // A retry must not block the caller from noticing the other error.
+          if (!std::filesystem::exists(retry)) {
+            std::ofstream(retry) << "retry";
+            std::_Exit(0);
           }
           // Still running, with tasks of its own, when the other task throws.
           map(
               2,
-              [](const std::size_t /*nested*/) -> std::string {
+              [&nested](const std::size_t task) -> std::string {
+                if (task == 0) {
+                  std::ofstream(nested) << ::getpid();
+                }
                 std::this_thread::sleep_for(std::chrono::seconds(10));
                 return "";
               },
@@ -235,13 +257,27 @@ TEST(Forked, ThrowsTheErrorOfATaskAndEndsTheOthers) {
     EXPECT_EQ(std::string_view(error.what()), "no answer");
   }
   std::filesystem::remove(marker);
-  // map() does not wait for the task that still ran or for its own tasks.
+  std::filesystem::remove(retry);
+  pid_t pid = 0;
+  std::ifstream(nested) >> pid;
+  std::filesystem::remove(nested);
+  ASSERT_GT(pid, 0);
+  EXPECT_TRUE(::kill(pid, 0) < 0 && errno == ESRCH);
+  // map() does not wait for the work in the other tasks to finish.
   EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(8));
   EXPECT_TRUE(allReaped());
 }
 
 TEST(Forked, EndsATaskOnAnInterruptThatTheCallerIgnores) {
   const auto before = std::signal(SIGINT, SIG_IGN);
+  // glibc defines sigset_t in a private header included by <signal.h>.
+  // NOLINTBEGIN(misc-include-cleaner)
+  sigset_t blocked{};
+  sigset_t original{};
+  // NOLINTEND(misc-include-cleaner)
+  sigemptyset(&blocked);
+  sigaddset(&blocked, SIGINT);
+  ::sigprocmask(SIG_BLOCK, &blocked, &original);
   const Budget budget(2);
   try {
     map(
@@ -255,6 +291,7 @@ TEST(Forked, EndsATaskOnAnInterruptThatTheCallerIgnores) {
   } catch (const std::runtime_error& error) {
     EXPECT_EQ(std::string_view(error.what()), "forked task 0 was interrupted");
   }
+  ::sigprocmask(SIG_SETMASK, &original, nullptr);
   static_cast<void>(std::signal(SIGINT, before));
   EXPECT_TRUE(allReaped());
 }

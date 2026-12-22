@@ -677,6 +677,34 @@ TEST(ArtifactSchema, RefusesAPortTheChipDoesNotHave) {
   GlobalRoutingT fitting;
   fitting.outer_ring = {PortRef(0), PortRef(1)};
   EXPECT_TRUE(validate(wrap(std::move(fitting)), chip).empty());
+
+  // Coupler ports follow the chip ports. Only launchers can serve as
+  // feedline endpoints among the original ports.
+  chip.ports[0]->role = UnassignedRole::Launcher;
+  chip.ports[1]->role = UnassignedRole::Resonator;
+  FinalRoutingT final;
+  final.grid = std::make_unique<GridExtentT>();
+  final.wires.push_back(std::make_unique<FinalWireT>());
+  final.couplers.push_back(makeCoupler(0));
+  final.feedlines.push_back(std::make_unique<FinalWireT>());
+  auto& edge =
+      *final.feedline_edges.emplace_back(std::make_unique<FeedlineEdgeT>());
+  edge.from = PortRef(0);
+  edge.to = PortRef(2);
+  edge.terminal = true;
+  EXPECT_TRUE(validate(wrap(final), chip).empty());
+  edge.terminal = false;
+  EXPECT_EQ(
+      validate(wrap(final), chip),
+      (std::vector<std::string>{
+          "feedline edge 0: terminal flag does not match the endpoints"}));
+  edge.terminal = true;
+  edge.from = PortRef(1);
+  edge.to = PortRef(3);
+  EXPECT_EQ(
+      validate(wrap(final), chip),
+      (std::vector<std::string>{"feedline edge 0: port 1 is not a launcher",
+                                "feedline edge 0 names port 3 of 3"}));
 }
 
 TEST(ArtifactSchema, AssignmentRoundTrips) {
@@ -734,6 +762,25 @@ TEST(ArtifactSchema, FinalRoutingKeepsTheCreatedPortsAndTheFailures) {
   EXPECT_EQ(routing.feedline_edges[0]->chain, 2U);
   EXPECT_EQ(routing.feedline_edges[0]->to.index(), 9U);
   EXPECT_TRUE(routing.feedline_edges[0]->terminal);
+
+  final.feedlines.push_back(std::make_unique<FinalWireT>());
+  auto& next =
+      *final.feedline_edges.emplace_back(std::make_unique<FeedlineEdgeT>());
+  next.from = PortRef(9);
+  next.to = PortRef(6);
+  next.terminal = true;
+  next.chain = 2;
+  EXPECT_TRUE(validate(wrap(final)).empty());
+  next.from = PortRef(7);
+  EXPECT_EQ(validate(wrap(final)),
+            (std::vector<std::string>{
+                "feedline edge 1: the chain breaks between ports 9 and 7"}));
+  next.chain = 1;
+  EXPECT_EQ(
+      validate(wrap(final)),
+      (std::vector<std::string>{"feedline edge 1: chains are out of order"}));
+  next.chain = 4;
+  EXPECT_TRUE(validate(wrap(final)).empty());
 }
 
 TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
@@ -810,6 +857,22 @@ TEST(ArtifactSchema, FinalRoutingChecksItsWiresAndPhases) {
             (std::vector<std::string>{
                 "phase 0: feedline count differs from the final routing"}));
   phase.feedlines.clear();
+  routing.couplers.push_back(makeCoupler(0));
+  phase.name = "feedline-insertion";
+  EXPECT_EQ(validate(flagged),
+            (std::vector<std::string>{
+                "phase 0: feedline count differs from the final routing",
+                "phase 0: coupler count differs from the final routing"}));
+  phase.feedlines.push_back(std::make_unique<FinalWireT>());
+  phase.couplers.push_back(makeCoupler(0));
+  EXPECT_TRUE(validate(flagged).empty());
+  phase.name = "pre-feedline-refinement";
+  EXPECT_EQ(
+      validate(flagged),
+      (std::vector<std::string>{
+          "phase 0: feedlines and couplers must be empty before insertion"}));
+  phase.feedlines.clear();
+  phase.couplers.clear();
   // A byte read from a file can hold any bits, also those of no verdict.
   wire.verdict = std::bit_cast<FinalVerdict>(std::uint8_t{0x41});
   EXPECT_EQ(validate(flagged),

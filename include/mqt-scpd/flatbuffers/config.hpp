@@ -1398,7 +1398,7 @@ struct FinalParamsT : public ::flatbuffers::NativeTable {
   double coupler_bias = 0.98;
   double router_cell_size = 10.0;
   double router_grid_snap = 50.0;
-  uint32_t refinement_rounds = 2;
+  uint32_t refinement_rounds = 5;
   uint32_t refinement_corridor_spacings = 6;
   uint32_t refinement_fence_pairs = 3;
   double coupler_max_shortfall = 0.3;
@@ -1551,7 +1551,7 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   /// Sweeps of the pre-feedline refinement over the wires of the ring,
   /// alternating forward and backward. Zero turns the refinement off.
   uint32_t refinement_rounds() const {
-    return GetField<uint32_t>(VT_REFINEMENT_ROUNDS, 2);
+    return GetField<uint32_t>(VT_REFINEMENT_ROUNDS, 5);
   }
   /// How far a wire of the ring may move to either side of its way in the
   /// refinement, in wire spacings. At least one.
@@ -1689,7 +1689,7 @@ struct FinalParamsBuilder {
     fbb_.AddElement<double>(FinalParams::VT_ROUTER_GRID_SNAP, router_grid_snap, 50.0);
   }
   void add_refinement_rounds(uint32_t refinement_rounds) {
-    fbb_.AddElement<uint32_t>(FinalParams::VT_REFINEMENT_ROUNDS, refinement_rounds, 2);
+    fbb_.AddElement<uint32_t>(FinalParams::VT_REFINEMENT_ROUNDS, refinement_rounds, 5);
   }
   void add_refinement_corridor_spacings(uint32_t refinement_corridor_spacings) {
     fbb_.AddElement<uint32_t>(FinalParams::VT_REFINEMENT_CORRIDOR_SPACINGS, refinement_corridor_spacings, 6);
@@ -1741,7 +1741,7 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(
     double coupler_bias = 0.98,
     double router_cell_size = 10.0,
     double router_grid_snap = 50.0,
-    uint32_t refinement_rounds = 2,
+    uint32_t refinement_rounds = 5,
     uint32_t refinement_corridor_spacings = 6,
     uint32_t refinement_fence_pairs = 3,
     double coupler_max_shortfall = 0.3,
@@ -1804,7 +1804,7 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParamsDirect(
     double coupler_bias = 0.98,
     double router_cell_size = 10.0,
     double router_grid_snap = 50.0,
-    uint32_t refinement_rounds = 2,
+    uint32_t refinement_rounds = 5,
     uint32_t refinement_corridor_spacings = 6,
     uint32_t refinement_fence_pairs = 3,
     double coupler_max_shortfall = 0.3,

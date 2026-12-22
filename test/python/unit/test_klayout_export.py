@@ -206,12 +206,20 @@ def test_the_detail_wires_and_their_clearance_are_written(tmp_path: Path) -> Non
 
 
 @pytest.mark.parametrize("suffix", [".gds", ".oas"])
-def test_clearance_extends_around_wire_ends_and_one_cell_wires(tmp_path: Path, suffix: str) -> None:
+@pytest.mark.parametrize("layer", ["wires", "feedlines"])
+def test_clearance_extends_around_wire_ends_and_one_cell_wires(tmp_path: Path, suffix: str, layer: str) -> None:
     """The clearance layer covers the area around each endpoint after export."""
-    geometry = PlanningGeometry(wires=[[(0.0, 0.0), (100.0, 0.0)], [(130.0, 0.0)]], clearance=40.0)
+    routes = [[(0.0, 0.0), (100.0, 0.0)], [(130.0, 0.0)]]
+    geometry = PlanningGeometry(clearance=40.0)
+    if layer == "feedlines":
+        geometry.feedline_edges = routes
+    else:
+        geometry.wires = routes
     summary = write_layout(ChipT(), tmp_path / f"ends{suffix}", planning=geometry)
     layout = kdb.Layout()
     layout.read(str(summary.path))
+    number, datatype, _ = PLANNING_LAYERS[layer]
+    assert layout.top_cell().shapes(layout.layer(number, datatype)).size() == 2
     number, datatype, _ = PLANNING_LAYERS["clearance"]
     bands = kdb.Region(layout.top_cell().begin_shapes_rec(layout.layer(number, datatype))).merged()
     assert bands.count() == 1

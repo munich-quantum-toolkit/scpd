@@ -110,7 +110,7 @@ STAGE_DEFAULTS: dict[str, dict[str, object]] = {
         "coupler_bias": 0.98,
         "router_cell_size": 10.0,
         "router_grid_snap": 50.0,
-        "refinement_rounds": 2,
+        "refinement_rounds": 5,
         "refinement_corridor_spacings": 6,
         "refinement_fence_pairs": 3,
         "coupler_max_shortfall": 0.3,
