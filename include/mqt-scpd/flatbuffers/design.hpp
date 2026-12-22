@@ -796,8 +796,8 @@ struct CpwCouplerT : public ::flatbuffers::NativeTable {
   CpwCouplerT &operator=(CpwCouplerT o) FLATBUFFERS_NOEXCEPT;
 };
 
-/// A coplanar-waveguide coupler that taps a feedline. Instantiated by the
-/// Final stage at exact physical dimensions in layout units.
+/// A coplanar-waveguide coupler that taps a feedline. The Final stage gives
+/// its pad in layout units, rounded to whole cells of the router grid.
 struct CpwCoupler FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   typedef CpwCouplerT NativeTableType;
   typedef CpwCouplerBuilder Builder;
