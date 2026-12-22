@@ -5201,10 +5201,8 @@ private:
       const bool endpoint = point.coupler == points[edge.from].coupler ||
                             point.coupler == points[edge.to].coupler;
       for (const auto& cell : option.feedline) {
-        if (!endpoint) {
-          closeCell(cell.x, cell.y);
-        } else if (!cell.samePlace(objective.source) &&
-                   !cell.samePlace(objective.target)) {
+        if (!endpoint || (!cell.samePlace(objective.source) &&
+                          !cell.samePlace(objective.target))) {
           closeCell(cell.x, cell.y);
         }
       }
