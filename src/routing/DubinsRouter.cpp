@@ -1434,6 +1434,59 @@ Path DubinsRouter::routeOrthogonal(const RoutingObjective& objective,
   });
 }
 
+bool DubinsRouter::reaches(const PathPoint& source, const PathPoint& target) {
+  const std::size_t start =
+      (static_cast<std::size_t>(source.y) * gridWidth) + source.x;
+  const std::size_t goal =
+      (static_cast<std::size_t>(target.y) * gridWidth) + target.x;
+  if (start == goal) {
+    return true;
+  }
+  reachMarks.resize((static_cast<std::size_t>(gridWidth) * gridHeight + 63) /
+                    64);
+  const auto mark = [&](const std::size_t cell) {
+    reachMarks[cell / 64] |= uint64_t{1} << (cell % 64);
+  };
+  const auto marked = [&](const std::size_t cell) {
+    return ((reachMarks[cell / 64] >> (cell % 64)) & 1U) != 0U;
+  };
+  reachQueue.clear();
+  reachQueue.push_back(static_cast<uint32_t>(start));
+  mark(start);
+  bool found = false;
+  for (std::size_t head = 0; head < reachQueue.size() && !found; ++head) {
+    const uint32_t x = reachQueue[head] % gridWidth;
+    const uint32_t y = reachQueue[head] / gridWidth;
+    for (int dy = -1; dy <= 1 && !found; ++dy) {
+      for (int dx = -1; dx <= 1; ++dx) {
+        // A step off the grid wraps to a value beyond its width or height.
+        const uint32_t nx = x + static_cast<uint32_t>(dx);
+        const uint32_t ny = y + static_cast<uint32_t>(dy);
+        if ((dx == 0 && dy == 0) || nx >= gridWidth || ny >= gridHeight) {
+          continue;
+        }
+        const std::size_t next =
+            (static_cast<std::size_t>(ny) * gridWidth) + nx;
+        if (marked(next) || corridorMask->testCell(nx, ny)) {
+          continue;
+        }
+        if (next == goal) {
+          found = true;
+          break;
+        }
+        mark(next);
+        reachQueue.push_back(static_cast<uint32_t>(next));
+      }
+    }
+  }
+  // The flood marked only the cells in its queue, so it clears only their
+  // words.
+  for (const uint32_t cell : reachQueue) {
+    reachMarks[cell / 64] = 0;
+  }
+  return found;
+}
+
 template <bool USE_PENALTY>
 Path DubinsRouter::searchOrthogonal(const RoutingObjective& objective,
                                     const PathPoint& source,
@@ -1444,7 +1497,8 @@ Path DubinsRouter::searchOrthogonal(const RoutingObjective& objective,
   // A goal outside the corridor cannot be reached, so the search does not
   // run.
   if (corridorMask->testCell(objective.source.x, objective.source.y) ||
-      corridorMask->testCell(objective.target.x, objective.target.y)) {
+      corridorMask->testCell(objective.target.x, objective.target.y) ||
+      (reachCheck && !reaches(objective.source, objective.target))) {
     return {};
   }
   const uint32_t startIndex = stateIndex(objective.source.x, objective.source.y,

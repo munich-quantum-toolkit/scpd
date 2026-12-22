@@ -321,8 +321,8 @@ struct Tuning {
   std::uint32_t terminalSlot = 0;
   std::uint32_t terminalStubExtra = 0;
   std::int64_t edgeBoxMargin = 0;
-  /// How many processes the greedy search of the feedline insertion runs at
-  /// once; zero takes the available cores (forked::Budget).
+  /// How many processes the feedline insertion and the repair run at once;
+  /// zero takes the available cores (forked::Budget).
   std::uint32_t threads = 0;
 };
 
@@ -2575,6 +2575,10 @@ public:
                const std::vector<std::uint32_t>& every, const Pass& pass) {
     auto current = failsOf(wires, every);
     const auto before = current;
+    // The searches of a trial often find no way. The reach check refuses
+    // such a search before it runs when the corridor does not join its ends
+    // (DubinsRouter::setReachCheck()).
+    router.setReachCheck(true);
     Pass local = pass;
     local.onlyUnsettled = true;
     local.recheckSettled = true;
@@ -2725,6 +2729,7 @@ public:
         place(wire);
       }
     }
+    router.setReachCheck(false);
     current = failsOf(wires, every);
     say(std::format("feedline repair: {} of {}{}{} turned{}bad {} to {}",
                     counted(trials, "trial"), REPAIR_TRIALS, FIGURE_SEPARATOR,
@@ -8398,7 +8403,6 @@ private:
   /// chains of one round are solved, and the chains of one round run at once,
   /// each in a task of its own (runTasks()).
   void optimizeChainsGreedy(const std::vector<Wire>& wires) {
-    const forked::Budget budget(tuning.threads);
     const auto count = static_cast<std::uint32_t>(chains.size());
     std::vector<std::size_t> started(couplers.size());
     for (std::size_t index = 0; index < couplers.size(); ++index) {
@@ -9029,6 +9033,9 @@ public:
     }
     auto scene = sceneOf(chip, config, planned.first, assignment);
     const auto tuning = tuningOf(config, scene.router);
+    // The feedline insertion and the repair run their tasks in processes
+    // forked off the stage, at most `threads` at once.
+    const forked::Budget budget(tuning.threads);
 
     auto wires = wiresOf(chip, global, assignment, detail, scene);
     std::vector<std::uint32_t> ring;

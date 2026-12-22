@@ -530,6 +530,22 @@ public:
   void setCrossingExemption(const std::vector<uint32_t>& cells);
 
   /**
+   * @brief Switches the reach check of routeOrthogonal() on or off.
+   *
+   * With the check on, routeOrthogonal() first floods the corridor from the
+   * source to the target over the eight neighbors of each cell. When the
+   * flood does not get to the target, the search does not run and the route
+   * is empty. The cells of a move form a chain of neighbors in the corridor
+   * (Primitive::swept), so a search finds no way where the flood does not
+   * get through. The check therefore changes no route. It costs a flood per
+   * search and saves the search that would fail, so it suits a run of
+   * searches of which many fail.
+   *
+   * @param on Whether routeOrthogonal() runs the reach check.
+   */
+  void setReachCheck(bool on) { reachCheck = on; }
+
+  /**
    * @brief Tests whether a straight step may enter a cell under a heading.
    *
    * This is the first test that routeOrthogonal() runs on each constrained
@@ -927,6 +943,15 @@ private:
   void endSingleCrossingOverlay();
 
   /**
+   * @brief Tests whether the open cells of the corridor connect two cells.
+   * @param source The cell the flood starts from.
+   * @param target The cell the flood looks for.
+   * @return @c true when a chain of neighbors in the corridor joins
+   * @p source to @p target.
+   */
+  [[nodiscard]] bool reaches(const PathPoint& source, const PathPoint& target);
+
+  /**
    * @brief Computes the index of a state in the scratch.
    * @param x The column of the state.
    * @param y The row of the state.
@@ -1139,6 +1164,14 @@ private:
   /// The reach of a curve zone and of the head zone of the single crossing
   /// feedline, in cells.
   int singleCrossingCurveRadius = 1;
+
+  /// Whether routeOrthogonal() runs the reach check (setReachCheck()).
+  bool reachCheck = false;
+  /// The cells the flood of reaches() has visited, one bit each. Between
+  /// floods every bit is clear.
+  std::vector<uint64_t> reachMarks;
+  /// The cells the flood of reaches() has visited, in the order of its visits.
+  std::vector<uint32_t> reachQueue;
 
   /// Per heading, the swept-cell trie in preorder.
   std::array<std::vector<TrieNode>, NUM_HEADINGS> trie;

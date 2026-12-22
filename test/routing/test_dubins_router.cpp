@@ -1618,6 +1618,9 @@ TEST(DubinsRouter, TheOrthogonalSearchStaysInTheCorridor) {
                                      .heading = 6,
                                      .primitive = f.primitives->straight(6)}));
   EXPECT_TRUE(path.back().samePlace(ACROSS.target));
+  // The flood of the reach check gets through the gap, and the search runs.
+  f.router.setReachCheck(true);
+  EXPECT_EQ(f.router.routeOrthogonal(ACROSS), path);
 }
 
 TEST(DubinsRouter, TheOrthogonalSearchAddsTheProximityPenalties) {
@@ -1649,6 +1652,8 @@ TEST(DubinsRouter, AnOrthogonalRouteIsEmptyWhenNoPathExists) {
       .target = {.x = 260, .y = 100, .heading = 6, .primitive = 0}};
   EXPECT_TRUE(f.router.routeOrthogonal(offGrid).empty());
   f.block(150, 0, 150, HEIGHT - 1);
+  EXPECT_TRUE(f.router.routeOrthogonal(ACROSS).empty());
+  f.router.setReachCheck(true);
   EXPECT_TRUE(f.router.routeOrthogonal(ACROSS).empty());
 }
 
