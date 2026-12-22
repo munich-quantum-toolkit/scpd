@@ -298,7 +298,7 @@ a Corridor failure.
 | `coupler_bias`                  | `0.98`    | The share of `target_resonator_length` that the coupler leaves between itself and the qubit; from 0.5 to 1                          |
 | `router_cell_size`              | `10.0`    | The cell size of the router grid, in layout units; positive                                                                         |
 | `router_grid_snap`              | `50.0`    | The pitch of the lattice that the router grid lies on, in layout units; `0` or a whole multiple of `router_cell_size`               |
-| `refinement_rounds`             | `2`       | Number of refinement sweeps over the ring; `0` turns refinement off                                                                 |
+| `refinement_rounds`             | `5`       | Number of refinement sweeps over the ring; `0` turns refinement off                                                                 |
 | `refinement_corridor_spacings`  | `6`       | Width of the refinement band on each side of the path, in wire spacings; at least one                                               |
 | `refinement_fence_pairs`        | `3`       | Number of ring neighbors on each side that fence the refinement search; at least one                                                |
 | `coupler_max_shortfall`         | `0.3`     | The share of `target_resonator_length` that the feedline insertion may leave a resonator short by; from 0 to 1                      |
@@ -418,18 +418,17 @@ passes it weighs every option of every coupler of the chain, with the other
 couplers as they stand, and takes the cheapest. An option costs 10000 for every
 eighth turn of the feedline edges to its two neighbors, the length of the edges
 in router cells, the difference of their lengths and 20000 for a jog. A feedline
-edge keeps the clearance from the other edges of its chain, the edges of the
-other chains that have a way, the leads and pads of the couplers and the run off
-every launcher but its own. Away from their leads it may run close beside the
-resonators, but not across them, and it may run across every other wire. It
-keeps out of the boxes of the meanders. A chain whose edges then run through the
-couplers, the edges or the terminal edges of a chain before it is searched
-again, for up to three rounds. Last, every resonator is cut back to its coupler,
-and every edge keeps the way the search found or is searched again where that
-way no longer fits. An edge that then finds no way clear of the other chains is
-searched once more across their edges, so two chains can cross where they cannot
-reach their waypoints otherwise. The stage does not count such a crossing as a
-failure.
+edge keeps the clearance from the other edges of its chain, the leads and pads
+of the couplers and the run off every launcher but its own. Away from their
+leads it may run close beside the resonators of the couplers, but not across
+them, and it may run across every other wire and the edges of the other chains.
+It keeps out of the boxes of the meanders. The straight run off each end of an
+edge may cross the pads and resonators, but an edge whose straight run meets the
+artwork has no way. A chain whose edges then run through the couplers or the
+terminal edges of a chain before it is searched again, for up to three rounds.
+Last, every resonator is cut back to its coupler, and every edge keeps the way
+the search found or is searched again where that way no longer fits. The stage
+does not count a crossing of two chains as a failure.
 
 In the Final artifact, the incoming edge includes the straight segment along the
 far side of the coupler pad. If the chain starts at a termination, its first

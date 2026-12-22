@@ -211,7 +211,7 @@ class FinalParams(object):
         o = flatbuffers.number_types.UOffsetTFlags.py_type(self._tab.Offset(42))
         if o != 0:
             return self._tab.Get(flatbuffers.number_types.Uint32Flags, o + self._tab.Pos)
-        return 2
+        return 5
 
     # How far a wire of the ring may move to either side of its way in the
     # refinement, in wire spacings. At least one.
@@ -395,7 +395,7 @@ def AddRouterGridSnap(builder: flatbuffers.Builder, routerGridSnap: float):
     FinalParamsAddRouterGridSnap(builder, routerGridSnap)
 
 def FinalParamsAddRefinementRounds(builder: flatbuffers.Builder, refinementRounds: int):
-    builder.PrependUint32Slot(19, refinementRounds, 2)
+    builder.PrependUint32Slot(19, refinementRounds, 5)
 
 def AddRefinementRounds(builder: flatbuffers.Builder, refinementRounds: int):
     FinalParamsAddRefinementRounds(builder, refinementRounds)
@@ -467,7 +467,7 @@ class FinalParamsT(object):
         couplerBias = 0.98,
         routerCellSize = 10.0,
         routerGridSnap = 50.0,
-        refinementRounds = 2,
+        refinementRounds = 5,
         refinementCorridorSpacings = 6,
         refinementFencePairs = 3,
         couplerMaxShortfall = 0.3,

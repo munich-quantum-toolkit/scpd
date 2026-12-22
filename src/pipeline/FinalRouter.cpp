@@ -4956,13 +4956,12 @@ private:
   // ------------------------------------------------- The edge search
 
   /// The room that every chain but one takes from the edges, as one grid:
-  /// the lead of each coupler with the clearance, the copper of its
-  /// resonator beyond the lead, and its pad, as the coupler stands, the
-  /// copper of each resonator without a coupler, and each
-  /// edge that has a way, with the clearance. The run into the target port of
-  /// every wire of the ring and of the inner circuit holds the clearance too.
-  /// While one chain is searched only its own couplers and edges move, so the
-  /// grid is built once per chain.
+  /// the lead of each coupler with the clearance, and the copper of its
+  /// resonator beyond the lead, its pad and its feedline segment, as the
+  /// coupler stands. The run into the target port of every wire of the ring
+  /// and of the inner circuit holds the clearance too. While one chain is
+  /// searched only its own couplers and edges move, so the grid is built once
+  /// per chain.
   void ensureForeignRoom(const std::vector<Wire>& wires,
                          const std::uint32_t chain) {
     if (!foreignRoomStale && foreignRoomChain == chain &&
@@ -4970,7 +4969,6 @@ private:
       return;
     }
     foreignRoom = grid::BitGrid(scene.router.width, scene.router.height);
-    foreignCopper = grid::BitGrid(scene.router.width, scene.router.height);
     std::unordered_set<std::uint32_t> mine;
     if (chain < chains.size()) {
       for (const auto& point : chains[chain]) {
@@ -4983,11 +4981,6 @@ private:
     const auto close = [&](const std::int64_t x, const std::int64_t y) {
       foreignRoom.set(static_cast<std::size_t>((y * width) + x), true);
     };
-    const auto closeCopper = [&](const std::int64_t x, const std::int64_t y) {
-      const auto cell = static_cast<std::size_t>((y * width) + x);
-      foreignRoom.set(cell, true);
-      foreignCopper.set(cell, true);
-    };
     for (std::uint32_t index = 0; index < couplers.size(); ++index) {
       if (mine.contains(index)) {
         continue;
@@ -4996,36 +4989,17 @@ private:
       const auto& option = coupler.options[coupler.chosen];
       const auto& way = option.way;
       alongDisc(scene.router, option.arc, field.clearanceStencil(), close);
-      alongDisc(scene.router, option.arc, stencilFor(RESONATOR_COPPER),
-                closeCopper);
+      alongDisc(scene.router, option.arc, stencilFor(RESONATOR_COPPER), close);
       const auto skip = option.arc.empty() ? 0 : option.arc.size() - 1;
       if (skip < way.size()) {
         alongDisc(scene.router, std::span(way).subspan(skip),
-                  stencilFor(RESONATOR_COPPER), closeCopper);
+                  stencilFor(RESONATOR_COPPER), close);
       }
       for (const auto cell : option.body) {
         foreignRoom.set(cell, true);
-        foreignCopper.set(cell, true);
       }
       for (const auto& point : option.feedline) {
-        closeCopper(point.x, point.y);
-      }
-    }
-    for (const auto& wire : wires) {
-      if ((!wire.resonator && !wire.resonatorBeyondBridge) || !wire.feasible ||
-          !wire.drawn || couplerOfWire.contains(wire.key)) {
-        continue;
-      }
-      alongDisc(scene.router, wire.way, stencilFor(RESONATOR_COPPER),
-                closeCopper);
-    }
-    for (std::uint32_t other = 0; other < chains.size(); ++other) {
-      if (other == chain || !fenceForeignEdges) {
-        continue;
-      }
-      for (std::size_t at = 0; at < chainEdgePaths[other].size(); ++at) {
-        alongDisc(scene.router, edgeWayOf(wires, other, at),
-                  field.clearanceStencil(), close);
+        close(point.x, point.y);
       }
     }
     for (const auto& wire : wires) {
@@ -5145,7 +5119,7 @@ private:
   /// chain at their couplers. Then the straight run off each end of the
   /// edge opens again, at least `terminalSlot` cells and a bend radius past
   /// the run the edge has to make, and the link of a merged pair, but not
-  /// where a pad or the copper of a lead or resonator lies on them. Last, the
+  /// on the artwork. Last, the
   /// copper of the other edges of the chain closes again, so that no slot
   /// lets the edge cross them, and their clearance where the two edges do
   /// not meet at a coupler.
@@ -5197,13 +5171,6 @@ private:
     const auto closeCell = [&](const std::int64_t x, const std::int64_t y) {
       corridor.set(static_cast<std::size_t>((y * width) + x), true);
     };
-    if (ownCopper.size() != scene.router.cells()) {
-      ownCopper = grid::BitGrid(scene.router.width, scene.router.height);
-    }
-    for (const auto cell : ownCopperCells) {
-      ownCopper.set(cell, false);
-    }
-    ownCopperCells.clear();
     fenceCommittedEdges(wires, edge);
     if (prefixFence != nullptr) {
       for (const Path* laid : *prefixFence) {
@@ -5218,25 +5185,16 @@ private:
       const auto& coupler = couplers[point.coupler];
       const auto& option = coupler.options[coupler.chosen];
       const auto& way = option.way;
-      const auto closeOwnCopper = [&](const std::int64_t x,
-                                      const std::int64_t y) {
-        const auto cell = static_cast<std::size_t>((y * width) + x);
-        corridor.set(cell, true);
-        ownCopper.set(cell, true);
-        ownCopperCells.push_back(cell);
-      };
       alongDisc(scene.router, option.arc, field.clearanceStencil(), closeCell);
       alongDisc(scene.router, option.arc, stencilFor(RESONATOR_COPPER),
-                closeOwnCopper);
+                closeCell);
       const auto skip = option.arc.empty() ? 0 : option.arc.size() - 1;
       if (skip < way.size()) {
         alongDisc(scene.router, std::span(way).subspan(skip),
-                  stencilFor(RESONATOR_COPPER), closeOwnCopper);
+                  stencilFor(RESONATOR_COPPER), closeCell);
       }
       for (const auto cell : option.body) {
         corridor.set(cell, true);
-        ownCopper.set(cell, true);
-        ownCopperCells.push_back(cell);
       }
       // Only the two ports open onto an edge. A turn must not loop back
       // over the segment that joins them.
@@ -5244,7 +5202,7 @@ private:
                             point.coupler == points[edge.to].coupler;
       for (const auto& cell : option.feedline) {
         if (!endpoint) {
-          closeOwnCopper(cell.x, cell.y);
+          closeCell(cell.x, cell.y);
         } else if (!cell.samePlace(objective.source) &&
                    !cell.samePlace(objective.target)) {
           closeCell(cell.x, cell.y);
@@ -5289,8 +5247,7 @@ private:
     closeTerminalRunsBut(edge.chain, closeCell);
     guardOwnTerminalRuns(edge);
 
-    // The slots: the straight run off each end opens again, off the artwork,
-    // the pads and the copper of the leads and resonators.
+    // The slots: the straight run off each end opens again, off the artwork.
     const auto [startRun, endRun] = runsOfEdge(edge);
     const auto slotFrom = std::max(tuning.terminalSlot, startRun + BEND_RADIUS);
     const auto slotTo = std::max(tuning.terminalSlot, endRun + BEND_RADIUS);
@@ -5300,8 +5257,7 @@ private:
           continue;
         }
         const auto cell = scene.router.index(point.x, point.y);
-        if (scene.components.test(cell) || foreignCopper.test(cell) ||
-            ownCopper.test(cell) || !corridor.test(cell)) {
+        if (scene.components.test(cell) || !corridor.test(cell)) {
           continue;
         }
         corridor.set(cell, false);
@@ -5458,30 +5414,13 @@ private:
     return {a, b};
   }
 
-  /// The fixed segments along the pads must also clear the copper. An
-  /// edge cannot complete its chain if its pad run crosses a resonator.
-  [[nodiscard]] bool padRunsOpen(const Edge& edge) const {
-    for (const auto at : {edge.from, edge.to}) {
-      const auto& point = chains[edge.chain][at];
-      if (point.fixed) {
-        continue;
-      }
-      const auto& coupler = couplers[point.coupler];
-      for (const auto& p : coupler.options[coupler.chosen].feedline) {
-        const auto cell = scene.router.index(p.x, p.y);
-        if (foreignCopper.test(cell) || ownCopper.test(cell)) {
-          return false;
-        }
-      }
-    }
-    return true;
-  }
-
   /// Draws one feedline edge in its corridor. The search pays for its turns
   /// and its length and for running next to the artwork, but for no other
   /// wire: every wire it passes is drawn again under the feedline
   /// constraints. The router lays the straight runs at the two ends without
-  /// a look at the corridor, so check both runs before the search.
+  /// a look at the corridor, so an edge whose runs meet the artwork has no
+  /// way. A search whose corridor and ends were searched before takes the way
+  /// found then.
   [[nodiscard]] Path routeEdge(const std::vector<Wire>& wires,
                                const RoutingObjective& objective,
                                const Edge& edge) {
@@ -5490,16 +5429,15 @@ private:
       zeroProximity.assign(scene.router.cells(), 0);
     }
     const auto [startRun, endRun] = runsOfEdge(edge);
-    const auto blocked = [&](const Path& run) {
+    const auto onArtwork = [&](const Path& run) {
       return std::ranges::any_of(run, [&](const PathPoint& point) {
         return point.x >= scene.router.width ||
                point.y >= scene.router.height ||
-               corridor.test(scene.router.index(point.x, point.y));
+               scene.components.test(scene.router.index(point.x, point.y));
       });
     };
-    if (!padRunsOpen(edge) ||
-        blocked(router.straightStub(objective.source, false, startRun)) ||
-        blocked(router.straightStub(objective.target, true, endRun))) {
+    if (onArtwork(router.straightStub(objective.source, false, startRun)) ||
+        onArtwork(router.straightStub(objective.target, true, endRun))) {
       return {};
     }
     std::optional<std::pair<std::uint64_t, std::uint64_t>> key;
@@ -5529,12 +5467,10 @@ private:
                                       const RoutingObjective& objective,
                                       const Edge& edge, const Path& way) {
     corridorOfEdge(wires, objective, edge);
-    return padRunsOpen(edge) &&
-           std::ranges::none_of(way, [this](const PathPoint& point) {
-             return point.x >= scene.router.width ||
-                    point.y >= scene.router.height ||
-                    corridor.test(scene.router.index(point.x, point.y));
-           });
+    return std::ranges::none_of(way, [this](const PathPoint& point) {
+      return point.x >= scene.router.width || point.y >= scene.router.height ||
+             corridor.test(scene.router.index(point.x, point.y));
+    });
   }
 
   /// How much a way turns, in eighths, its arrival at the target counted.
@@ -5929,8 +5865,8 @@ private:
   }
 
   /// Whether the edges of a chain run through what another chain leaves
-  /// standing: its couplers and their leads and resonators, its edges, or the
-  /// runs of its terminal edges at their couplers.
+  /// standing: its couplers and their leads and resonators, or the runs of
+  /// its terminal edges at their couplers.
   [[nodiscard]] bool meetsOtherChains(const std::vector<Wire>& wires,
                                       const std::uint32_t chain) {
     foreignRoomStale = true;
@@ -6236,19 +6172,8 @@ private:
                         chosen.back().samePlace(wire.objective.target) &&
                         edgeWayStillOpen(wires, wire.objective, edge, chosen);
       wire.way = fits ? chosen : routeEdge(wires, wire.objective, edge);
-      // The chains can lie so that an edge cannot reach its waypoint without
-      // crossing another chain. Such an edge is searched once more with the
-      // edges of the other chains open.
-      std::string_view how =
+      const std::string_view how =
           fits ? "as the greedy search laid it" : "searched again";
-      if (!fits && wire.way.empty()) {
-        fenceForeignEdges = false;
-        foreignRoomStale = true;
-        wire.way = routeEdge(wires, wire.objective, edge);
-        fenceForeignEdges = true;
-        foreignRoomStale = true;
-        how = "searched again across the other chains";
-      }
       wire.drawn = !wire.way.empty();
       tell(std::format(
           "feedline edge {}{}chain {} from {} to {}{}{}", wire.slot,
@@ -6346,16 +6271,8 @@ private:
   grid::BitGrid approaches;
   grid::BitGrid meanderKeepout;
   grid::BitGrid foreignRoom;
-  /// The copper of the pads, leads and resonators of the other
-  /// chains, built with their room, and of the couplers of the chain of the
-  /// edge search being laid, with the cells set. No slot opens it.
-  grid::BitGrid foreignCopper;
-  grid::BitGrid ownCopper;
-  std::vector<std::size_t> ownCopperCells;
   std::uint32_t foreignRoomChain = NO_OWNER;
   bool foreignRoomStale = true;
-  /// Whether the room of the other chains holds their edges.
-  bool fenceForeignEdges = true;
   /// The price of every cell for an edge search: nothing.
   std::vector<std::uint16_t> zeroProximity;
   /// The ways the edge searches found, by the key of their search.
