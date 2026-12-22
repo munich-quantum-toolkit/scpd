@@ -9,14 +9,16 @@
  */
 
 // The forked tasks of the feedline insertion: the budget of processes, the
-// order of the answers, what a task leaves of the caller's state, the second
-// run of a task that dies, the errors and interrupts of tasks, the tasks that
-// still run when map() leaves by an exception, and the bytes of an answer.
+// order of the answers, what a task leaves of the caller's state, the
+// descriptors that stay open, the second run of a task that dies, the errors
+// and interrupts of tasks, the tasks that still run when map() leaves by an
+// exception or the caller dies, and the bytes of an answer.
 
 #include "mqt-scpd/pipeline/Forked.hpp"
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -34,6 +36,8 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <fcntl.h>
+#include <poll.h>
 // SIGKILL is POSIX: the C++ <csignal> does not declare it.
 #include <signal.h> // NOLINT(modernize-deprecated-headers)
 #include <sys/types.h>
@@ -54,6 +58,19 @@ namespace {
   // misc-include-cleaner finds no direct include for it.
   // NOLINTNEXTLINE(misc-include-cleaner)
   return ::waitpid(-1, nullptr, WNOHANG) < 0 && errno == ECHILD;
+}
+
+/// The open descriptors that a program started now would inherit.
+[[nodiscard]] std::vector<int> inheritedDescriptors() {
+  std::vector<int> open;
+  for (int fd = 0; fd < 256; ++fd) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic.
+    const auto flags = ::fcntl(fd, F_GETFD);
+    if (flags >= 0 && (static_cast<unsigned>(flags) & FD_CLOEXEC) == 0) {
+      open.push_back(fd);
+    }
+  }
+  return open;
 }
 
 /// A marker file of a test that no other run of the test shares.
@@ -139,6 +156,144 @@ TEST(Forked, HandsBackTheAnswersInTheOrderOfTheTasks) {
 }
 
 #ifndef _WIN32
+TEST(Forked, KeepsAsManyTasksRunningAsTheBudgetAllows) {
+  using Clock = std::chrono::steady_clock;
+  const auto now = [] { return Clock::now().time_since_epoch().count(); };
+  const Budget budget(2);
+  std::vector<std::pair<Clock::rep, Clock::rep>> spans;
+  map(
+      3,
+      [&now](const std::size_t index) {
+        Writer out;
+        out.put(now());
+        // The first task ends while the second one still runs.
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(index == 1 ? 1500 : 50));
+        out.put(now());
+        return out.take();
+      },
+      [&spans](const std::size_t /*index*/, const std::string& answer) {
+        Reader in(answer);
+        const auto begin = in.get<Clock::rep>();
+        spans.emplace_back(begin, in.get<Clock::rep>());
+      });
+
+  ASSERT_EQ(spans.size(), 3U);
+  EXPECT_LT(spans[1].first, spans[0].second) << "the tasks ran in turn";
+  EXPECT_GE(spans[2].first, spans[0].second) << "three tasks ran at once";
+  EXPECT_LT(spans[2].first, spans[1].second)
+      << "the place of the first task stayed empty";
+}
+
+TEST(Forked, HandsBackAnAnswerLargerThanAPipeHolds) {
+  constexpr std::size_t size = 300'000;
+  const Budget budget(2);
+  std::size_t answered = 0;
+  map(
+      2,
+      [](const std::size_t index) {
+        return std::string(size + index, static_cast<char>('a' + index));
+      },
+      [&answered](const std::size_t index, const std::string& answer) {
+        EXPECT_EQ(answer,
+                  std::string(size + index, static_cast<char>('a' + index)));
+        ++answered;
+      });
+  EXPECT_EQ(answered, 2U);
+}
+
+TEST(Forked, OpensNoDescriptorThatAnotherProgramInherits) {
+  const auto before = inheritedDescriptors();
+  const Budget budget(2);
+  map(
+      2,
+      [&before](const std::size_t /*index*/) {
+        return std::string(inheritedDescriptors() == before ? "same" : "more");
+      },
+      [&before](const std::size_t /*index*/, const std::string& answer) {
+        EXPECT_EQ(answer, "same");
+        EXPECT_EQ(inheritedDescriptors(), before);
+      });
+}
+
+TEST(Forked, KeepsTheErrorOfATaskWhenSigchldIsIgnored) {
+  const auto before = std::signal(SIGCHLD, SIG_IGN);
+  const Budget budget(2);
+  try {
+    map(
+        2,
+        [](const std::size_t index) -> std::string {
+          if (index == 1) {
+            throw std::runtime_error("no answer");
+          }
+          return "0";
+        },
+        [](const std::size_t /*index*/, const std::string& answer) {
+          EXPECT_EQ(answer, "0");
+        });
+    ADD_FAILURE() << "map() did not throw";
+  } catch (const std::runtime_error& error) {
+    EXPECT_EQ(std::string_view(error.what()), "no answer");
+  }
+  static_cast<void>(std::signal(SIGCHLD, before));
+}
+
+TEST(Forked, EndsATaskThatWasJustForkedWithoutDelay) {
+  // The caller only notes a request to stop. A task that copied the handler
+  // would miss a request right after the fork, and map() would wait for it.
+  const auto before = std::signal(SIGTERM, [](int /*signal*/) {});
+  const Budget budget(3);
+  const auto start = std::chrono::steady_clock::now();
+  for (int run = 0; run < 40; ++run) {
+    EXPECT_THROW(
+        map(
+            3,
+            [](const std::size_t index) -> std::string {
+              if (index == 0) {
+                throw std::runtime_error("stop");
+              }
+              std::this_thread::sleep_for(std::chrono::seconds(30));
+              return "";
+            },
+            [](const std::size_t /*index*/, const std::string& /*answer*/) {}),
+        std::runtime_error);
+  }
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(5));
+  static_cast<void>(std::signal(SIGTERM, before));
+  EXPECT_TRUE(allReaped());
+}
+
+TEST(Forked, EndsATaskWhenItsCallerDies) {
+  // The task holds the write end of the pipe, so the pipe ends with the task.
+  std::array<int, 2> ends{-1, -1};
+  ASSERT_EQ(::pipe(ends.data()), 0);
+  const auto caller = ::fork();
+  ASSERT_GE(caller, 0);
+  if (caller == 0) {
+    ::close(ends[0]);
+    map(
+        1,
+        [&ends](const std::size_t /*index*/) -> std::string {
+          static_cast<void>(::write(ends[1], "+", 1));
+          std::this_thread::sleep_for(std::chrono::seconds(30));
+          return "";
+        },
+        [](const std::size_t /*index*/, const std::string& /*answer*/) {});
+    std::_Exit(0);
+  }
+  ::close(ends[1]);
+  char started = 0;
+  EXPECT_EQ(::read(ends[0], &started, 1), 1);
+  ::kill(caller, SIGKILL);
+  // glibc declares poll() in a header that <poll.h> includes.
+  // NOLINTBEGIN(misc-include-cleaner)
+  pollfd ended{.fd = ends[0], .events = POLLIN, .revents = 0};
+  EXPECT_EQ(::poll(&ended, 1, 10'000), 1) << "the task still runs";
+  // NOLINTEND(misc-include-cleaner)
+  ::close(ends[0]);
+  EXPECT_EQ(::waitpid(caller, nullptr, 0), caller);
+}
+
 TEST(Forked, RunsATaskThatDiesOnceMore) {
   const auto marker = freshMarker();
   const Budget budget(2);
