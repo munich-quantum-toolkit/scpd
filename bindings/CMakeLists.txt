@@ -43,13 +43,11 @@ if(SKBUILD)
     DESTINATION ${SKBUILD_METADATA_DIR}/licenses
     RENAME HiGHS-LICENSE.txt
     COMPONENT ${MQT_SCPD_TARGET_NAME}_Python)
-  if(EXISTS "${highs_SOURCE_DIR}/extern/filereaderlp/LICENSE")
-    install(
-      FILES ${highs_SOURCE_DIR}/extern/filereaderlp/LICENSE
-      DESTINATION ${SKBUILD_METADATA_DIR}/licenses
-      RENAME HiGHS-filereaderlp-LICENSE.txt
-      COMPONENT ${MQT_SCPD_TARGET_NAME}_Python)
-  endif()
+  install(
+    FILES ${highs_SOURCE_DIR}/THIRD_PARTY_NOTICES.md
+    DESTINATION ${SKBUILD_METADATA_DIR}/licenses
+    RENAME HiGHS-THIRD_PARTY_NOTICES.md
+    COMPONENT ${MQT_SCPD_TARGET_NAME}_Python)
   install(
     FILES ${flatbuffers_SOURCE_DIR}/LICENSE
     DESTINATION ${SKBUILD_METADATA_DIR}/licenses

@@ -29,6 +29,7 @@ def test_distribution_carries_the_licenses_of_the_linked_libraries() -> None:
     assert {
         "LICENSE",
         "HiGHS-LICENSE.txt",
+        "HiGHS-THIRD_PARTY_NOTICES.md",
         "FlatBuffers-LICENSE.txt",
         "nlohmann_json-LICENSE.txt",
     } <= licenses
