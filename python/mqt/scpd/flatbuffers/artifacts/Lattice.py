@@ -6,6 +6,7 @@ import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.geometry.Point import Point
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -127,6 +128,16 @@ def LatticeStartPointsVector(builder, numElems: int) -> int:
 def StartPointsVector(builder, numElems: int) -> int:
     return LatticeStartPointsVector(builder, numElems)
 
+def LatticeCreatePointsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(16, len(data), 8)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreatePointsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return LatticeCreatePointsVector(builder, data)
+
 def LatticeAddEdges(builder: flatbuffers.Builder, edges: int):
     builder.PrependUOffsetTRelativeSlot(1, flatbuffers.number_types.UOffsetTFlags.py_type(edges), 0)
 
@@ -139,6 +150,16 @@ def LatticeStartEdgesVector(builder, numElems: int) -> int:
 def StartEdgesVector(builder, numElems: int) -> int:
     return LatticeStartEdgesVector(builder, numElems)
 
+def LatticeCreateEdgesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(4, len(data), 4)
+    for item in reversed(data):
+        builder.PrependUint32(item)
+    return builder.EndVector()
+
+def CreateEdgesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return LatticeCreateEdgesVector(builder, data)
+
 def LatticeAddSelected(builder: flatbuffers.Builder, selected: int):
     builder.PrependUOffsetTRelativeSlot(2, flatbuffers.number_types.UOffsetTFlags.py_type(selected), 0)
 
@@ -150,6 +171,16 @@ def LatticeStartSelectedVector(builder, numElems: int) -> int:
 
 def StartSelectedVector(builder, numElems: int) -> int:
     return LatticeStartSelectedVector(builder, numElems)
+
+def LatticeCreateSelectedVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(4, len(data), 4)
+    for item in reversed(data):
+        builder.PrependUint32(item)
+    return builder.EndVector()
+
+def CreateSelectedVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return LatticeCreateSelectedVector(builder, data)
 
 def LatticeEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

@@ -12,6 +12,7 @@ from mqt.scpd.flatbuffers.artifacts.LauncherSlot import LauncherSlot
 from mqt.scpd.flatbuffers.artifacts.Partition import Partition
 from mqt.scpd.flatbuffers.artifacts.PartitionBorder import PartitionBorder
 from mqt.scpd.flatbuffers.geometry.Polygon import Polygon
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -289,6 +290,12 @@ def CapacityPlanStartPartitionsVector(builder, numElems: int) -> int:
 def StartPartitionsVector(builder, numElems: int) -> int:
     return CapacityPlanStartPartitionsVector(builder, numElems)
 
+def CapacityPlanCreatePartitionsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreatePartitionsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CapacityPlanCreatePartitionsVector(builder, data)
+
 def CapacityPlanAddBorders(builder: flatbuffers.Builder, borders: int):
     builder.PrependUOffsetTRelativeSlot(3, flatbuffers.number_types.UOffsetTFlags.py_type(borders), 0)
 
@@ -300,6 +307,12 @@ def CapacityPlanStartBordersVector(builder, numElems: int) -> int:
 
 def StartBordersVector(builder, numElems: int) -> int:
     return CapacityPlanStartBordersVector(builder, numElems)
+
+def CapacityPlanCreateBordersVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateBordersVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CapacityPlanCreateBordersVector(builder, data)
 
 def CapacityPlanAddBottlenecks(builder: flatbuffers.Builder, bottlenecks: int):
     builder.PrependUOffsetTRelativeSlot(4, flatbuffers.number_types.UOffsetTFlags.py_type(bottlenecks), 0)
@@ -313,6 +326,12 @@ def CapacityPlanStartBottlenecksVector(builder, numElems: int) -> int:
 def StartBottlenecksVector(builder, numElems: int) -> int:
     return CapacityPlanStartBottlenecksVector(builder, numElems)
 
+def CapacityPlanCreateBottlenecksVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateBottlenecksVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CapacityPlanCreateBottlenecksVector(builder, data)
+
 def CapacityPlanAddLaunchers(builder: flatbuffers.Builder, launchers: int):
     builder.PrependUOffsetTRelativeSlot(5, flatbuffers.number_types.UOffsetTFlags.py_type(launchers), 0)
 
@@ -324,6 +343,12 @@ def CapacityPlanStartLaunchersVector(builder, numElems: int) -> int:
 
 def StartLaunchersVector(builder, numElems: int) -> int:
     return CapacityPlanStartLaunchersVector(builder, numElems)
+
+def CapacityPlanCreateLaunchersVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateLaunchersVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CapacityPlanCreateLaunchersVector(builder, data)
 
 def CapacityPlanAddNodes(builder: flatbuffers.Builder, nodes: int):
     builder.PrependUOffsetTRelativeSlot(6, flatbuffers.number_types.UOffsetTFlags.py_type(nodes), 0)
@@ -337,6 +362,12 @@ def CapacityPlanStartNodesVector(builder, numElems: int) -> int:
 def StartNodesVector(builder, numElems: int) -> int:
     return CapacityPlanStartNodesVector(builder, numElems)
 
+def CapacityPlanCreateNodesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateNodesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CapacityPlanCreateNodesVector(builder, data)
+
 def CapacityPlanAddChains(builder: flatbuffers.Builder, chains: int):
     builder.PrependUOffsetTRelativeSlot(7, flatbuffers.number_types.UOffsetTFlags.py_type(chains), 0)
 
@@ -348,6 +379,16 @@ def CapacityPlanStartChainsVector(builder, numElems: int) -> int:
 
 def StartChainsVector(builder, numElems: int) -> int:
     return CapacityPlanStartChainsVector(builder, numElems)
+
+def CapacityPlanCreateChainsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(4, len(data), 4)
+    for item in reversed(data):
+        builder.PrependUint32(item)
+    return builder.EndVector()
+
+def CreateChainsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CapacityPlanCreateChainsVector(builder, data)
 
 def CapacityPlanAddPortKeepout(builder: flatbuffers.Builder, portKeepout: int):
     builder.PrependUOffsetTRelativeSlot(8, flatbuffers.number_types.UOffsetTFlags.py_type(portKeepout), 0)
@@ -361,6 +402,12 @@ def CapacityPlanStartPortKeepoutVector(builder, numElems: int) -> int:
 def StartPortKeepoutVector(builder, numElems: int) -> int:
     return CapacityPlanStartPortKeepoutVector(builder, numElems)
 
+def CapacityPlanCreatePortKeepoutVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreatePortKeepoutVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CapacityPlanCreatePortKeepoutVector(builder, data)
+
 def CapacityPlanAddBlockedWords(builder: flatbuffers.Builder, blockedWords: int):
     builder.PrependUOffsetTRelativeSlot(9, flatbuffers.number_types.UOffsetTFlags.py_type(blockedWords), 0)
 
@@ -372,6 +419,16 @@ def CapacityPlanStartBlockedWordsVector(builder, numElems: int) -> int:
 
 def StartBlockedWordsVector(builder, numElems: int) -> int:
     return CapacityPlanStartBlockedWordsVector(builder, numElems)
+
+def CapacityPlanCreateBlockedWordsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(8, len(data), 8)
+    for item in reversed(data):
+        builder.PrependUint64(item)
+    return builder.EndVector()
+
+def CreateBlockedWordsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CapacityPlanCreateBlockedWordsVector(builder, data)
 
 def CapacityPlanEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

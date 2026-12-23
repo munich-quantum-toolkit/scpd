@@ -5,6 +5,7 @@
 import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
+from typing import Iterable
 np = import_numpy()
 
 # The two ordered outer port sequences of the chip. all_outer is the ring
@@ -82,6 +83,12 @@ def PortSequencesStartAllOuterVector(builder, numElems: int) -> int:
 def StartAllOuterVector(builder, numElems: int) -> int:
     return PortSequencesStartAllOuterVector(builder, numElems)
 
+def PortSequencesCreateAllOuterVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateAllOuterVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return PortSequencesCreateAllOuterVector(builder, data)
+
 def PortSequencesAddFixedOuter(builder: flatbuffers.Builder, fixedOuter: int):
     builder.PrependUOffsetTRelativeSlot(1, flatbuffers.number_types.UOffsetTFlags.py_type(fixedOuter), 0)
 
@@ -93,6 +100,12 @@ def PortSequencesStartFixedOuterVector(builder, numElems: int) -> int:
 
 def StartFixedOuterVector(builder, numElems: int) -> int:
     return PortSequencesStartFixedOuterVector(builder, numElems)
+
+def PortSequencesCreateFixedOuterVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateFixedOuterVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return PortSequencesCreateFixedOuterVector(builder, data)
 
 def PortSequencesEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

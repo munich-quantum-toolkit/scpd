@@ -6,6 +6,7 @@ import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.design.PortRef import PortRef
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -106,6 +107,16 @@ def FeedlineChainStartNodesVector(builder, numElems: int) -> int:
 
 def StartNodesVector(builder, numElems: int) -> int:
     return FeedlineChainStartNodesVector(builder, numElems)
+
+def FeedlineChainCreateNodesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(4, len(data), 4)
+    for item in reversed(data):
+        builder.PrependUint32(item)
+    return builder.EndVector()
+
+def CreateNodesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return FeedlineChainCreateNodesVector(builder, data)
 
 def FeedlineChainAddStart(builder: flatbuffers.Builder, start: Any):
     builder.PrependStructSlot(1, flatbuffers.number_types.UOffsetTFlags.py_type(start), 0)
