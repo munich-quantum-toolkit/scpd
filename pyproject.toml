@@ -77,7 +77,7 @@ mqt-scpd = "mqt.scpd.cli:main"
 dev = [
   { include-group = "build" },
   { include-group = "test" },
-  "mqt-nox~=1.0.2",
+  "mqt-nox~=1.1.0",
 ]
 test = [
   "gurobipy==14; sys_platform!='win32' or platform_machine!='ARM64'",
@@ -174,7 +174,8 @@ skip = [ "*-musllinux_*", "cp314t-*", "cp315t-win_amd64" ]
 # KLayout 0.30.14 re-enables the GIL on import
 test-skip = "cp315t-*"
 archs = "auto64"
-build-frontend = "uv"
+build-frontend = { name = "uv", args = [ "--no-build-isolation-package", "mqt-scpd" ] }
+before-build = 'uv pip install --project "{package}" --group build'
 test-command = "pytest {project}/test/python"
 test-groups = [ "test" ]
 
