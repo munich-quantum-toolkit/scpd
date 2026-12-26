@@ -8,9 +8,9 @@
 
 // Ensure the included flatbuffers.h is the same version as when this file was
 // generated, otherwise it may not be compatible.
-static_assert(FLATBUFFERS_VERSION_MAJOR == 25 &&
+static_assert(FLATBUFFERS_VERSION_MAJOR == 26 &&
               FLATBUFFERS_VERSION_MINOR == 12 &&
-              FLATBUFFERS_VERSION_REVISION == 19,
+              FLATBUFFERS_VERSION_REVISION == 11,
              "Non-compatible flatbuffers version included");
 
 #include "mqt-scpd/flatbuffers/design.hpp"
@@ -674,7 +674,7 @@ inline ::flatbuffers::Offset<DrcReport> DrcReport::Pack(::flatbuffers::FlatBuffe
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const DrcReportT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
   auto _stage = _o->stage;
-  auto _findings = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::drc::DrcFinding>> (_o->findings.size(), [](size_t i, _VectorArgs *__va) { return CreateDrcFinding(*__va->__fbb, __va->__o->findings[i].get(), __va->__rehasher); }, &_va );
+  auto _findings = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::drc::DrcFinding>> (_o->findings.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::drc::CreateDrcFinding(*__va->__fbb, __va->__o->findings[i].get(), __va->__rehasher); }, &_va );
   auto _feedlines_skipped = _o->feedlines_skipped;
   return mqt::scpd::flatbuffers::drc::CreateDrcReport(
       _fbb,
@@ -724,7 +724,7 @@ inline ::flatbuffers::Offset<DrcReports> DrcReports::Pack(::flatbuffers::FlatBuf
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const DrcReportsT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _reports = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::drc::DrcReport>> (_o->reports.size(), [](size_t i, _VectorArgs *__va) { return CreateDrcReport(*__va->__fbb, __va->__o->reports[i].get(), __va->__rehasher); }, &_va );
+  auto _reports = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::drc::DrcReport>> (_o->reports.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::drc::CreateDrcReport(*__va->__fbb, __va->__o->reports[i].get(), __va->__rehasher); }, &_va );
   return mqt::scpd::flatbuffers::drc::CreateDrcReports(
       _fbb,
       _reports);

@@ -193,7 +193,7 @@ def schemas(session: nox.Session) -> None:
             if module.name != "__init__.py":
                 target = Path("..") / GENERATED_PYTHON_DIR / module.relative_to(generated)
                 target.parent.mkdir(parents=True, exist_ok=True)
-                # flatc 25.12.19 also removes builders used by Pack() with
+                # flatc 26.12.11 also removes builders used by Pack() with
                 # --python-no-type-prefix-suffix. Omit just the redundant root reader.
                 source = module.read_text(encoding="utf-8")
                 source = re.sub(

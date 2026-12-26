@@ -6,6 +6,7 @@ import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.artifacts.FinalWire import FinalWire
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -115,6 +116,12 @@ def FinalPhaseStartWiresVector(builder, numElems: int) -> int:
 def StartWiresVector(builder, numElems: int) -> int:
     return FinalPhaseStartWiresVector(builder, numElems)
 
+def FinalPhaseCreateWiresVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateWiresVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return FinalPhaseCreateWiresVector(builder, data)
+
 def FinalPhaseAddInner(builder: flatbuffers.Builder, inner: int):
     builder.PrependUOffsetTRelativeSlot(2, flatbuffers.number_types.UOffsetTFlags.py_type(inner), 0)
 
@@ -126,6 +133,12 @@ def FinalPhaseStartInnerVector(builder, numElems: int) -> int:
 
 def StartInnerVector(builder, numElems: int) -> int:
     return FinalPhaseStartInnerVector(builder, numElems)
+
+def FinalPhaseCreateInnerVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateInnerVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return FinalPhaseCreateInnerVector(builder, data)
 
 def FinalPhaseEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

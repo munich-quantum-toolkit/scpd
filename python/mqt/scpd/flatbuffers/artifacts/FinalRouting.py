@@ -11,6 +11,7 @@ from mqt.scpd.flatbuffers.artifacts.GridExtent import GridExtent
 from mqt.scpd.flatbuffers.design.Bridge import Bridge
 from mqt.scpd.flatbuffers.design.ConnectionRef import ConnectionRef
 from mqt.scpd.flatbuffers.design.CpwCoupler import CpwCoupler
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -221,6 +222,12 @@ def FinalRoutingStartWiresVector(builder, numElems: int) -> int:
 def StartWiresVector(builder, numElems: int) -> int:
     return FinalRoutingStartWiresVector(builder, numElems)
 
+def FinalRoutingCreateWiresVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateWiresVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return FinalRoutingCreateWiresVector(builder, data)
+
 def FinalRoutingAddInner(builder: flatbuffers.Builder, inner: int):
     builder.PrependUOffsetTRelativeSlot(2, flatbuffers.number_types.UOffsetTFlags.py_type(inner), 0)
 
@@ -232,6 +239,12 @@ def FinalRoutingStartInnerVector(builder, numElems: int) -> int:
 
 def StartInnerVector(builder, numElems: int) -> int:
     return FinalRoutingStartInnerVector(builder, numElems)
+
+def FinalRoutingCreateInnerVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateInnerVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return FinalRoutingCreateInnerVector(builder, data)
 
 def FinalRoutingAddPhases(builder: flatbuffers.Builder, phases: int):
     builder.PrependUOffsetTRelativeSlot(3, flatbuffers.number_types.UOffsetTFlags.py_type(phases), 0)
@@ -245,6 +258,12 @@ def FinalRoutingStartPhasesVector(builder, numElems: int) -> int:
 def StartPhasesVector(builder, numElems: int) -> int:
     return FinalRoutingStartPhasesVector(builder, numElems)
 
+def FinalRoutingCreatePhasesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreatePhasesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return FinalRoutingCreatePhasesVector(builder, data)
+
 def FinalRoutingAddCouplers(builder: flatbuffers.Builder, couplers: int):
     builder.PrependUOffsetTRelativeSlot(4, flatbuffers.number_types.UOffsetTFlags.py_type(couplers), 0)
 
@@ -256,6 +275,12 @@ def FinalRoutingStartCouplersVector(builder, numElems: int) -> int:
 
 def StartCouplersVector(builder, numElems: int) -> int:
     return FinalRoutingStartCouplersVector(builder, numElems)
+
+def FinalRoutingCreateCouplersVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateCouplersVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return FinalRoutingCreateCouplersVector(builder, data)
 
 def FinalRoutingAddBridges(builder: flatbuffers.Builder, bridges: int):
     builder.PrependUOffsetTRelativeSlot(5, flatbuffers.number_types.UOffsetTFlags.py_type(bridges), 0)
@@ -269,6 +294,12 @@ def FinalRoutingStartBridgesVector(builder, numElems: int) -> int:
 def StartBridgesVector(builder, numElems: int) -> int:
     return FinalRoutingStartBridgesVector(builder, numElems)
 
+def FinalRoutingCreateBridgesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateBridgesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return FinalRoutingCreateBridgesVector(builder, data)
+
 def FinalRoutingAddUnresolved(builder: flatbuffers.Builder, unresolved: int):
     builder.PrependUOffsetTRelativeSlot(6, flatbuffers.number_types.UOffsetTFlags.py_type(unresolved), 0)
 
@@ -280,6 +311,16 @@ def FinalRoutingStartUnresolvedVector(builder, numElems: int) -> int:
 
 def StartUnresolvedVector(builder, numElems: int) -> int:
     return FinalRoutingStartUnresolvedVector(builder, numElems)
+
+def FinalRoutingCreateUnresolvedVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(4, len(data), 4)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreateUnresolvedVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return FinalRoutingCreateUnresolvedVector(builder, data)
 
 def FinalRoutingEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

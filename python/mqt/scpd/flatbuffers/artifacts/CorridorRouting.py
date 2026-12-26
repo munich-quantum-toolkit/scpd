@@ -7,6 +7,7 @@ from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.artifacts.BorderSlots import BorderSlots
 from mqt.scpd.flatbuffers.artifacts.Corridor import Corridor
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -103,6 +104,12 @@ def CorridorRoutingStartCorridorsVector(builder, numElems: int) -> int:
 def StartCorridorsVector(builder, numElems: int) -> int:
     return CorridorRoutingStartCorridorsVector(builder, numElems)
 
+def CorridorRoutingCreateCorridorsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateCorridorsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CorridorRoutingCreateCorridorsVector(builder, data)
+
 def CorridorRoutingAddSlots(builder: flatbuffers.Builder, slots: int):
     builder.PrependUOffsetTRelativeSlot(1, flatbuffers.number_types.UOffsetTFlags.py_type(slots), 0)
 
@@ -114,6 +121,12 @@ def CorridorRoutingStartSlotsVector(builder, numElems: int) -> int:
 
 def StartSlotsVector(builder, numElems: int) -> int:
     return CorridorRoutingStartSlotsVector(builder, numElems)
+
+def CorridorRoutingCreateSlotsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateSlotsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CorridorRoutingCreateSlotsVector(builder, data)
 
 def CorridorRoutingEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

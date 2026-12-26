@@ -6,6 +6,7 @@ import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.geometry.Segment import Segment
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -65,6 +66,12 @@ def PathStartSegmentsVector(builder, numElems: int) -> int:
 
 def StartSegmentsVector(builder, numElems: int) -> int:
     return PathStartSegmentsVector(builder, numElems)
+
+def PathCreateSegmentsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateSegmentsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return PathCreateSegmentsVector(builder, data)
 
 def PathEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

@@ -49,7 +49,7 @@ classifiers = [
 ]
 dependencies = [
   # Match FLATBUFFERS_VERSION in cmake/ExternalDependencies.cmake.
-  "flatbuffers~=25.12.19",
+  "flatbuffers~=26.12.11",
   "nanobind-backend>=1",
   # Rich 14.1 first supports TTY_INTERACTIVE.
   "rich>=14.1",

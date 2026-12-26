@@ -8,6 +8,7 @@ from typing import Any
 from mqt.scpd.flatbuffers.artifacts.Wire import Wire
 from mqt.scpd.flatbuffers.design.Bridge import Bridge
 from mqt.scpd.flatbuffers.design.CpwCoupler import CpwCoupler
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -120,6 +121,12 @@ def GeometryStartWiresVector(builder, numElems: int) -> int:
 def StartWiresVector(builder, numElems: int) -> int:
     return GeometryStartWiresVector(builder, numElems)
 
+def GeometryCreateWiresVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateWiresVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return GeometryCreateWiresVector(builder, data)
+
 def GeometryAddCouplers(builder: flatbuffers.Builder, couplers: int):
     builder.PrependUOffsetTRelativeSlot(1, flatbuffers.number_types.UOffsetTFlags.py_type(couplers), 0)
 
@@ -132,6 +139,12 @@ def GeometryStartCouplersVector(builder, numElems: int) -> int:
 def StartCouplersVector(builder, numElems: int) -> int:
     return GeometryStartCouplersVector(builder, numElems)
 
+def GeometryCreateCouplersVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateCouplersVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return GeometryCreateCouplersVector(builder, data)
+
 def GeometryAddBridges(builder: flatbuffers.Builder, bridges: int):
     builder.PrependUOffsetTRelativeSlot(2, flatbuffers.number_types.UOffsetTFlags.py_type(bridges), 0)
 
@@ -143,6 +156,12 @@ def GeometryStartBridgesVector(builder, numElems: int) -> int:
 
 def StartBridgesVector(builder, numElems: int) -> int:
     return GeometryStartBridgesVector(builder, numElems)
+
+def GeometryCreateBridgesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateBridgesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return GeometryCreateBridgesVector(builder, data)
 
 def GeometryEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

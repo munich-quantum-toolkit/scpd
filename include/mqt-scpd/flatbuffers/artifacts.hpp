@@ -8,9 +8,9 @@
 
 // Ensure the included flatbuffers.h is the same version as when this file was
 // generated, otherwise it may not be compatible.
-static_assert(FLATBUFFERS_VERSION_MAJOR == 25 &&
+static_assert(FLATBUFFERS_VERSION_MAJOR == 26 &&
               FLATBUFFERS_VERSION_MINOR == 12 &&
-              FLATBUFFERS_VERSION_REVISION == 19,
+              FLATBUFFERS_VERSION_REVISION == 11,
              "Non-compatible flatbuffers version included");
 
 #include "mqt-scpd/flatbuffers/design.hpp"
@@ -3357,7 +3357,7 @@ inline ::flatbuffers::Offset<Partition> Partition::Pack(::flatbuffers::FlatBuffe
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const PartitionT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
   auto _label = _o->label;
-  auto _outlines = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::geometry::Polygon>> (_o->outlines.size(), [](size_t i, _VectorArgs *__va) { return CreatePolygon(*__va->__fbb, __va->__o->outlines[i].get(), __va->__rehasher); }, &_va );
+  auto _outlines = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::geometry::Polygon>> (_o->outlines.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::geometry::CreatePolygon(*__va->__fbb, __va->__o->outlines[i].get(), __va->__rehasher); }, &_va );
   return mqt::scpd::flatbuffers::artifacts::CreatePartition(
       _fbb,
       _label,
@@ -3634,15 +3634,15 @@ inline ::flatbuffers::Offset<CapacityPlan> CapacityPlan::Pack(::flatbuffers::Fla
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const CapacityPlanT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _capacity_grid = _o->capacity_grid ? CreateGridExtent(_fbb, _o->capacity_grid.get(), _rehasher) : 0;
-  auto _detail_grid = _o->detail_grid ? CreateGridExtent(_fbb, _o->detail_grid.get(), _rehasher) : 0;
-  auto _partitions = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::Partition>> (_o->partitions.size(), [](size_t i, _VectorArgs *__va) { return CreatePartition(*__va->__fbb, __va->__o->partitions[i].get(), __va->__rehasher); }, &_va );
-  auto _borders = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::PartitionBorder>> (_o->borders.size(), [](size_t i, _VectorArgs *__va) { return CreatePartitionBorder(*__va->__fbb, __va->__o->borders[i].get(), __va->__rehasher); }, &_va );
-  auto _bottlenecks = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::Bottleneck>> (_o->bottlenecks.size(), [](size_t i, _VectorArgs *__va) { return CreateBottleneck(*__va->__fbb, __va->__o->bottlenecks[i].get(), __va->__rehasher); }, &_va );
-  auto _launchers = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::LauncherSlot>> (_o->launchers.size(), [](size_t i, _VectorArgs *__va) { return CreateLauncherSlot(*__va->__fbb, __va->__o->launchers[i].get(), __va->__rehasher); }, &_va );
-  auto _nodes = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::CapacityNode>> (_o->nodes.size(), [](size_t i, _VectorArgs *__va) { return CreateCapacityNode(*__va->__fbb, __va->__o->nodes[i].get(), __va->__rehasher); }, &_va );
+  auto _capacity_grid = _o->capacity_grid ? mqt::scpd::flatbuffers::artifacts::CreateGridExtent(_fbb, _o->capacity_grid.get(), _rehasher) : 0;
+  auto _detail_grid = _o->detail_grid ? mqt::scpd::flatbuffers::artifacts::CreateGridExtent(_fbb, _o->detail_grid.get(), _rehasher) : 0;
+  auto _partitions = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::Partition>> (_o->partitions.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreatePartition(*__va->__fbb, __va->__o->partitions[i].get(), __va->__rehasher); }, &_va );
+  auto _borders = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::PartitionBorder>> (_o->borders.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreatePartitionBorder(*__va->__fbb, __va->__o->borders[i].get(), __va->__rehasher); }, &_va );
+  auto _bottlenecks = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::Bottleneck>> (_o->bottlenecks.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateBottleneck(*__va->__fbb, __va->__o->bottlenecks[i].get(), __va->__rehasher); }, &_va );
+  auto _launchers = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::LauncherSlot>> (_o->launchers.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateLauncherSlot(*__va->__fbb, __va->__o->launchers[i].get(), __va->__rehasher); }, &_va );
+  auto _nodes = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::CapacityNode>> (_o->nodes.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateCapacityNode(*__va->__fbb, __va->__o->nodes[i].get(), __va->__rehasher); }, &_va );
   auto _chains = _fbb.CreateVector(_o->chains);
-  auto _port_keepout = _o->port_keepout.size() ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::geometry::Polygon>> (_o->port_keepout.size(), [](size_t i, _VectorArgs *__va) { return CreatePolygon(*__va->__fbb, __va->__o->port_keepout[i].get(), __va->__rehasher); }, &_va ) : 0;
+  auto _port_keepout = _o->port_keepout.size() ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::geometry::Polygon>> (_o->port_keepout.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::geometry::CreatePolygon(*__va->__fbb, __va->__o->port_keepout[i].get(), __va->__rehasher); }, &_va ) : 0;
   auto _blocked_words = _fbb.CreateVector(_o->blocked_words);
   return mqt::scpd::flatbuffers::artifacts::CreateCapacityPlan(
       _fbb,
@@ -3720,12 +3720,12 @@ inline ::flatbuffers::Offset<Assignment> Assignment::Pack(::flatbuffers::FlatBuf
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const AssignmentT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _connections = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Connection>> (_o->connections.size(), [](size_t i, _VectorArgs *__va) { return CreateConnection(*__va->__fbb, __va->__o->connections[i].get(), __va->__rehasher); }, &_va );
+  auto _connections = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Connection>> (_o->connections.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::design::CreateConnection(*__va->__fbb, __va->__o->connections[i].get(), __va->__rehasher); }, &_va );
   auto _objective = _o->objective;
   auto _ring = _fbb.CreateVectorOfStructs(_o->ring);
   auto _launchers = _fbb.CreateVectorOfStructs(_o->launchers);
   auto _feeds = _fbb.CreateVectorOfStructs(_o->feeds);
-  auto _chains = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FeedlineChain>> (_o->chains.size(), [](size_t i, _VectorArgs *__va) { return CreateFeedlineChain(*__va->__fbb, __va->__o->chains[i].get(), __va->__rehasher); }, &_va );
+  auto _chains = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FeedlineChain>> (_o->chains.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateFeedlineChain(*__va->__fbb, __va->__o->chains[i].get(), __va->__rehasher); }, &_va );
   return mqt::scpd::flatbuffers::artifacts::CreateAssignment(
       _fbb,
       _connections,
@@ -3897,8 +3897,8 @@ inline ::flatbuffers::Offset<GlobalRouting> GlobalRouting::Pack(::flatbuffers::F
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const GlobalRoutingT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _lattices = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::Lattice>> (_o->lattices.size(), [](size_t i, _VectorArgs *__va) { return CreateLattice(*__va->__fbb, __va->__o->lattices[i].get(), __va->__rehasher); }, &_va );
-  auto _connections = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Connection>> (_o->connections.size(), [](size_t i, _VectorArgs *__va) { return CreateConnection(*__va->__fbb, __va->__o->connections[i].get(), __va->__rehasher); }, &_va );
+  auto _lattices = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::Lattice>> (_o->lattices.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateLattice(*__va->__fbb, __va->__o->lattices[i].get(), __va->__rehasher); }, &_va );
+  auto _connections = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Connection>> (_o->connections.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::design::CreateConnection(*__va->__fbb, __va->__o->connections[i].get(), __va->__rehasher); }, &_va );
   auto _outer_ring = _fbb.CreateVectorOfStructs(_o->outer_ring);
   auto _resonators = _fbb.CreateVectorOfStructs(_o->resonators);
   auto _objective = _o->objective;
@@ -4062,8 +4062,8 @@ inline ::flatbuffers::Offset<CorridorRouting> CorridorRouting::Pack(::flatbuffer
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const CorridorRoutingT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _corridors = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::Corridor>> (_o->corridors.size(), [](size_t i, _VectorArgs *__va) { return CreateCorridor(*__va->__fbb, __va->__o->corridors[i].get(), __va->__rehasher); }, &_va );
-  auto _slots = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::BorderSlots>> (_o->slots.size(), [](size_t i, _VectorArgs *__va) { return CreateBorderSlots(*__va->__fbb, __va->__o->slots[i].get(), __va->__rehasher); }, &_va );
+  auto _corridors = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::Corridor>> (_o->corridors.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateCorridor(*__va->__fbb, __va->__o->corridors[i].get(), __va->__rehasher); }, &_va );
+  auto _slots = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::BorderSlots>> (_o->slots.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateBorderSlots(*__va->__fbb, __va->__o->slots[i].get(), __va->__rehasher); }, &_va );
   return mqt::scpd::flatbuffers::artifacts::CreateCorridorRouting(
       _fbb,
       _corridors,
@@ -4157,9 +4157,9 @@ inline ::flatbuffers::Offset<DetailRouting> DetailRouting::Pack(::flatbuffers::F
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const DetailRoutingT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _grid = _o->grid ? CreateGridExtent(_fbb, _o->grid.get(), _rehasher) : 0;
-  auto _wires = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::DetailWire>> (_o->wires.size(), [](size_t i, _VectorArgs *__va) { return CreateDetailWire(*__va->__fbb, __va->__o->wires[i].get(), __va->__rehasher); }, &_va );
-  auto _inner = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::DetailWire>> (_o->inner.size(), [](size_t i, _VectorArgs *__va) { return CreateDetailWire(*__va->__fbb, __va->__o->inner[i].get(), __va->__rehasher); }, &_va );
+  auto _grid = _o->grid ? mqt::scpd::flatbuffers::artifacts::CreateGridExtent(_fbb, _o->grid.get(), _rehasher) : 0;
+  auto _wires = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::DetailWire>> (_o->wires.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateDetailWire(*__va->__fbb, __va->__o->wires[i].get(), __va->__rehasher); }, &_va );
+  auto _inner = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::DetailWire>> (_o->inner.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateDetailWire(*__va->__fbb, __va->__o->inner[i].get(), __va->__rehasher); }, &_va );
   return mqt::scpd::flatbuffers::artifacts::CreateDetailRouting(
       _fbb,
       _grid,
@@ -4267,8 +4267,8 @@ inline ::flatbuffers::Offset<FinalPhase> FinalPhase::Pack(::flatbuffers::FlatBuf
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const FinalPhaseT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
   auto _name = _fbb.CreateString(_o->name);
-  auto _wires = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->wires.size(), [](size_t i, _VectorArgs *__va) { return CreateFinalWire(*__va->__fbb, __va->__o->wires[i].get(), __va->__rehasher); }, &_va );
-  auto _inner = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->inner.size(), [](size_t i, _VectorArgs *__va) { return CreateFinalWire(*__va->__fbb, __va->__o->inner[i].get(), __va->__rehasher); }, &_va );
+  auto _wires = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->wires.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateFinalWire(*__va->__fbb, __va->__o->wires[i].get(), __va->__rehasher); }, &_va );
+  auto _inner = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->inner.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateFinalWire(*__va->__fbb, __va->__o->inner[i].get(), __va->__rehasher); }, &_va );
   return mqt::scpd::flatbuffers::artifacts::CreateFinalPhase(
       _fbb,
       _name,
@@ -4345,12 +4345,12 @@ inline ::flatbuffers::Offset<FinalRouting> FinalRouting::Pack(::flatbuffers::Fla
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const FinalRoutingT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _grid = _o->grid ? CreateGridExtent(_fbb, _o->grid.get(), _rehasher) : 0;
-  auto _wires = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->wires.size(), [](size_t i, _VectorArgs *__va) { return CreateFinalWire(*__va->__fbb, __va->__o->wires[i].get(), __va->__rehasher); }, &_va );
-  auto _inner = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->inner.size(), [](size_t i, _VectorArgs *__va) { return CreateFinalWire(*__va->__fbb, __va->__o->inner[i].get(), __va->__rehasher); }, &_va );
-  auto _phases = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>> (_o->phases.size(), [](size_t i, _VectorArgs *__va) { return CreateFinalPhase(*__va->__fbb, __va->__o->phases[i].get(), __va->__rehasher); }, &_va );
-  auto _couplers = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>> (_o->couplers.size(), [](size_t i, _VectorArgs *__va) { return CreateCpwCoupler(*__va->__fbb, __va->__o->couplers[i].get(), __va->__rehasher); }, &_va );
-  auto _bridges = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>> (_o->bridges.size(), [](size_t i, _VectorArgs *__va) { return CreateBridge(*__va->__fbb, __va->__o->bridges[i].get(), __va->__rehasher); }, &_va );
+  auto _grid = _o->grid ? mqt::scpd::flatbuffers::artifacts::CreateGridExtent(_fbb, _o->grid.get(), _rehasher) : 0;
+  auto _wires = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->wires.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateFinalWire(*__va->__fbb, __va->__o->wires[i].get(), __va->__rehasher); }, &_va );
+  auto _inner = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalWire>> (_o->inner.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateFinalWire(*__va->__fbb, __va->__o->inner[i].get(), __va->__rehasher); }, &_va );
+  auto _phases = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::FinalPhase>> (_o->phases.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateFinalPhase(*__va->__fbb, __va->__o->phases[i].get(), __va->__rehasher); }, &_va );
+  auto _couplers = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>> (_o->couplers.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::design::CreateCpwCoupler(*__va->__fbb, __va->__o->couplers[i].get(), __va->__rehasher); }, &_va );
+  auto _bridges = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>> (_o->bridges.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::design::CreateBridge(*__va->__fbb, __va->__o->bridges[i].get(), __va->__rehasher); }, &_va );
   auto _unresolved = _fbb.CreateVectorOfStructs(_o->unresolved);
   return mqt::scpd::flatbuffers::artifacts::CreateFinalRouting(
       _fbb,
@@ -4408,7 +4408,7 @@ inline ::flatbuffers::Offset<Wire> Wire::Pack(::flatbuffers::FlatBufferBuilder &
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const WireT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
   auto _connection = &_o->connection;
-  auto _path = _o->path ? CreatePath(_fbb, _o->path.get(), _rehasher) : 0;
+  auto _path = _o->path ? mqt::scpd::flatbuffers::geometry::CreatePath(_fbb, _o->path.get(), _rehasher) : 0;
   return mqt::scpd::flatbuffers::artifacts::CreateWire(
       _fbb,
       _connection,
@@ -4466,9 +4466,9 @@ inline ::flatbuffers::Offset<Geometry> Geometry::Pack(::flatbuffers::FlatBufferB
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const GeometryT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _wires = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::Wire>> (_o->wires.size(), [](size_t i, _VectorArgs *__va) { return CreateWire(*__va->__fbb, __va->__o->wires[i].get(), __va->__rehasher); }, &_va );
-  auto _couplers = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>> (_o->couplers.size(), [](size_t i, _VectorArgs *__va) { return CreateCpwCoupler(*__va->__fbb, __va->__o->couplers[i].get(), __va->__rehasher); }, &_va );
-  auto _bridges = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>> (_o->bridges.size(), [](size_t i, _VectorArgs *__va) { return CreateBridge(*__va->__fbb, __va->__o->bridges[i].get(), __va->__rehasher); }, &_va );
+  auto _wires = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::artifacts::Wire>> (_o->wires.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::artifacts::CreateWire(*__va->__fbb, __va->__o->wires[i].get(), __va->__rehasher); }, &_va );
+  auto _couplers = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::CpwCoupler>> (_o->couplers.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::design::CreateCpwCoupler(*__va->__fbb, __va->__o->couplers[i].get(), __va->__rehasher); }, &_va );
+  auto _bridges = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Bridge>> (_o->bridges.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::design::CreateBridge(*__va->__fbb, __va->__o->bridges[i].get(), __va->__rehasher); }, &_va );
   return mqt::scpd::flatbuffers::artifacts::CreateGeometry(
       _fbb,
       _wires,

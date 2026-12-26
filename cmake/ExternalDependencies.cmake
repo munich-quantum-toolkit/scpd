@@ -21,7 +21,7 @@ endif()
 # Match the version in the generated headers. Only schema regeneration builds `flatc`.
 option(MQT_SCPD_BUILD_FLATC "Build the FlatBuffers compiler for schema regeneration" OFF)
 set(FLATBUFFERS_VERSION
-    25.12.19
+    26.12.11
     CACHE STRING "FlatBuffers version")
 set(FLATBUFFERS_URL
     https://github.com/google/flatbuffers/archive/refs/tags/v${FLATBUFFERS_VERSION}.tar.gz)

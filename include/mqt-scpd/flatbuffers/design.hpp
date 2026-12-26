@@ -8,9 +8,9 @@
 
 // Ensure the included flatbuffers.h is the same version as when this file was
 // generated, otherwise it may not be compatible.
-static_assert(FLATBUFFERS_VERSION_MAJOR == 25 &&
+static_assert(FLATBUFFERS_VERSION_MAJOR == 26 &&
               FLATBUFFERS_VERSION_MINOR == 12 &&
-              FLATBUFFERS_VERSION_REVISION == 19,
+              FLATBUFFERS_VERSION_REVISION == 11,
              "Non-compatible flatbuffers version included");
 
 #include "mqt-scpd/flatbuffers/geometry.hpp"
@@ -1111,8 +1111,8 @@ inline ::flatbuffers::Offset<Chip> Chip::Pack(::flatbuffers::FlatBufferBuilder &
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const ChipT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _obstacles = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::geometry::Polygon>> (_o->obstacles.size(), [](size_t i, _VectorArgs *__va) { return CreatePolygon(*__va->__fbb, __va->__o->obstacles[i].get(), __va->__rehasher); }, &_va );
-  auto _ports = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Port>> (_o->ports.size(), [](size_t i, _VectorArgs *__va) { return CreatePort(*__va->__fbb, __va->__o->ports[i].get(), __va->__rehasher); }, &_va );
+  auto _obstacles = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::geometry::Polygon>> (_o->obstacles.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::geometry::CreatePolygon(*__va->__fbb, __va->__o->obstacles[i].get(), __va->__rehasher); }, &_va );
+  auto _ports = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::design::Port>> (_o->ports.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::design::CreatePort(*__va->__fbb, __va->__o->ports[i].get(), __va->__rehasher); }, &_va );
   return mqt::scpd::flatbuffers::design::CreateChip(
       _fbb,
       _obstacles,
@@ -1309,7 +1309,7 @@ inline ::flatbuffers::Offset<CpwCoupler> CpwCoupler::Pack(::flatbuffers::FlatBuf
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const CpwCouplerT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
   auto _connection = &_o->connection;
-  auto _port = _o->port ? CreatePort(_fbb, _o->port.get(), _rehasher) : 0;
+  auto _port = _o->port ? mqt::scpd::flatbuffers::design::CreatePort(_fbb, _o->port.get(), _rehasher) : 0;
   auto _center = &_o->center;
   auto _rotation = _o->rotation;
   auto _length = _o->length;

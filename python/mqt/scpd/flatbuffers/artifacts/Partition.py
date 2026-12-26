@@ -6,6 +6,7 @@ import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.geometry.Polygon import Polygon
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -85,6 +86,12 @@ def PartitionStartOutlinesVector(builder, numElems: int) -> int:
 
 def StartOutlinesVector(builder, numElems: int) -> int:
     return PartitionStartOutlinesVector(builder, numElems)
+
+def PartitionCreateOutlinesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateOutlinesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return PartitionCreateOutlinesVector(builder, data)
 
 def PartitionEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

@@ -7,6 +7,7 @@ from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.design.Port import Port
 from mqt.scpd.flatbuffers.geometry.Polygon import Polygon
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -91,6 +92,12 @@ def ChipStartObstaclesVector(builder, numElems: int) -> int:
 def StartObstaclesVector(builder, numElems: int) -> int:
     return ChipStartObstaclesVector(builder, numElems)
 
+def ChipCreateObstaclesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateObstaclesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return ChipCreateObstaclesVector(builder, data)
+
 def ChipAddPorts(builder: flatbuffers.Builder, ports: int):
     builder.PrependUOffsetTRelativeSlot(1, flatbuffers.number_types.UOffsetTFlags.py_type(ports), 0)
 
@@ -102,6 +109,12 @@ def ChipStartPortsVector(builder, numElems: int) -> int:
 
 def StartPortsVector(builder, numElems: int) -> int:
     return ChipStartPortsVector(builder, numElems)
+
+def ChipCreatePortsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreatePortsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return ChipCreatePortsVector(builder, data)
 
 def ChipEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()
