@@ -8,6 +8,7 @@ from typing import Any
 from mqt.scpd.flatbuffers.config.BridgeRule import BridgeRule
 from mqt.scpd.flatbuffers.config.PortPatterns import PortPatterns
 from mqt.scpd.flatbuffers.config.PortSequences import PortSequences
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -100,6 +101,12 @@ def PortConfigStartBridgePairsVector(builder, numElems: int) -> int:
 
 def StartBridgePairsVector(builder, numElems: int) -> int:
     return PortConfigStartBridgePairsVector(builder, numElems)
+
+def PortConfigCreateBridgePairsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateBridgePairsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return PortConfigCreateBridgePairsVector(builder, data)
 
 def PortConfigEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

@@ -7,6 +7,7 @@ from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.geometry.Point import Point
 from mqt.scpd.flatbuffers.geometry.RCoord import RCoord
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -117,6 +118,16 @@ def FinalWireStartPathVector(builder, numElems: int) -> int:
 def StartPathVector(builder, numElems: int) -> int:
     return FinalWireStartPathVector(builder, numElems)
 
+def FinalWireCreatePathVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(12, len(data), 4)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreatePathVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return FinalWireCreatePathVector(builder, data)
+
 def FinalWireAddLength(builder: flatbuffers.Builder, length: float):
     builder.PrependFloat64Slot(1, length, 0.0)
 
@@ -140,6 +151,16 @@ def FinalWireStartSamplesVector(builder, numElems: int) -> int:
 
 def StartSamplesVector(builder, numElems: int) -> int:
     return FinalWireStartSamplesVector(builder, numElems)
+
+def FinalWireCreateSamplesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(16, len(data), 8)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreateSamplesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return FinalWireCreateSamplesVector(builder, data)
 
 def FinalWireEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

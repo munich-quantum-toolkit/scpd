@@ -6,6 +6,7 @@ import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.geometry.Point import Point
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -93,6 +94,16 @@ def BorderSlotsStartPositionsVector(builder, numElems: int) -> int:
 
 def StartPositionsVector(builder, numElems: int) -> int:
     return BorderSlotsStartPositionsVector(builder, numElems)
+
+def BorderSlotsCreatePositionsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(16, len(data), 8)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreatePositionsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return BorderSlotsCreatePositionsVector(builder, data)
 
 def BorderSlotsEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

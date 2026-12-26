@@ -5,6 +5,7 @@
 import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
+from typing import Iterable
 np = import_numpy()
 
 # One link of a capacity chain.
@@ -117,6 +118,16 @@ def CapacityNodeStartNextVector(builder, numElems: int) -> int:
 
 def StartNextVector(builder, numElems: int) -> int:
     return CapacityNodeStartNextVector(builder, numElems)
+
+def CapacityNodeCreateNextVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(4, len(data), 4)
+    for item in reversed(data):
+        builder.PrependUint32(item)
+    return builder.EndVector()
+
+def CreateNextVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CapacityNodeCreateNextVector(builder, data)
 
 def CapacityNodeEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

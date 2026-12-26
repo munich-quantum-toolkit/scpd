@@ -6,6 +6,7 @@ import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.geometry.DCoord import DCoord
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -73,6 +74,16 @@ def DetailWireStartPathVector(builder, numElems: int) -> int:
 
 def StartPathVector(builder, numElems: int) -> int:
     return DetailWireStartPathVector(builder, numElems)
+
+def DetailWireCreatePathVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(8, len(data), 4)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreatePathVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return DetailWireCreatePathVector(builder, data)
 
 def DetailWireEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

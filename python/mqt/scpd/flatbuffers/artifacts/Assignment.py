@@ -9,6 +9,7 @@ from mqt.scpd.flatbuffers.artifacts.FeedlineChain import FeedlineChain
 from mqt.scpd.flatbuffers.design.Connection import Connection
 from mqt.scpd.flatbuffers.design.PortRef import PortRef
 from mqt.scpd.flatbuffers.geometry.Point import Point
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -192,6 +193,12 @@ def AssignmentStartConnectionsVector(builder, numElems: int) -> int:
 def StartConnectionsVector(builder, numElems: int) -> int:
     return AssignmentStartConnectionsVector(builder, numElems)
 
+def AssignmentCreateConnectionsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateConnectionsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return AssignmentCreateConnectionsVector(builder, data)
+
 def AssignmentAddObjective(builder: flatbuffers.Builder, objective: float):
     builder.PrependFloat64Slot(1, objective, 0.0)
 
@@ -210,6 +217,16 @@ def AssignmentStartRingVector(builder, numElems: int) -> int:
 def StartRingVector(builder, numElems: int) -> int:
     return AssignmentStartRingVector(builder, numElems)
 
+def AssignmentCreateRingVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(4, len(data), 4)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreateRingVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return AssignmentCreateRingVector(builder, data)
+
 def AssignmentAddLaunchers(builder: flatbuffers.Builder, launchers: int):
     builder.PrependUOffsetTRelativeSlot(3, flatbuffers.number_types.UOffsetTFlags.py_type(launchers), 0)
 
@@ -221,6 +238,16 @@ def AssignmentStartLaunchersVector(builder, numElems: int) -> int:
 
 def StartLaunchersVector(builder, numElems: int) -> int:
     return AssignmentStartLaunchersVector(builder, numElems)
+
+def AssignmentCreateLaunchersVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(4, len(data), 4)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreateLaunchersVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return AssignmentCreateLaunchersVector(builder, data)
 
 def AssignmentAddFeeds(builder: flatbuffers.Builder, feeds: int):
     builder.PrependUOffsetTRelativeSlot(4, flatbuffers.number_types.UOffsetTFlags.py_type(feeds), 0)
@@ -234,6 +261,16 @@ def AssignmentStartFeedsVector(builder, numElems: int) -> int:
 def StartFeedsVector(builder, numElems: int) -> int:
     return AssignmentStartFeedsVector(builder, numElems)
 
+def AssignmentCreateFeedsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(16, len(data), 8)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreateFeedsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return AssignmentCreateFeedsVector(builder, data)
+
 def AssignmentAddChains(builder: flatbuffers.Builder, chains: int):
     builder.PrependUOffsetTRelativeSlot(5, flatbuffers.number_types.UOffsetTFlags.py_type(chains), 0)
 
@@ -245,6 +282,12 @@ def AssignmentStartChainsVector(builder, numElems: int) -> int:
 
 def StartChainsVector(builder, numElems: int) -> int:
     return AssignmentStartChainsVector(builder, numElems)
+
+def AssignmentCreateChainsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateChainsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return AssignmentCreateChainsVector(builder, data)
 
 def AssignmentEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

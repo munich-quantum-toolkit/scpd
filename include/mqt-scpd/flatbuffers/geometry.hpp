@@ -8,9 +8,9 @@
 
 // Ensure the included flatbuffers.h is the same version as when this file was
 // generated, otherwise it may not be compatible.
-static_assert(FLATBUFFERS_VERSION_MAJOR == 25 &&
+static_assert(FLATBUFFERS_VERSION_MAJOR == 26 &&
               FLATBUFFERS_VERSION_MINOR == 12 &&
-              FLATBUFFERS_VERSION_REVISION == 19,
+              FLATBUFFERS_VERSION_REVISION == 11,
              "Non-compatible flatbuffers version included");
 
 namespace mqt {
@@ -989,7 +989,7 @@ inline ::flatbuffers::Offset<Path> Path::Pack(::flatbuffers::FlatBufferBuilder &
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const PathT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _segments = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::geometry::Segment>> (_o->segments.size(), [](size_t i, _VectorArgs *__va) { return CreateSegment(*__va->__fbb, __va->__o->segments[i].get(), __va->__rehasher); }, &_va );
+  auto _segments = _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::geometry::Segment>> (_o->segments.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::geometry::CreateSegment(*__va->__fbb, __va->__o->segments[i].get(), __va->__rehasher); }, &_va );
   return mqt::scpd::flatbuffers::geometry::CreatePath(
       _fbb,
       _segments);

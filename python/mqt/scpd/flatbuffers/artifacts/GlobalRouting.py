@@ -8,6 +8,7 @@ from typing import Any
 from mqt.scpd.flatbuffers.artifacts.Lattice import Lattice
 from mqt.scpd.flatbuffers.design.Connection import Connection
 from mqt.scpd.flatbuffers.design.PortRef import PortRef
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -162,6 +163,12 @@ def GlobalRoutingStartLatticesVector(builder, numElems: int) -> int:
 def StartLatticesVector(builder, numElems: int) -> int:
     return GlobalRoutingStartLatticesVector(builder, numElems)
 
+def GlobalRoutingCreateLatticesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateLatticesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return GlobalRoutingCreateLatticesVector(builder, data)
+
 def GlobalRoutingAddConnections(builder: flatbuffers.Builder, connections: int):
     builder.PrependUOffsetTRelativeSlot(1, flatbuffers.number_types.UOffsetTFlags.py_type(connections), 0)
 
@@ -173,6 +180,12 @@ def GlobalRoutingStartConnectionsVector(builder, numElems: int) -> int:
 
 def StartConnectionsVector(builder, numElems: int) -> int:
     return GlobalRoutingStartConnectionsVector(builder, numElems)
+
+def GlobalRoutingCreateConnectionsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateConnectionsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return GlobalRoutingCreateConnectionsVector(builder, data)
 
 def GlobalRoutingAddOuterRing(builder: flatbuffers.Builder, outerRing: int):
     builder.PrependUOffsetTRelativeSlot(2, flatbuffers.number_types.UOffsetTFlags.py_type(outerRing), 0)
@@ -186,6 +199,16 @@ def GlobalRoutingStartOuterRingVector(builder, numElems: int) -> int:
 def StartOuterRingVector(builder, numElems: int) -> int:
     return GlobalRoutingStartOuterRingVector(builder, numElems)
 
+def GlobalRoutingCreateOuterRingVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(4, len(data), 4)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreateOuterRingVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return GlobalRoutingCreateOuterRingVector(builder, data)
+
 def GlobalRoutingAddResonators(builder: flatbuffers.Builder, resonators: int):
     builder.PrependUOffsetTRelativeSlot(3, flatbuffers.number_types.UOffsetTFlags.py_type(resonators), 0)
 
@@ -197,6 +220,16 @@ def GlobalRoutingStartResonatorsVector(builder, numElems: int) -> int:
 
 def StartResonatorsVector(builder, numElems: int) -> int:
     return GlobalRoutingStartResonatorsVector(builder, numElems)
+
+def GlobalRoutingCreateResonatorsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(4, len(data), 4)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreateResonatorsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return GlobalRoutingCreateResonatorsVector(builder, data)
 
 def GlobalRoutingAddObjective(builder: flatbuffers.Builder, objective: float):
     builder.PrependFloat64Slot(4, objective, 0.0)

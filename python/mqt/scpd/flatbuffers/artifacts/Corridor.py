@@ -6,6 +6,7 @@ import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.geometry.Point import Point
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -128,6 +129,16 @@ def CorridorStartPartitionsVector(builder, numElems: int) -> int:
 def StartPartitionsVector(builder, numElems: int) -> int:
     return CorridorStartPartitionsVector(builder, numElems)
 
+def CorridorCreatePartitionsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(4, len(data), 4)
+    for item in reversed(data):
+        builder.PrependUint32(item)
+    return builder.EndVector()
+
+def CreatePartitionsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CorridorCreatePartitionsVector(builder, data)
+
 def CorridorAddCrossings(builder: flatbuffers.Builder, crossings: int):
     builder.PrependUOffsetTRelativeSlot(1, flatbuffers.number_types.UOffsetTFlags.py_type(crossings), 0)
 
@@ -139,6 +150,16 @@ def CorridorStartCrossingsVector(builder, numElems: int) -> int:
 
 def StartCrossingsVector(builder, numElems: int) -> int:
     return CorridorStartCrossingsVector(builder, numElems)
+
+def CorridorCreateCrossingsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(16, len(data), 8)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreateCrossingsVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return CorridorCreateCrossingsVector(builder, data)
 
 def CorridorAddSource(builder: flatbuffers.Builder, source: Any):
     builder.PrependStructSlot(2, flatbuffers.number_types.UOffsetTFlags.py_type(source), 0)

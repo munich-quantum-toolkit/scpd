@@ -8,9 +8,9 @@
 
 // Ensure the included flatbuffers.h is the same version as when this file was
 // generated, otherwise it may not be compatible.
-static_assert(FLATBUFFERS_VERSION_MAJOR == 25 &&
+static_assert(FLATBUFFERS_VERSION_MAJOR == 26 &&
               FLATBUFFERS_VERSION_MINOR == 12 &&
-              FLATBUFFERS_VERSION_REVISION == 19,
+              FLATBUFFERS_VERSION_REVISION == 11,
              "Non-compatible flatbuffers version included");
 
 #include "mqt-scpd/flatbuffers/design.hpp"
@@ -2327,9 +2327,9 @@ inline ::flatbuffers::Offset<PortConfig> PortConfig::Pack(::flatbuffers::FlatBuf
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const PortConfigT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _patterns = _o->patterns ? CreatePortPatterns(_fbb, _o->patterns.get(), _rehasher) : 0;
-  auto _sequences = _o->sequences ? CreatePortSequences(_fbb, _o->sequences.get(), _rehasher) : 0;
-  auto _bridge_pairs = _o->bridge_pairs.size() ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::config::BridgeRule>> (_o->bridge_pairs.size(), [](size_t i, _VectorArgs *__va) { return CreateBridgeRule(*__va->__fbb, __va->__o->bridge_pairs[i].get(), __va->__rehasher); }, &_va ) : 0;
+  auto _patterns = _o->patterns ? mqt::scpd::flatbuffers::config::CreatePortPatterns(_fbb, _o->patterns.get(), _rehasher) : 0;
+  auto _sequences = _o->sequences ? mqt::scpd::flatbuffers::config::CreatePortSequences(_fbb, _o->sequences.get(), _rehasher) : 0;
+  auto _bridge_pairs = _o->bridge_pairs.size() ? _fbb.CreateVector<::flatbuffers::Offset<mqt::scpd::flatbuffers::config::BridgeRule>> (_o->bridge_pairs.size(), [](size_t i, _VectorArgs *__va) { return mqt::scpd::flatbuffers::config::CreateBridgeRule(*__va->__fbb, __va->__o->bridge_pairs[i].get(), __va->__rehasher); }, &_va ) : 0;
   return mqt::scpd::flatbuffers::config::CreatePortConfig(
       _fbb,
       _patterns,
@@ -2849,13 +2849,13 @@ inline ::flatbuffers::Offset<StageParams> StageParams::Pack(::flatbuffers::FlatB
   (void)_rehasher;
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const StageParamsT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
-  auto _capacity = _o->capacity ? CreateCapacityParams(_fbb, _o->capacity.get(), _rehasher) : 0;
-  auto _global = _o->global ? CreateGlobalParams(_fbb, _o->global.get(), _rehasher) : 0;
-  auto _assignment = _o->assignment ? CreateAssignmentParams(_fbb, _o->assignment.get(), _rehasher) : 0;
-  auto _solver = _o->solver ? CreateSolverParams(_fbb, _o->solver.get(), _rehasher) : 0;
-  auto _corridor = _o->corridor ? CreateCorridorParams(_fbb, _o->corridor.get(), _rehasher) : 0;
-  auto _detail = _o->detail ? CreateDetailParams(_fbb, _o->detail.get(), _rehasher) : 0;
-  auto _final = _o->final ? CreateFinalParams(_fbb, _o->final.get(), _rehasher) : 0;
+  auto _capacity = _o->capacity ? mqt::scpd::flatbuffers::config::CreateCapacityParams(_fbb, _o->capacity.get(), _rehasher) : 0;
+  auto _global = _o->global ? mqt::scpd::flatbuffers::config::CreateGlobalParams(_fbb, _o->global.get(), _rehasher) : 0;
+  auto _assignment = _o->assignment ? mqt::scpd::flatbuffers::config::CreateAssignmentParams(_fbb, _o->assignment.get(), _rehasher) : 0;
+  auto _solver = _o->solver ? mqt::scpd::flatbuffers::config::CreateSolverParams(_fbb, _o->solver.get(), _rehasher) : 0;
+  auto _corridor = _o->corridor ? mqt::scpd::flatbuffers::config::CreateCorridorParams(_fbb, _o->corridor.get(), _rehasher) : 0;
+  auto _detail = _o->detail ? mqt::scpd::flatbuffers::config::CreateDetailParams(_fbb, _o->detail.get(), _rehasher) : 0;
+  auto _final = _o->final ? mqt::scpd::flatbuffers::config::CreateFinalParams(_fbb, _o->final.get(), _rehasher) : 0;
   return mqt::scpd::flatbuffers::config::CreateStageParams(
       _fbb,
       _capacity,
@@ -2965,11 +2965,11 @@ inline ::flatbuffers::Offset<Config> Config::Pack(::flatbuffers::FlatBufferBuild
   (void)_o;
   struct _VectorArgs { ::flatbuffers::FlatBufferBuilder *__fbb; const ConfigT* __o; const ::flatbuffers::rehasher_function_t *__rehasher; } _va = { &_fbb, _o, _rehasher}; (void)_va;
   auto _chip_input = _fbb.CreateString(_o->chip_input);
-  auto _ports = _o->ports ? CreatePortConfig(_fbb, _o->ports.get(), _rehasher) : 0;
-  auto _rules = _o->rules ? CreateDesignRules(_fbb, _o->rules.get(), _rehasher) : 0;
-  auto _grid = _o->grid ? CreateGridParams(_fbb, _o->grid.get(), _rehasher) : 0;
-  auto _stages = _o->stages ? CreateStageParams(_fbb, _o->stages.get(), _rehasher) : 0;
-  auto _run = _o->run ? CreateRunParams(_fbb, _o->run.get(), _rehasher) : 0;
+  auto _ports = _o->ports ? mqt::scpd::flatbuffers::config::CreatePortConfig(_fbb, _o->ports.get(), _rehasher) : 0;
+  auto _rules = _o->rules ? mqt::scpd::flatbuffers::design::CreateDesignRules(_fbb, _o->rules.get(), _rehasher) : 0;
+  auto _grid = _o->grid ? mqt::scpd::flatbuffers::config::CreateGridParams(_fbb, _o->grid.get(), _rehasher) : 0;
+  auto _stages = _o->stages ? mqt::scpd::flatbuffers::config::CreateStageParams(_fbb, _o->stages.get(), _rehasher) : 0;
+  auto _run = _o->run ? mqt::scpd::flatbuffers::config::CreateRunParams(_fbb, _o->run.get(), _rehasher) : 0;
   return mqt::scpd::flatbuffers::config::CreateConfig(
       _fbb,
       _chip_input,

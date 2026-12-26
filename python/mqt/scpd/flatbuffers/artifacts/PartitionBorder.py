@@ -6,6 +6,7 @@ import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.geometry.Point import Point
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -112,6 +113,16 @@ def PartitionBorderStartSamplesVector(builder, numElems: int) -> int:
 
 def StartSamplesVector(builder, numElems: int) -> int:
     return PartitionBorderStartSamplesVector(builder, numElems)
+
+def PartitionBorderCreateSamplesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(16, len(data), 8)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreateSamplesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return PartitionBorderCreateSamplesVector(builder, data)
 
 def PartitionBorderAddCenter(builder: flatbuffers.Builder, center: Any):
     builder.PrependStructSlot(3, flatbuffers.number_types.UOffsetTFlags.py_type(center), 0)

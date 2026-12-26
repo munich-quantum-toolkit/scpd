@@ -6,6 +6,7 @@ import flatbuffers
 from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.geometry.Point import Point
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -64,6 +65,16 @@ def PolygonStartVerticesVector(builder, numElems: int) -> int:
 
 def StartVerticesVector(builder, numElems: int) -> int:
     return PolygonStartVerticesVector(builder, numElems)
+
+def PolygonCreateVerticesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    data = list(data)
+    builder.StartVector(16, len(data), 8)
+    for item in reversed(data):
+        item.Pack(builder)
+    return builder.EndVector()
+
+def CreateVerticesVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return PolygonCreateVerticesVector(builder, data)
 
 def PolygonEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()

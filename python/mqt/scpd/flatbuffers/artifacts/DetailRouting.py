@@ -7,6 +7,7 @@ from flatbuffers.compat import import_numpy
 from typing import Any
 from mqt.scpd.flatbuffers.artifacts.DetailWire import DetailWire
 from mqt.scpd.flatbuffers.artifacts.GridExtent import GridExtent
+from typing import Iterable
 from typing import Optional
 np = import_numpy()
 
@@ -118,6 +119,12 @@ def DetailRoutingStartWiresVector(builder, numElems: int) -> int:
 def StartWiresVector(builder, numElems: int) -> int:
     return DetailRoutingStartWiresVector(builder, numElems)
 
+def DetailRoutingCreateWiresVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateWiresVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return DetailRoutingCreateWiresVector(builder, data)
+
 def DetailRoutingAddInner(builder: flatbuffers.Builder, inner: int):
     builder.PrependUOffsetTRelativeSlot(2, flatbuffers.number_types.UOffsetTFlags.py_type(inner), 0)
 
@@ -129,6 +136,12 @@ def DetailRoutingStartInnerVector(builder, numElems: int) -> int:
 
 def StartInnerVector(builder, numElems: int) -> int:
     return DetailRoutingStartInnerVector(builder, numElems)
+
+def DetailRoutingCreateInnerVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return builder.CreateVectorOfTables(data)
+
+def CreateInnerVector(builder: flatbuffers.Builder, data: Iterable[Any]) -> int:
+    return DetailRoutingCreateInnerVector(builder, data)
 
 def DetailRoutingEnd(builder: flatbuffers.Builder) -> int:
     return builder.EndObject()
