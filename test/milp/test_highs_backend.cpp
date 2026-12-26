@@ -11,6 +11,7 @@
 // The in-process backend, on models small enough that the answer is known by
 // hand. HiGHS is linked in, so these run everywhere.
 
+#include "Highs.h"
 #include "ScopedBackend.hpp"
 #include "mqt-scpd/milp/Backend.hpp"
 #include "mqt-scpd/milp/Model.hpp"
@@ -463,8 +464,9 @@ TEST(HighsBackend, RefusesAResetWhileAnotherThreadSolves) {
   const auto model = hardKnapsack();
   const auto backend = makeHighsBackend();
   SolveOptions options;
-  options.threads = 1;
   ASSERT_EQ(backend->solve(model, options).status, SolveStatus::Optimal);
+  const auto poolSize =
+      static_cast<std::uint32_t>(Highs::getThreadSchedulerNumThreads());
 
   std::promise<void> started;
   std::promise<void> release;
@@ -487,8 +489,11 @@ TEST(HighsBackend, RefusesAResetWhileAnotherThreadSolves) {
 
   const auto running = active.wait_for(std::chrono::seconds(10));
   EXPECT_EQ(running, std::future_status::ready);
-  options.threads = 2;
   if (running == std::future_status::ready) {
+    // The pool already has this many threads, so it needs no reset.
+    options.threads = poolSize;
+    EXPECT_EQ(backend->solve(model, options).status, SolveStatus::Optimal);
+    options.threads = poolSize + 1;
     EXPECT_EQ(backend->solve(model, options).status, SolveStatus::Error);
   }
   release.set_value();

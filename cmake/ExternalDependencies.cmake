@@ -53,7 +53,7 @@ FetchContent_Declare(nlohmann_json
 list(APPEND FETCH_PACKAGES nlohmann_json)
 
 # renovate: datasource=github-releases depName=ERGO-Code/HiGHS
-set(HIGHS_TAG v1.16.0)
+set(HIGHS_TAG v1.16.1)
 set(HIGHS_URL https://github.com/ERGO-Code/HiGHS/archive/refs/tags/${HIGHS_TAG}.tar.gz)
 FetchContent_Declare(highs URL ${HIGHS_URL} EXCLUDE_FROM_ALL)
 list(APPEND FETCH_PACKAGES highs)
