@@ -69,9 +69,9 @@ struct SolveOptions {
   /// the backend, which is 1e-4 for HiGHS and for Gurobi.
   double relativeGap = 0.0;
   /// The threads the backend may use, or zero for its own default, which for
-  /// HiGHS is half the hardware threads. HiGHS keeps one pool of worker
-  /// threads per calling thread and restarts that pool when a solve asks for
-  /// another count than the solve before on the same calling thread. The
+  /// HiGHS is one per physical core available. HiGHS keeps one pool of worker
+  /// threads per calling thread. The backend restarts that pool when a solve
+  /// asks for another count than the pool of its calling thread has. The
   /// backend returns an error if that restart would overlap an active solve
   /// or an observer starts a nested solve on the same thread. The planning
   /// stages take the count from `[stages.solver] threads`. The MPS

@@ -109,13 +109,20 @@ public:
     }
     auto& shared = sharedState();
     const std::scoped_lock lock(shared.mutex);
-    if (local.previous.has_value() && local.previous != threads) {
+    const auto running = Highs::getThreadSchedulerNumThreads();
+    // HiGHS lets zero threads reuse a scheduler of any size, but the backend
+    // promises the default size.
+    const bool reusable =
+        threads == 0 ? local.defaultSize : std::cmp_equal(running, threads);
+    if (running != 0 && !reusable) {
       if (shared.activeSolves != 0) {
         return;
       }
-      Highs::resetGlobalScheduler(true);
+      Highs::resetThreadScheduler(true);
     }
-    local.previous = threads;
+    if (Highs::getThreadSchedulerNumThreads() == 0) {
+      local.defaultSize = threads == 0;
+    }
     ++shared.activeSolves;
     local.inUse = true;
     acquired = true;
@@ -141,7 +148,8 @@ private:
     std::size_t activeSolves = 0;
   };
   struct ThreadState {
-    std::optional<std::uint32_t> previous;
+    /// Whether a solve with zero threads created the running scheduler.
+    bool defaultSize = false;
     bool inUse = false;
   };
   static SharedState& sharedState() {
@@ -279,12 +287,8 @@ public:
     Highs highs;
     const auto& observer = options.observer;
     const bool logs = static_cast<bool>(observer.log);
-    // Before HiGHS 1.14, callbacks needed console logging enabled.
-    const bool logToConsole =
-        logs && highs.versionMajor() == 1 && highs.versionMinor() < 14;
     if (highs.setOptionValue("output_flag", logs) != HighsStatus::kOk ||
-        highs.setOptionValue("log_to_console", logToConsole) !=
-            HighsStatus::kOk) {
+        highs.setOptionValue("log_to_console", false) != HighsStatus::kOk) {
       solution.message = "HiGHS refused its own output option";
       return solution;
     }
@@ -305,9 +309,10 @@ public:
     std::exception_ptr failure;
     // HiGHS MIP workers can send warnings to the same log callback.
     std::mutex observerMutex;
-    // The simplex and interior point solvers call back on every iteration,
-    // so the check runs at most once per CHECK_INTERVAL. HiGHS reports no
-    // running time to these callbacks, so the backend reads its own clock.
+    // The simplex solver calls back every 100 iterations and the interior point
+    // solver on every iteration, so the check runs at most once per
+    // CHECK_INTERVAL. HiGHS reports no running time to these callbacks, so the
+    // backend reads its own clock.
     std::optional<std::chrono::steady_clock::time_point> checked;
     if (logs || observer.progress || observer.check) {
       static_cast<void>(
