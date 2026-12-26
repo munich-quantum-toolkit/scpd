@@ -1398,9 +1398,13 @@ struct FinalParamsT : public ::flatbuffers::NativeTable {
   double coupler_bias = 0.98;
   double router_cell_size = 10.0;
   double router_grid_snap = 50.0;
-  uint32_t refinement_rounds = 2;
+  uint32_t refinement_rounds = 5;
   uint32_t refinement_corridor_spacings = 6;
   uint32_t refinement_fence_pairs = 3;
+  double coupler_max_shortfall = 0.3;
+  double coupler_shift = 200.0;
+  double coupler_jog = 200.0;
+  uint32_t threads = 0;
 };
 
 /// What the Final stage may do.
@@ -1438,7 +1442,11 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
     VT_ROUTER_GRID_SNAP = 40,
     VT_REFINEMENT_ROUNDS = 42,
     VT_REFINEMENT_CORRIDOR_SPACINGS = 44,
-    VT_REFINEMENT_FENCE_PAIRS = 46
+    VT_REFINEMENT_FENCE_PAIRS = 46,
+    VT_COUPLER_MAX_SHORTFALL = 48,
+    VT_COUPLER_SHIFT = 50,
+    VT_COUPLER_JOG = 52,
+    VT_THREADS = 54
   };
   /// The implementation, by the name it is registered under. Empty selects
   /// the default.
@@ -1543,7 +1551,7 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   /// Sweeps of the pre-feedline refinement over the wires of the ring,
   /// alternating forward and backward. Zero turns the refinement off.
   uint32_t refinement_rounds() const {
-    return GetField<uint32_t>(VT_REFINEMENT_ROUNDS, 2);
+    return GetField<uint32_t>(VT_REFINEMENT_ROUNDS, 5);
   }
   /// How far a wire of the ring may move to either side of its way in the
   /// refinement, in wire spacings. At least one.
@@ -1554,6 +1562,33 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
   /// least one.
   uint32_t refinement_fence_pairs() const {
     return GetField<uint32_t>(VT_REFINEMENT_FENCE_PAIRS, 3);
+  }
+  /// The share of `[design_rules] target_resonator_length` that the feedline
+  /// insertion may leave a resonator short by, its lead included, when it cuts
+  /// the resonator at its coupler. From 0 to 1.
+  double coupler_max_shortfall() const {
+    return GetField<double>(VT_COUPLER_MAX_SHORTFALL, 0.3);
+  }
+  /// How far the feedline insertion moves the two couplers of a merged pair
+  /// off the middle between their resonators, in layout units. Not negative.
+  double coupler_shift() const {
+    return GetField<double>(VT_COUPLER_SHIFT, 200.0);
+  }
+  /// The straight of the second quarter turn of a jog, which moves a coupler
+  /// pad to the side of the place it is fed at, in layout units. Zero offers
+  /// no jog.
+  double coupler_jog() const {
+    return GetField<double>(VT_COUPLER_JOG, 200.0);
+  }
+  /// How many processes the feedline insertion runs at once. Each parallel
+  /// task runs in a copy of the process forked off the state it starts from,
+  /// and at most this many run together, nested tasks included. Zero takes
+  /// the performance cores on macOS and, on Linux, the cores that the process
+  /// may run on; one runs every task after the other. The result does not
+  /// depend on it. At most 64. On Windows the tasks always run one after the
+  /// other.
+  uint32_t threads() const {
+    return GetField<uint32_t>(VT_THREADS, 0);
   }
   template <bool B = false>
   bool Verify(::flatbuffers::VerifierTemplate<B> &verifier) const {
@@ -1581,6 +1616,10 @@ struct FinalParams FLATBUFFERS_FINAL_CLASS : private ::flatbuffers::Table {
            VerifyField<uint32_t>(verifier, VT_REFINEMENT_ROUNDS, 4) &&
            VerifyField<uint32_t>(verifier, VT_REFINEMENT_CORRIDOR_SPACINGS, 4) &&
            VerifyField<uint32_t>(verifier, VT_REFINEMENT_FENCE_PAIRS, 4) &&
+           VerifyField<double>(verifier, VT_COUPLER_MAX_SHORTFALL, 8) &&
+           VerifyField<double>(verifier, VT_COUPLER_SHIFT, 8) &&
+           VerifyField<double>(verifier, VT_COUPLER_JOG, 8) &&
+           VerifyField<uint32_t>(verifier, VT_THREADS, 4) &&
            verifier.EndTable();
   }
   FinalParamsT *UnPack(const ::flatbuffers::resolver_function_t *_resolver = nullptr) const;
@@ -1650,13 +1689,25 @@ struct FinalParamsBuilder {
     fbb_.AddElement<double>(FinalParams::VT_ROUTER_GRID_SNAP, router_grid_snap, 50.0);
   }
   void add_refinement_rounds(uint32_t refinement_rounds) {
-    fbb_.AddElement<uint32_t>(FinalParams::VT_REFINEMENT_ROUNDS, refinement_rounds, 2);
+    fbb_.AddElement<uint32_t>(FinalParams::VT_REFINEMENT_ROUNDS, refinement_rounds, 5);
   }
   void add_refinement_corridor_spacings(uint32_t refinement_corridor_spacings) {
     fbb_.AddElement<uint32_t>(FinalParams::VT_REFINEMENT_CORRIDOR_SPACINGS, refinement_corridor_spacings, 6);
   }
   void add_refinement_fence_pairs(uint32_t refinement_fence_pairs) {
     fbb_.AddElement<uint32_t>(FinalParams::VT_REFINEMENT_FENCE_PAIRS, refinement_fence_pairs, 3);
+  }
+  void add_coupler_max_shortfall(double coupler_max_shortfall) {
+    fbb_.AddElement<double>(FinalParams::VT_COUPLER_MAX_SHORTFALL, coupler_max_shortfall, 0.3);
+  }
+  void add_coupler_shift(double coupler_shift) {
+    fbb_.AddElement<double>(FinalParams::VT_COUPLER_SHIFT, coupler_shift, 200.0);
+  }
+  void add_coupler_jog(double coupler_jog) {
+    fbb_.AddElement<double>(FinalParams::VT_COUPLER_JOG, coupler_jog, 200.0);
+  }
+  void add_threads(uint32_t threads) {
+    fbb_.AddElement<uint32_t>(FinalParams::VT_THREADS, threads, 0);
   }
   explicit FinalParamsBuilder(::flatbuffers::FlatBufferBuilder &_fbb)
         : fbb_(_fbb) {
@@ -1690,10 +1741,17 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(
     double coupler_bias = 0.98,
     double router_cell_size = 10.0,
     double router_grid_snap = 50.0,
-    uint32_t refinement_rounds = 2,
+    uint32_t refinement_rounds = 5,
     uint32_t refinement_corridor_spacings = 6,
-    uint32_t refinement_fence_pairs = 3) {
+    uint32_t refinement_fence_pairs = 3,
+    double coupler_max_shortfall = 0.3,
+    double coupler_shift = 200.0,
+    double coupler_jog = 200.0,
+    uint32_t threads = 0) {
   FinalParamsBuilder builder_(_fbb);
+  builder_.add_coupler_jog(coupler_jog);
+  builder_.add_coupler_shift(coupler_shift);
+  builder_.add_coupler_max_shortfall(coupler_max_shortfall);
   builder_.add_router_grid_snap(router_grid_snap);
   builder_.add_router_cell_size(router_cell_size);
   builder_.add_coupler_bias(coupler_bias);
@@ -1705,6 +1763,7 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(
   builder_.add_static_proximity_penalty_norm(static_proximity_penalty_norm);
   builder_.add_wire_proximity_penalty_norm(wire_proximity_penalty_norm);
   builder_.add_bend_penalty_norm(bend_penalty_norm);
+  builder_.add_threads(threads);
   builder_.add_refinement_fence_pairs(refinement_fence_pairs);
   builder_.add_refinement_corridor_spacings(refinement_corridor_spacings);
   builder_.add_refinement_rounds(refinement_rounds);
@@ -1745,9 +1804,13 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParamsDirect(
     double coupler_bias = 0.98,
     double router_cell_size = 10.0,
     double router_grid_snap = 50.0,
-    uint32_t refinement_rounds = 2,
+    uint32_t refinement_rounds = 5,
     uint32_t refinement_corridor_spacings = 6,
-    uint32_t refinement_fence_pairs = 3) {
+    uint32_t refinement_fence_pairs = 3,
+    double coupler_max_shortfall = 0.3,
+    double coupler_shift = 200.0,
+    double coupler_jog = 200.0,
+    uint32_t threads = 0) {
   auto router__ = router ? _fbb.CreateString(router) : 0;
   return mqt::scpd::flatbuffers::config::CreateFinalParams(
       _fbb,
@@ -1772,7 +1835,11 @@ inline ::flatbuffers::Offset<FinalParams> CreateFinalParamsDirect(
       router_grid_snap,
       refinement_rounds,
       refinement_corridor_spacings,
-      refinement_fence_pairs);
+      refinement_fence_pairs,
+      coupler_max_shortfall,
+      coupler_shift,
+      coupler_jog,
+      threads);
 }
 
 ::flatbuffers::Offset<FinalParams> CreateFinalParams(::flatbuffers::FlatBufferBuilder &_fbb, const FinalParamsT *_o, const ::flatbuffers::rehasher_function_t *_rehasher = nullptr);
@@ -2688,7 +2755,11 @@ inline bool operator==(const FinalParamsT &lhs, const FinalParamsT &rhs) {
       (lhs.router_grid_snap == rhs.router_grid_snap) &&
       (lhs.refinement_rounds == rhs.refinement_rounds) &&
       (lhs.refinement_corridor_spacings == rhs.refinement_corridor_spacings) &&
-      (lhs.refinement_fence_pairs == rhs.refinement_fence_pairs);
+      (lhs.refinement_fence_pairs == rhs.refinement_fence_pairs) &&
+      (lhs.coupler_max_shortfall == rhs.coupler_max_shortfall) &&
+      (lhs.coupler_shift == rhs.coupler_shift) &&
+      (lhs.coupler_jog == rhs.coupler_jog) &&
+      (lhs.threads == rhs.threads);
 }
 
 inline bool operator!=(const FinalParamsT &lhs, const FinalParamsT &rhs) {
@@ -2727,6 +2798,10 @@ inline void FinalParams::UnPackTo(FinalParamsT *_o, const ::flatbuffers::resolve
   { auto _e = refinement_rounds(); _o->refinement_rounds = _e; }
   { auto _e = refinement_corridor_spacings(); _o->refinement_corridor_spacings = _e; }
   { auto _e = refinement_fence_pairs(); _o->refinement_fence_pairs = _e; }
+  { auto _e = coupler_max_shortfall(); _o->coupler_max_shortfall = _e; }
+  { auto _e = coupler_shift(); _o->coupler_shift = _e; }
+  { auto _e = coupler_jog(); _o->coupler_jog = _e; }
+  { auto _e = threads(); _o->threads = _e; }
 }
 
 inline ::flatbuffers::Offset<FinalParams> CreateFinalParams(::flatbuffers::FlatBufferBuilder &_fbb, const FinalParamsT *_o, const ::flatbuffers::rehasher_function_t *_rehasher) {
@@ -2759,6 +2834,10 @@ inline ::flatbuffers::Offset<FinalParams> FinalParams::Pack(::flatbuffers::FlatB
   auto _refinement_rounds = _o->refinement_rounds;
   auto _refinement_corridor_spacings = _o->refinement_corridor_spacings;
   auto _refinement_fence_pairs = _o->refinement_fence_pairs;
+  auto _coupler_max_shortfall = _o->coupler_max_shortfall;
+  auto _coupler_shift = _o->coupler_shift;
+  auto _coupler_jog = _o->coupler_jog;
+  auto _threads = _o->threads;
   return mqt::scpd::flatbuffers::config::CreateFinalParams(
       _fbb,
       _router,
@@ -2782,7 +2861,11 @@ inline ::flatbuffers::Offset<FinalParams> FinalParams::Pack(::flatbuffers::FlatB
       _router_grid_snap,
       _refinement_rounds,
       _refinement_corridor_spacings,
-      _refinement_fence_pairs);
+      _refinement_fence_pairs,
+      _coupler_max_shortfall,
+      _coupler_shift,
+      _coupler_jog,
+      _threads);
 }
 
 
@@ -3201,6 +3284,10 @@ inline const ::flatbuffers::TypeTable *FinalParamsTypeTable() {
     { ::flatbuffers::ET_DOUBLE, 0, -1 },
     { ::flatbuffers::ET_UINT, 0, -1 },
     { ::flatbuffers::ET_UINT, 0, -1 },
+    { ::flatbuffers::ET_UINT, 0, -1 },
+    { ::flatbuffers::ET_DOUBLE, 0, -1 },
+    { ::flatbuffers::ET_DOUBLE, 0, -1 },
+    { ::flatbuffers::ET_DOUBLE, 0, -1 },
     { ::flatbuffers::ET_UINT, 0, -1 }
   };
   static const char * const names[] = {
@@ -3225,10 +3312,14 @@ inline const ::flatbuffers::TypeTable *FinalParamsTypeTable() {
     "router_grid_snap",
     "refinement_rounds",
     "refinement_corridor_spacings",
-    "refinement_fence_pairs"
+    "refinement_fence_pairs",
+    "coupler_max_shortfall",
+    "coupler_shift",
+    "coupler_jog",
+    "threads"
   };
   static const ::flatbuffers::TypeTable tt = {
-    ::flatbuffers::ST_TABLE, 22, type_codes, nullptr, nullptr, nullptr, names
+    ::flatbuffers::ST_TABLE, 26, type_codes, nullptr, nullptr, nullptr, names
   };
   return &tt;
 }

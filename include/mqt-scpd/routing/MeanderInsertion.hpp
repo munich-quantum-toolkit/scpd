@@ -81,6 +81,10 @@ struct MeanderResult {
   /// The widest span, in cells along an axis, of any pair of the rest. A loop
   /// needs a span of `legSpacing` and two bend radii.
   uint32_t widestSpan = 0;
+  /// The box of the cells spliced in, the turns onto the loop and back
+  /// included. A path without a new meander has an empty box, whose
+  /// minimum lies above its maximum on both axes.
+  CellBox meander{.minX = 1, .maxX = 0, .minY = 1, .maxY = 0};
 
   /**
    * @brief Why the placements that were tried did not fit.

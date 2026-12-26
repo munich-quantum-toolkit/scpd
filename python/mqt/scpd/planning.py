@@ -39,6 +39,8 @@ if TYPE_CHECKING:
     from .flatbuffers.artifacts.FinalWire import FinalWireT
     from .flatbuffers.artifacts.GridExtent import GridExtentT
     from .flatbuffers.design.Chip import ChipT
+    from .flatbuffers.design.CpwCoupler import CpwCouplerT
+    from .flatbuffers.geometry.Point import PointT
 
 __all__ = ["PLANNING_STAGES", "CorridorPath", "Feedline", "PlanningError", "PlanningGeometry", "planning_geometry"]
 
@@ -139,6 +141,10 @@ class PlanningGeometry:
     resonators: list[list[Point]] = field(default_factory=list)
     #: Each wire of the inner circuit, in the same form.
     inner_wires: list[list[Point]] = field(default_factory=list)
+    #: Each edge of a feedline chain as the Final stage drew it, from waypoint to waypoint.
+    feedline_edges: list[list[Point]] = field(default_factory=list)
+    #: The pad of each coupler the Final stage inserted, as its four corners.
+    couplers: list[list[Point]] = field(default_factory=list)
     #: Width of the visual spacing guide in layout units. Zero hides the band.
     clearance: float = 0.0
 
@@ -167,6 +173,8 @@ class PlanningGeometry:
             self.wires,
             self.resonators,
             self.inner_wires,
+            self.feedline_edges,
+            self.couplers,
         ))
 
 
@@ -789,6 +797,34 @@ def _final(
     for wire in _entries(routing.inner):
         if points := drawn(wire):
             geometry.inner_wires.append(points)
+    for wire in _entries(routing.feedlines):
+        if points := drawn(wire):
+            geometry.feedline_edges.append(points)
+    geometry.couplers.extend(
+        _pad(coupler, coupler.center) for coupler in _entries(routing.couplers) if coupler.center is not None
+    )
+
+
+def _pad(coupler: CpwCouplerT, center: PointT) -> list[Point]:
+    """The four corners of the pad of a coupler: its length along its rotation, its height across.
+
+    Args:
+        coupler: The coupler.
+        center: The center of its pad.
+
+    Returns:
+        The corners, counterclockwise.
+    """
+    angle = math.radians(45.0 * max(int(coupler.rotation) - 1, 0))
+    along = (math.cos(angle) * coupler.length / 2, math.sin(angle) * coupler.length / 2)
+    across = (-math.sin(angle) * coupler.height / 2, math.cos(angle) * coupler.height / 2)
+    x, y = float(center.x), float(center.y)
+    return [
+        (x - along[0] - across[0], y - along[1] - across[1]),
+        (x + along[0] - across[0], y + along[1] - across[1]),
+        (x + along[0] + across[0], y + along[1] + across[1]),
+        (x - along[0] + across[0], y - along[1] + across[1]),
+    ]
 
 
 def _plan_of(capacity: bytes) -> CapacityPlanT:

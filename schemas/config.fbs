@@ -258,13 +258,32 @@ table FinalParams {
   router_grid_snap: double = 50.0;
   /// Sweeps of the pre-feedline refinement over the wires of the ring,
   /// alternating forward and backward. Zero turns the refinement off.
-  refinement_rounds: uint32 = 2;
+  refinement_rounds: uint32 = 5;
   /// How far a wire of the ring may move to either side of its way in the
   /// refinement, in wire spacings. At least one.
   refinement_corridor_spacings: uint32 = 6;
   /// How many ring neighbors to each side fence a wire in the refinement. At
   /// least one.
   refinement_fence_pairs: uint32 = 3;
+  /// The share of `[design_rules] target_resonator_length` that the feedline
+  /// insertion may leave a resonator short by, its lead included, when it cuts
+  /// the resonator at its coupler. From 0 to 1.
+  coupler_max_shortfall: double = 0.3;
+  /// How far the feedline insertion moves the two couplers of a merged pair
+  /// off the middle between their resonators, in layout units. Not negative.
+  coupler_shift: double = 200.0;
+  /// The straight of the second quarter turn of a jog, which moves a coupler
+  /// pad to the side of the place it is fed at, in layout units. Zero offers
+  /// no jog.
+  coupler_jog: double = 200.0;
+  /// How many processes the feedline insertion runs at once. Each parallel
+  /// task runs in a copy of the process forked off the state it starts from,
+  /// and at most this many run together, nested tasks included. Zero takes
+  /// the performance cores on macOS and, on Linux, the cores that the process
+  /// may run on; one runs every task after the other. The result does not
+  /// depend on it. At most 64. On Windows the tasks always run one after the
+  /// other.
+  threads: uint32 = 0;
 }
 
 /// Algorithm and solver parameters for the planning stages.

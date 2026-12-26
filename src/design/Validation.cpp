@@ -14,6 +14,7 @@
 #include "mqt-scpd/design/Roles.hpp"
 #include "mqt-scpd/flatbuffers/config.hpp"
 #include "mqt-scpd/flatbuffers/design.hpp"
+#include "mqt-scpd/flatbuffers/geometry.hpp"
 
 #include <cmath>
 #include <cstddef>
@@ -41,6 +42,10 @@ using flatbuffers::design::UnassignedRole;
 /// The most threads a solve may ask for. It is the upper limit of the Gurobi
 /// parameter Threads, and far below the largest thread count of HiGHS.
 constexpr std::uint32_t MAX_SOLVER_THREADS = 1024;
+
+/// The most processes that the feedline insertion of the Final stage runs at
+/// once.
+constexpr std::uint32_t MAX_FINAL_THREADS = 64;
 
 /// The highest obstacle penalty of the Detail stage. The stage stores the
 /// penalty of every cell in one byte.
@@ -89,6 +94,16 @@ void requireNonNegative(const double value, const std::string& what,
 void requireRotation(const Rotation rotation, Problems& problems) {
   if (rotation == Rotation::Unset) {
     problems.emplace_back("rotation is unset");
+  } else if (rotation > Rotation::MAX) {
+    // A byte read from a file can hold a value of no rotation.
+    problems.emplace_back("rotation is unknown");
+  }
+}
+
+void requireFinitePoint(const flatbuffers::geometry::Point& point,
+                        const std::string& what, Problems& problems) {
+  if (!std::isfinite(point.x()) || !std::isfinite(point.y())) {
+    problems.push_back(what + " must be finite");
   }
 }
 
@@ -222,6 +237,7 @@ Problems validate(const flatbuffers::design::DesignRulesT& rules) {
 
 Problems validate(const flatbuffers::design::CpwCouplerT& coupler) {
   Problems problems;
+  requireFinitePoint(coupler.center, "center", problems);
   requireRotation(coupler.rotation, problems);
   requirePositive(coupler.length, "length", problems);
   requirePositive(coupler.height, "height", problems);
@@ -232,12 +248,17 @@ Problems validate(const flatbuffers::design::CpwCouplerT& coupler) {
   if (coupler.port->role != UnassignedRole::Coupler) {
     problems.emplace_back("port role must be Coupler");
   }
+  requireFinitePoint(coupler.port->center, "port: center", problems);
+  if (!std::isfinite(coupler.port->orientation)) {
+    problems.emplace_back("port: orientation must be finite");
+  }
   append(problems, validate(*coupler.port), "port: ");
   return problems;
 }
 
 Problems validate(const flatbuffers::design::BridgeT& bridge) {
   Problems problems;
+  requireFinitePoint(bridge.center, "center", problems);
   requireRotation(bridge.rotation, problems);
   requirePositive(bridge.width, "width", problems);
   requirePositive(bridge.height, "height", problems);
@@ -409,6 +430,17 @@ Problems validate(const ConfigT& config) {
       if (routing.refinement_fence_pairs == 0) {
         problems.emplace_back(
             "stages.final: refinement_fence_pairs must be at least one");
+      }
+      requireShare(routing.coupler_max_shortfall, 0.0, 1.0,
+                   "stages.final: coupler_max_shortfall", problems);
+      requireNonNegative(routing.coupler_shift, "stages.final: coupler_shift",
+                         problems);
+      requireNonNegative(routing.coupler_jog, "stages.final: coupler_jog",
+                         problems);
+      if (routing.threads > MAX_FINAL_THREADS) {
+        problems.push_back(
+            std::format("stages.final: threads must be at most {}, not {}",
+                        MAX_FINAL_THREADS, routing.threads));
       }
       requirePositive(routing.coupler_length, "stages.final: coupler_length",
                       problems);

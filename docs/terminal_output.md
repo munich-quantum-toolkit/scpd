@@ -137,29 +137,30 @@ $ mqt-scpd plan -c inputs/17q/config.toml -o runs/17q
 mqt-scpd plan 17q → runs/17q  ·  HiGHS 1.16.0
 
 🧩 capacity
-   356 partitions · 55 bottlenecks · 72 chains                     2.58s
+   356 partitions · 55 bottlenecks · 72 chains                     1.22s
    ✓ 01-capacity.fb  1.4 MB
 🔳 global
-   14 inner wires · 8 lattices · length 23419.67                   0.09s
-   ✓ 02-global.fb  13.7 kB · fails 0
+   14 inner wires · 8 lattices · length 23419.67                   0.03s
+   ✓ 02-global.fb  13.6 kB · fails 0
 📌 assign
-   58 ports · 7 launcher ends · objective 27.84 · optimal          0.53s
+   58 ports · 7 launcher ends · objective 27.84 · optimal          0.06s
    ✓ 03-assign.fb  2.8 kB · fails 0
 🧭 corridor
-   round 1 forward    routed 53/58 · fails 5                       0.09s
-   round 2 backward   routed 58/58 · fails 0                       0.09s
-   routed 58/58 · 2 rounds                                         0.09s
-   ✓ 04-corridor.fb  58.7 kB · fails 0
+   round 1 forward    routed 53/58 · fails 5                       0.02s
+   round 2 backward   routed 58/58 · fails 0                       0.02s
+   routed 58/58 · 2 rounds                                         0.02s
+   ✓ 04-corridor.fb  58.6 kB · fails 0
 🧵 detail
-   drawn 72/72 · 7 rounds · unrouted 0 · too close 0               0.33s
+   drawn 72/72 · 7 rounds · unrouted 0 · too close 0               0.41s
    ✓ 05-detail.fb  76.8 kB · fails 0
 🧷 final
-   pre-feedline-routing drawn 72/72 · short 0 · bad 0              1.69s
-   pre-feedline-refinement drawn 72/72 · short 0 · bad 0           3.20s
-   drawn 72/72 · short 0 · bad 0                                   3.20s
-   ✓ 06-final.fb  1.5 MB · fails 0
+   pre-feedline-routing drawn 72/72 · short 0 · bad 0              2.12s
+   pre-feedline-refinement drawn 72/72 · short 0 · bad 0           8.74s
+   feedline-insertion drawn 72/72 · couplers 17/17 · edges 20/20 · turns 48 · short 1 · open 0 · bad 0  28.72s
+   drawn 72/72 · couplers 17/17 · edges 20/20 · turns 48 · short 1 · open 0 · bad 0  28.72s
+   ✓ 06-final.fb  2.2 MB · fails 0
 
-✓ 6 stages · 6.82s · stopped after final · fails 0
+✓ 6 stages · 30.53s · stopped after final · fails 0
 ```
 
 With `--stage`, the header shows the run directory in place of the chip name.
@@ -234,11 +235,19 @@ could not route through the partitions. Detail counts connections with a
 corridor and inner connections that have no path, and wires that come within the
 wire clearance of another wire. The result of Detail shows the two counts as
 `unrouted` and `too close`. Final reports one entry per phase it ran, labeled
-`pre-feedline-routing` and, when enabled, `pre-feedline-refinement`. Each phase
-and the final result show how many wires have a path, how many resonators are
-`short` and how many wires are `bad`. A wire is bad if it has no path, violates
-`min_wire_spacing` or meets itself. A short resonator alone does not count as a
-failure.
+`pre-feedline-routing`, when enabled, `pre-feedline-refinement`, and
+`feedline-insertion`. Each phase and the final result show how many wires have a
+path, how many resonators are `short` and how many wires are `bad`. A wire is
+bad if it has no path, violates `min_wire_spacing` or meets itself. A short
+resonator alone does not count as a failure.
+
+The entry of `feedline-insertion` and the final result also show how many
+resonators have a coupler, as `couplers`, how many feedline edges have a path,
+as `edges`, and how many eighth turns they make in all, as `turns`. There `open`
+counts the wires that violate `min_wire_spacing`, mostly at the lead of a
+coupler. `bad` counts the wires that the earlier phases leave bad, the feedline
+edges without a path and the couplers whose pad overlaps another pad.
+`pads overlapping` shows the number of those couplers when there are any.
 
 With `-v`, Final reports each pass and round. During routing, `open` counts
 released wires that still need a path. During refinement and at the end of a

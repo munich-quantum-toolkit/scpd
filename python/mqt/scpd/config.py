@@ -110,9 +110,13 @@ STAGE_DEFAULTS: dict[str, dict[str, object]] = {
         "coupler_bias": 0.98,
         "router_cell_size": 10.0,
         "router_grid_snap": 50.0,
-        "refinement_rounds": 2,
+        "refinement_rounds": 5,
         "refinement_corridor_spacings": 6,
         "refinement_fence_pairs": 3,
+        "coupler_max_shortfall": 0.3,
+        "coupler_shift": 200.0,
+        "coupler_jog": 200.0,
+        "threads": 0,
     },
 }
 
@@ -366,6 +370,10 @@ def _read_stages(table: dict[str, Any], problems: list[str]) -> StageParamsT:
     stages.final.refinementRounds = take(final, "refinement_rounds", int)
     stages.final.refinementCorridorSpacings = take(final, "refinement_corridor_spacings", int)
     stages.final.refinementFencePairs = take(final, "refinement_fence_pairs", int)
+    stages.final.couplerMaxShortfall = take(final, "coupler_max_shortfall", float)
+    stages.final.couplerShift = take(final, "coupler_shift", float)
+    stages.final.couplerJog = take(final, "coupler_jog", float)
+    stages.final.threads = take(final, "threads", int)
     final.finish()
 
     section.finish()

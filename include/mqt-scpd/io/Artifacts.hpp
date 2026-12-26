@@ -56,17 +56,19 @@ using design::Problems;
 validate(const flatbuffers::artifacts::ArtifactT& artifact);
 
 /**
- * @brief Checks port indices in a Capacity, Global, or Assignment artifact.
+ * @brief Checks port references in Capacity, Global, Assignment and Final
+ * artifacts.
  *
  * An artifact names ports by their index into the chip. An artifact that was
  * made from another chip can name a port this chip does not have, and a
- * stage that read it would read past the end of the port list.
+ * stage that read it would read past the end of the port list. Final
+ * feedline edges can name launchers or the coupler ports appended to the
+ * chip. An edge is terminal if either endpoint is a launcher.
  *
  * @param artifact The artifact to check.
  * @param chip The chip a stage reads the artifact with.
  * @pre The artifact passed validate() without a chip.
- * @return A problem for every port the artifact names that @p chip does not
- * have, empty when the artifact fits.
+ * @return All problems with the port references, empty when the artifact fits.
  */
 [[nodiscard]] MQT_SCPD_IO_EXPORT Problems
 validate(const flatbuffers::artifacts::ArtifactT& artifact,

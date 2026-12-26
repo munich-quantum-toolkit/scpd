@@ -58,10 +58,11 @@ PLANNING_LAYERS: dict[str, tuple[int, int, str]] = {
     "feedlines": (32, 0, "plan.feedline"),
     "blocked": (33, 0, "plan.blocked"),
     "budgets": (34, 0, "plan.budget"),
-    # The Detail stage: the wires by kind, and the clearance they keep.
+    # Detail and Final routes, coupler pads and clearance bands.
     "wires": (40, 0, "route.wire"),
     "resonators": (41, 0, "route.resonator"),
     "inner_wires": (42, 0, "route.inner-wire"),
+    "couplers": (43, 0, "route.coupler"),
     "clearance": (44, 0, "route.clearance"),
 }
 
@@ -222,6 +223,7 @@ def _write_planning(layout: kdb.Layout, top: kdb.Cell, planning: PlanningGeometr
         ("wires", planning.wires),
         ("resonators", planning.resonators),
         ("inner_wires", planning.inner_wires),
+        ("feedlines", planning.feedline_edges),
     ):
         for route in routes:
             if not route:
@@ -247,4 +249,7 @@ def _write_planning(layout: kdb.Layout, top: kdb.Cell, planning: PlanningGeometr
         if len(feedline.points) >= 2:
             top.shapes(layer("feedlines")).insert(path(feedline.points))
             written += 1
+    for pad in planning.couplers:
+        top.shapes(layer("couplers")).insert(kdb.DPolygon(list(starmap(kdb.DPoint, pad))))
+        written += 1
     return written

@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <ranges>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -671,6 +672,16 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
         result.reached = true;
         result.inserted = true;
         result.lengthAfter = rendered;
+        const auto [lowX, highX] = std::ranges::minmax(
+            *piece |
+            std::views::transform([](const Spot& spot) { return spot.x; }));
+        const auto [lowY, highY] = std::ranges::minmax(
+            *piece |
+            std::views::transform([](const Spot& spot) { return spot.y; }));
+        result.meander = {.minX = static_cast<uint32_t>(lowX),
+                          .maxX = static_cast<uint32_t>(highX),
+                          .minY = static_cast<uint32_t>(lowY),
+                          .maxY = static_cast<uint32_t>(highY)};
         return true;
       }
       loopLength += (required - rendered) + 1.0;
