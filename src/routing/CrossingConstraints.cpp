@@ -15,6 +15,7 @@
 #include "mqt-scpd/routing/PathGeometry.hpp"
 #include "mqt-scpd/routing/Primitives.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -57,8 +58,12 @@ void CrossingConstraints::build(const uint32_t width, const uint32_t height,
                                 const std::vector<Path>& feedlines,
                                 const std::vector<bool>& skip,
                                 const int expandRadius,
-                                const MovePrimitives* primitives) {
-  std::vector<uint8_t> builtMasks(static_cast<std::size_t>(width) * height, 0);
+                                const MovePrimitives* primitives,
+                                const int curveBand) {
+  const auto cells = static_cast<std::size_t>(width) * height;
+  std::vector<uint8_t> builtMasks(cells, 0);
+  const bool banded = curveBand > 0;
+  std::vector<uint8_t> builtInner(banded ? cells : 0, 0);
   const auto w = static_cast<int64_t>(width);
   const auto h = static_cast<int64_t>(height);
   const auto closeAround = [&](const int64_t cx, const int64_t cy,
@@ -70,11 +75,30 @@ void CrossingConstraints::build(const uint32_t width, const uint32_t height,
         if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
           continue;
         }
-        builtMasks[(static_cast<std::size_t>(ny) * width) +
-                   static_cast<std::size_t>(nx)] = CURVE_ZONE;
+        const auto index = (static_cast<std::size_t>(ny) * width) +
+                           static_cast<std::size_t>(nx);
+        builtMasks[index] = CURVE_ZONE;
+        if (banded) {
+          builtInner[index] = CURVE_ZONE;
+        }
       }
     }
   };
+  // The zone of a straight cell is a disc: a square reaches further along
+  // its diagonals and binds a wire that keeps the distance from the run.
+  // The inner disc is the zone without its curve band.
+  const int64_t outer = int64_t{expandRadius} * expandRadius;
+  const int64_t innerRadius =
+      banded ? std::max<int64_t>(int64_t{expandRadius} - curveBand, 0) : 0;
+  const int64_t inner = innerRadius * innerRadius;
+  std::vector<std::pair<int64_t, int64_t>> disc;
+  for (int64_t dy = -expandRadius; dy <= expandRadius; ++dy) {
+    for (int64_t dx = -expandRadius; dx <= expandRadius; ++dx) {
+      if ((dx * dx) + (dy * dy) <= outer) {
+        disc.emplace_back(dx, dy);
+      }
+    }
+  }
   for (std::size_t k = 0; k < feedlines.size(); ++k) {
     if (k < skip.size() && skip[k]) {
       continue;
@@ -108,18 +132,20 @@ void CrossingConstraints::build(const uint32_t width, const uint32_t height,
       }
       const PathPoint& cell = feedline[at];
       const auto bit = static_cast<uint8_t>(1U << (cell.heading & 7U));
-      for (int64_t dy = -expandRadius; dy <= expandRadius; ++dy) {
-        for (int64_t dx = -expandRadius; dx <= expandRadius; ++dx) {
-          const int64_t nx = static_cast<int64_t>(cell.x) + dx;
-          const int64_t ny = static_cast<int64_t>(cell.y) + dy;
-          if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
-            continue;
-          }
-          uint8_t& mask = builtMasks[(static_cast<std::size_t>(ny) * width) +
-                                     static_cast<std::size_t>(nx)];
-          if (mask != CURVE_ZONE) {
-            mask |= bit;
-          }
+      for (const auto& [dx, dy] : disc) {
+        const int64_t nx = static_cast<int64_t>(cell.x) + dx;
+        const int64_t ny = static_cast<int64_t>(cell.y) + dy;
+        if (nx < 0 || ny < 0 || nx >= w || ny >= h) {
+          continue;
+        }
+        const auto index = (static_cast<std::size_t>(ny) * width) +
+                           static_cast<std::size_t>(nx);
+        if (builtMasks[index] == CURVE_ZONE) {
+          continue;
+        }
+        builtMasks[index] |= bit;
+        if (banded && (dx * dx) + (dy * dy) <= inner) {
+          builtInner[index] |= bit;
         }
       }
     }
@@ -144,12 +170,14 @@ void CrossingConstraints::build(const uint32_t width, const uint32_t height,
     }
   }
   masks = std::move(builtMasks);
+  innerMasks = std::move(builtInner);
   gridWidth = width;
   gridHeight = height;
 }
 
 void CrossingConstraints::clear() {
   masks = std::vector<uint8_t>();
+  innerMasks = std::vector<uint8_t>();
   gridWidth = 0;
   gridHeight = 0;
 }
@@ -187,6 +215,58 @@ bool CrossingConstraints::turnAllowed(const uint32_t x,
     return false;
   }
   return masks[(static_cast<std::size_t>(y) * gridWidth) + x] == 0U;
+}
+
+bool CrossingConstraints::turnAllowed(const uint32_t x, const uint32_t y,
+                                      const Heading entry,
+                                      const Heading exit) const {
+  if (masks.empty()) {
+    return true;
+  }
+  if (x >= gridWidth || y >= gridHeight) {
+    return false;
+  }
+  const auto index = (static_cast<std::size_t>(y) * gridWidth) + x;
+  const uint8_t mask = masks[index];
+  if (mask == 0U) {
+    return true;
+  }
+  const uint8_t inner = innerMasks.empty() ? mask : innerMasks[index];
+  const bool turning = (entry & 7U) != (exit & 7U);
+  // How far a heading is from the right angle to a run: 0 at the right
+  // angle, 2 along the run.
+  const auto offRightAngle = [](const Heading heading, const Heading run) {
+    const uint32_t distance = headingDistance(heading, run);
+    return distance > 2 ? distance - 2 : 2 - distance;
+  };
+  for (Heading run = 0; run < NUM_HEADINGS; ++run) {
+    const auto bit = static_cast<uint8_t>(1U << run);
+    if ((mask & bit) == 0U) {
+      continue;
+    }
+    const uint32_t offEntry =
+        offRightAngle(static_cast<Heading>(entry & 7U), run);
+    if ((inner & bit) != 0U || !turning) {
+      if (offEntry != 0) {
+        return false;
+      }
+      continue;
+    }
+    if (offEntry != 0 &&
+        offRightAngle(static_cast<Heading>(exit & 7U), run) >= offEntry) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool CrossingConstraints::inCurveBand(const uint32_t x,
+                                      const uint32_t y) const {
+  if (innerMasks.empty() || x >= gridWidth || y >= gridHeight) {
+    return false;
+  }
+  const auto index = (static_cast<std::size_t>(y) * gridWidth) + x;
+  return (masks[index] & static_cast<uint8_t>(~innerMasks[index])) != 0U;
 }
 
 } // namespace mqt::scpd::routing

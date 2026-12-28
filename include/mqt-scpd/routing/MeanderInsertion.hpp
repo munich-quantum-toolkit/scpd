@@ -56,6 +56,13 @@ struct MeanderOptions {
   double smallDeficitMargin = 50.0;
   /// What one change of direction costs, against the price of the cells.
   double bendPrice = 10.0;
+  /// Whether the path has to land within `tolerance` of the required length
+  /// rather than reach it. A meander then is built shallower as well as
+  /// deeper until its rendering lands there.
+  bool exact = false;
+  /// How far the length of the path may miss the required length when
+  /// `exact` is set, in cells.
+  double tolerance = 0.0;
   /// Cell dimensions relative to the smaller grid step, used for length
   /// measurements.
   flatbuffers::geometry::Point cellSize{1.0, 1.0};
@@ -64,8 +71,11 @@ struct MeanderOptions {
 /// What an insertion came to.
 struct MeanderResult {
   /// Whether the path is at least the required length now, with or without
-  /// a meander.
+  /// a meander, or within the tolerance of it when `exact` is set.
   bool reached = false;
+  /// Whether the path is longer than the required length and the tolerance
+  /// when `exact` is set. Nothing makes a path shorter, so it stays as it is.
+  bool tooLong = false;
   /// Whether a meander was spliced in.
   bool inserted = false;
   /// The rendered length of the path before the insertion, in cells.
@@ -108,6 +118,9 @@ struct MeanderResult {
     uint32_t blocked = 0;
     /// The spliced path meets itself.
     uint32_t selfCrossing = 0;
+    /// No rendering of the loop met the required length, or, when `exact`
+    /// is set, landed within the tolerance of it.
+    uint32_t offLength = 0;
 
     /**
      * @brief Lists every refusal that happened.
@@ -135,6 +148,11 @@ struct MeanderResult {
  * other diagonal first. A placement fits when every cell of it may be entered
  * and the spliced path does not meet itself.
  *
+ * With `exact` set, a path within the tolerance of the required length stays
+ * as it is, a longer one is too long, and a meander has to land within the
+ * tolerance. A loop may then also be flatter than the length asks, by up to
+ * the tolerance.
+ *
  * Every placement that fits is scored by the price of its cells and
  * `bendPrice` per change of direction, and the cheapest one is taken. The
  * pairs are tried by span, the smallest first: first about a hundred cells
@@ -142,9 +160,9 @@ struct MeanderResult {
  * and only then with loops along the diagonals. The length is measured as
  * samplePath() renders the path.
  *
- * @param primitives The primitive tables that @p path refers to.
- * @param path The path. It carries the meander when one was inserted, and is
- * unchanged otherwise.
+ * @param primitives The primitive tables that @p original refers to.
+ * @param original The path. It carries the meander when one was inserted, and
+ * is unchanged otherwise.
  * @param required The length the path has to reach, in cells.
  * @param enterable Whether a cell may carry the meander.
  * @param options The shape of the meander.
@@ -152,7 +170,7 @@ struct MeanderResult {
  * @return What came of the insertion.
  */
 [[nodiscard]] MQT_SCPD_ROUTING_EXPORT MeanderResult
-insertMeander(const MovePrimitives& primitives, Path& path, double required,
+insertMeander(const MovePrimitives& primitives, Path& original, double required,
               const CellPredicate& enterable, const MeanderOptions& options,
               const CellPrice& price);
 

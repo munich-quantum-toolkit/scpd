@@ -120,6 +120,10 @@ TEST(CrossingConstraints, AStraightRunMayOnlyBeCrossedAtARightAngle) {
   // Beyond the radius nothing is constrained.
   EXPECT_EQ(constraints.maskAt(106, 100), 0U);
   EXPECT_TRUE(constraints.allowed(106, 100, 5));
+  // The zone is round: beyond the first cell of the run, a cell four cells
+  // off along each axis lies further away than the radius.
+  EXPECT_EQ(constraints.maskAt(103, 16), 1U << 4U);
+  EXPECT_EQ(constraints.maskAt(104, 16), 0U);
 }
 
 TEST(CrossingConstraints, ADiagonalRunMayOnlyBeCrossedAtARightAngle) {
@@ -165,6 +169,42 @@ TEST(CrossingConstraints, ATurnMayNotTouchAConstrainedCell) {
   EXPECT_FALSE(constraints.turnAllowed(WIDTH, 10));
   constraints.clear();
   EXPECT_TRUE(constraints.turnAllowed(100, 100));
+}
+
+TEST(CrossingConstraints, ATurnMayTouchTheCurveBandTowardTheRightAngle) {
+  // A zone of ten cells around a run along heading 4, whose outer three
+  // cells form the curve band. Headings 2 and 6 cross the run at a right
+  // angle.
+  CrossingConstraints constraints;
+  constraints.build(WIDTH, HEIGHT, {verticalWire(100, 20, 180)}, {false}, 10,
+                    nullptr, 3);
+  // In the band, a turn passes when it ends closer to the right angle than
+  // it starts, or when it starts at the right angle.
+  EXPECT_TRUE(constraints.turnAllowed(108, 100, 5, 6));
+  EXPECT_TRUE(constraints.turnAllowed(108, 100, 4, 5));
+  EXPECT_TRUE(constraints.turnAllowed(108, 100, 6, 5));
+  EXPECT_FALSE(constraints.turnAllowed(108, 100, 5, 4));
+  EXPECT_FALSE(constraints.turnAllowed(108, 100, 3, 4));
+  // A straight step in the band still crosses at a right angle only, and
+  // not every turn may touch a cell of the band.
+  EXPECT_TRUE(constraints.allowed(108, 100, 6));
+  EXPECT_FALSE(constraints.allowed(108, 100, 5));
+  EXPECT_FALSE(constraints.turnAllowed(108, 100));
+  EXPECT_TRUE(constraints.inCurveBand(108, 100));
+  // Nearer the run than the band, a turn passes only when it starts at the
+  // right angle. A closed cell takes no turn, and beyond the zone every turn
+  // passes.
+  EXPECT_FALSE(constraints.inCurveBand(107, 100));
+  EXPECT_FALSE(constraints.turnAllowed(107, 100, 5, 6));
+  EXPECT_TRUE(constraints.turnAllowed(107, 100, 6, 5));
+  EXPECT_FALSE(constraints.turnAllowed(100, 25, 6, 5));
+  EXPECT_FALSE(constraints.inCurveBand(111, 100));
+  EXPECT_TRUE(constraints.turnAllowed(111, 100, 5, 4));
+  // Without a band, a turn in the cell has to start at the right angle too.
+  constraints.build(WIDTH, HEIGHT, {verticalWire(100, 20, 180)}, {false}, 10);
+  EXPECT_FALSE(constraints.inCurveBand(108, 100));
+  EXPECT_FALSE(constraints.turnAllowed(108, 100, 5, 6));
+  EXPECT_TRUE(constraints.turnAllowed(108, 100, 6, 5));
 }
 
 TEST(CrossingConstraints, TheEndsOfAFeedlineCannotBeCrossed) {
@@ -358,6 +398,10 @@ TEST(CrossingConstraints, ClearingReleasesTheMasks) {
   EXPECT_EQ(constraints.heldBytes(), 0U);
   constraints.build(WIDTH, HEIGHT, {verticalWire(100, 20, 180)}, {false}, 5);
   EXPECT_GE(constraints.heldBytes(), std::size_t{WIDTH} * HEIGHT);
+  // A curve band holds a second mask per cell.
+  constraints.build(WIDTH, HEIGHT, {verticalWire(100, 20, 180)}, {false}, 5,
+                    nullptr, 2);
+  EXPECT_GE(constraints.heldBytes(), std::size_t{2} * WIDTH * HEIGHT);
   constraints.clear();
   EXPECT_EQ(constraints.heldBytes(), 0U);
 }

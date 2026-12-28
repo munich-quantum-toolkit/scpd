@@ -191,8 +191,10 @@ struct IslandGap {
  * @brief Lists the free cells of the gap between the island of artwork that a
  * port stands on and the body of artwork behind it.
  *
- * A walk runs from the port against its step. The island ends where the walk
- * first reaches a free cell, and the body begins at the next cell of artwork.
+ * A walk runs from the port against its step. The island begins on the cell
+ * of the port, or on the next cell when the cell of the port is free. The
+ * island ends where the walk first reaches a free cell, and the body begins
+ * at the next cell of artwork.
  * The gap runs from that free cell across to the body and `intoBody` steps
  * on, but no further than `reach` steps behind the port. Every free cell within
  * `halfWidth` cells of the axis lies in the gap. Two cells of a diagonal axis
@@ -201,8 +203,9 @@ struct IslandGap {
  *
  * @param artwork The artwork: a set bit marks a cell of artwork.
  * @param gap The port and the size of the gap.
- * @return The free cells of the gap, in ascending order. Empty when the walk
- * reaches no body within `reach` steps.
+ * @return The free cells of the gap, in ascending order. Empty when neither
+ * the cell of the port nor the next cell is artwork, or when the walk reaches
+ * no body within `reach` steps.
  */
 [[nodiscard]] MQT_SCPD_GRID_EXPORT std::vector<std::size_t>
 gapBehindIsland(const BitGrid& artwork, const IslandGap& gap);

@@ -316,6 +316,12 @@ TEST(PortBands, TheGapBehindAnIslandRunsFromTheIslandIntoTheBody) {
   }
   EXPECT_EQ(gapBehindIsland(artwork, gap), expected);
 
+  // A port on the free cell just in front of its island has the same gap.
+  auto offIsland = gap;
+  offIsland.center = DCoord(15, 13);
+  EXPECT_EQ(gapBehindIsland(artwork, offIsland), expected);
+
+  // Two free cells in front of the island: the port stands on no island.
   auto freePort = gap;
   freePort.center = DCoord(15, 14);
   EXPECT_TRUE(gapBehindIsland(artwork, freePort).empty());

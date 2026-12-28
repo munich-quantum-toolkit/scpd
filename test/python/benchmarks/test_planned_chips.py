@@ -407,7 +407,12 @@ def check_the_final(
     assert len(wires) == len(entries(assignment.connections))
     assert len(inner_wires) == len(entries(inner.connections))
     phases = entries(routing.phases)
-    assert [phase.name for phase in phases] == ["pre-feedline-routing", "pre-feedline-refinement", "feedline-insertion"]
+    assert [phase.name for phase in phases] == [
+        "pre-feedline-routing",
+        "pre-feedline-refinement",
+        "feedline-insertion",
+        "feedline-constrained-routing",
+    ]
     refined = phases[1]
     paths = [
         np.array([(int(cell.x), int(cell.y)) for cell in entries(wire.path)])

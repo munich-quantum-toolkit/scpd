@@ -61,6 +61,30 @@ std::vector<uint32_t> bruteForce(const BitGrid& blocked) {
   return distance;
 }
 
+/// Checks nearestBlocked() against the brute-force distances: the same
+/// squared distance, and a named cell that is blocked and lies at exactly
+/// that distance.
+void expectNearestMatches(const BitGrid& blocked,
+                          const std::vector<uint32_t>& expected) {
+  const NearestBlocked nearest = nearestBlocked(blocked);
+  ASSERT_EQ(nearest.squared, expected);
+  ASSERT_EQ(nearest.cell.size(), blocked.size());
+  const auto width = static_cast<int64_t>(blocked.width());
+  for (std::size_t i = 0; i < blocked.size(); ++i) {
+    const std::size_t site = nearest.cell[i];
+    if (expected[i] == DISTANCE_UNBOUNDED) {
+      continue;
+    }
+    ASSERT_NE(site, NO_NEAREST) << i;
+    ASSERT_TRUE(blocked.test(site)) << i;
+    const int64_t dx = (static_cast<int64_t>(i) % width) -
+                       (static_cast<int64_t>(site) % width);
+    const int64_t dy = (static_cast<int64_t>(i) / width) -
+                       (static_cast<int64_t>(site) / width);
+    EXPECT_EQ(static_cast<uint32_t>((dx * dx) + (dy * dy)), expected[i]) << i;
+  }
+}
+
 TEST(DistanceTransform, MatchesBruteForceOnRandomSparseAndDenseGrids) {
   SplitMix random(7);
   const std::array<double, 4> densities = {0.003, 0.03, 0.3, 0.8};
@@ -83,8 +107,10 @@ TEST(DistanceTransform, MatchesBruteForceOnRandomSparseAndDenseGrids) {
           }
         }
       }
-      EXPECT_EQ(squaredDistanceTransform(blocked), bruteForce(blocked))
+      const std::vector<uint32_t> expected = bruteForce(blocked);
+      EXPECT_EQ(squaredDistanceTransform(blocked), expected)
           << width << "x" << height << " at density " << density;
+      expectNearestMatches(blocked, expected);
       ++grids;
     }
   }
@@ -173,6 +199,7 @@ TEST(DistanceTransform, TheColumnPassCombinesSaturatedRowsExactly) {
     const std::vector<uint32_t> expected = bruteForce(blocked);
     ASSERT_EQ(squaredDistanceTransform(blocked), expected)
         << width << "x" << height << " in round " << round;
+    expectNearestMatches(blocked, expected);
 
     // Count the cells of each kind.
     const std::vector<std::pair<int64_t, int64_t>> cells =
@@ -209,12 +236,19 @@ TEST(DistanceTransform, AGridWithoutObstaclesIsUnbounded) {
   for (const uint32_t value : squaredDistanceTransform(blocked)) {
     EXPECT_EQ(value, DISTANCE_UNBOUNDED);
   }
+  const NearestBlocked nearest = nearestBlocked(blocked);
+  for (std::size_t i = 0; i < blocked.size(); ++i) {
+    EXPECT_EQ(nearest.squared[i], DISTANCE_UNBOUNDED);
+    EXPECT_EQ(nearest.cell[i], NO_NEAREST);
+  }
 }
 
 TEST(DistanceTransform, AGridWithoutCellsHasNoDistances) {
   EXPECT_TRUE(squaredDistanceTransform(BitGrid()).empty());
   EXPECT_TRUE(squaredDistanceTransform(BitGrid(0, 4)).empty());
   EXPECT_TRUE(squaredDistanceTransform(BitGrid(4, 0)).empty());
+  EXPECT_TRUE(nearestBlocked(BitGrid()).cell.empty());
+  EXPECT_TRUE(nearestBlocked(BitGrid(0, 4)).squared.empty());
 }
 
 } // namespace

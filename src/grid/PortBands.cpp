@@ -367,20 +367,28 @@ std::vector<std::size_t> gapBehindIsland(const BitGrid& artwork,
     return onGrid(width, height, x, y) &&
            artwork.testCell(static_cast<uint32_t>(x), static_cast<uint32_t>(y));
   };
-  if (!artworkAt(gap.center.x(), gap.center.y())) {
-    return {};
-  }
   const auto cellAt = [&](const int64_t k, const int64_t a) {
     return std::pair{static_cast<int64_t>(gap.center.x()) - (gap.step.x * k) +
                          (across.x * a),
                      static_cast<int64_t>(gap.center.y()) - (gap.step.y * k) +
                          (across.y * a)};
   };
+  // The port can stand on the free cell just in front of its island, because
+  // its position rounds to the nearest cell. The island then begins one step
+  // behind the port.
+  int64_t islandStart = 0;
+  if (!artworkAt(gap.center.x(), gap.center.y())) {
+    const auto [x, y] = cellAt(1, 0);
+    if (!artworkAt(x, y)) {
+      return {};
+    }
+    islandStart = 1;
+  }
   const auto reach = static_cast<int64_t>(gap.reach);
   // Along the axis: where the island ends and where the body begins.
   int64_t islandEnd = -1;
   int64_t bodyStart = -1;
-  for (int64_t k = 0; k <= reach; ++k) {
+  for (int64_t k = islandStart; k <= reach; ++k) {
     const auto [x, y] = cellAt(k, 0);
     if (!onGrid(width, height, x, y)) {
       break;

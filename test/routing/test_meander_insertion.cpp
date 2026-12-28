@@ -102,6 +102,37 @@ TEST(MeanderInsertion, LengthensAWayWithOneLoopThatDoesNotMeetTheWay) {
   EXPECT_LE(box.maxY, highY.y);
 }
 
+TEST(MeanderInsertion, LandsWithinTheToleranceOfTheLengthInTheExactMode) {
+  auto options = optionsOf();
+  options.exact = true;
+  options.tolerance = 3.0;
+  for (const double required : {300.0, 317.0, 333.0, 360.0}) {
+    auto way = straightWay();
+    const auto result = insertMeander(primitives(), way, required, everywhere,
+                                      options, freePrice);
+    ASSERT_TRUE(result.reached) << required;
+    ASSERT_TRUE(result.inserted) << required;
+    EXPECT_FALSE(result.tooLong);
+    EXPECT_LE(std::abs(renderedLength(primitives(), way) - required), 3.0)
+        << required;
+    EXPECT_NEAR(result.lengthAfter, renderedLength(primitives(), way), 1e-9);
+  }
+  // A way within the tolerance stays as it is, and so does a longer one,
+  // which is too long.
+  auto way = straightWay();
+  const auto within =
+      insertMeander(primitives(), way, 202.0, everywhere, options, freePrice);
+  EXPECT_TRUE(within.reached);
+  EXPECT_FALSE(within.inserted);
+  EXPECT_FALSE(within.tooLong);
+  const auto longer =
+      insertMeander(primitives(), way, 190.0, everywhere, options, freePrice);
+  EXPECT_FALSE(longer.reached);
+  EXPECT_FALSE(longer.inserted);
+  EXPECT_TRUE(longer.tooLong);
+  EXPECT_EQ(way, straightWay());
+}
+
 TEST(MeanderInsertion, PrefersTheSideOfTheWayThatCostsLess) {
   auto stretched = straightWay();
   auto rectangular = optionsOf();

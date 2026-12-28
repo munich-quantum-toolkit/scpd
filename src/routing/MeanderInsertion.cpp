@@ -43,6 +43,10 @@ constexpr int64_t SMALL_SPAN = 150;
 /// short of the required length.
 constexpr int BUILD_ATTEMPTS = 4;
 
+/// How many times a placement is built again, deeper or shallower, when its
+/// rendering misses the required length in the exact mode.
+constexpr int EXACT_BUILD_ATTEMPTS = 6;
+
 /// A cell with a heading and the move that leaves it, in signed arithmetic,
 /// so that a candidate off the grid is a number and not a wrapped one.
 struct Spot {
@@ -279,6 +283,9 @@ const Primitive* quarterTurn(const MovePrimitives& primitives,
 struct LoopShape {
   /// The length the loop has to have, in cells.
   double wanted = 0.0;
+  /// How much longer than `wanted` the loop may come out at its flattest, in
+  /// cells.
+  double slack = 0.0;
   /// The box the loop stays in, `safety` cells short of its edge.
   Box box;
   uint32_t safety = 0;
@@ -377,12 +384,16 @@ std::optional<Piece> buildLoop(const MovePrimitives& primitives, const Spot& a,
   const double legSteps =
       (shape.wanted - turns - (static_cast<double>(acrossSteps) * acrossStep)) /
       outStep;
-  const double out =
-      std::ceil((legSteps + static_cast<double>(forward)) / legs);
-  // No leg of a meander is shorter than nothing.
-  if (out < static_cast<double>(std::max<int64_t>(0, forward))) {
-    ++why.noDepth;
-    return std::nullopt;
+  double out = std::ceil((legSteps + static_cast<double>(forward)) / legs);
+  // No leg of a meander is shorter than nothing. A loop at its flattest that
+  // comes out longer than wanted by at most the slack is built flat.
+  const auto flattest = static_cast<double>(std::max<int64_t>(0, forward));
+  if (out < flattest) {
+    if (legs * outStep * (flattest - out) > shape.slack) {
+      ++why.noDepth;
+      return std::nullopt;
+    }
+    out = flattest;
   }
   if (!(out <=
         static_cast<double>(std::max(shape.box.maxX - shape.box.minX,
@@ -477,12 +488,19 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
   result.lengthBefore =
       segments.empty() ? 0.0 : segments.back().lengthAt.back();
   result.lengthAfter = result.lengthBefore;
-  if (result.lengthBefore >= required) {
+  const double tolerance =
+      options.exact ? std::max(0.0, options.tolerance) : 0.0;
+  if (options.exact && result.lengthBefore > required + tolerance) {
+    result.tooLong = true;
+    return result;
+  }
+  if (result.lengthBefore >= required - tolerance) {
     result.reached = true;
     return result;
   }
   double wanted = required;
-  if (wanted - result.lengthBefore < options.smallDeficitMargin) {
+  if (!options.exact &&
+      wanted - result.lengthBefore < options.smallDeficitMargin) {
     wanted += options.smallDeficitMargin;
   }
   const double deficit = wanted - result.lengthBefore;
@@ -580,6 +598,7 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
                             const uint32_t fingers) -> std::optional<Piece> {
     const auto loop = buildLoop(primitives, head.to, tail.from,
                                 {.wanted = loopLength,
+                                 .slack = tolerance,
                                  .box = box,
                                  .safety = options.safety,
                                  .legSpacing = options.legSpacing,
@@ -652,41 +671,75 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
     return spliced;
   };
 
+  // Whether a rendering meets the requirement: at least the required length,
+  // or within the tolerance of it in the exact mode.
+  const auto meets = [&](const double rendered) {
+    return options.exact ? std::abs(rendered - required) <= tolerance
+                         : rendered >= required;
+  };
   // Takes a placement: the meander is built for the length it should have,
   // and where the rendering falls short of the requirement by a fraction of a
-  // cell per bend, it is built again that much deeper. The path changes only
+  // cell per bend, it is built again that much deeper. In the exact mode it is
+  // also built again shallower, until it lands within a cell of the required
+  // length, and the rendering nearest to it is taken. The path changes only
   // when a rendering meets the requirement.
   const auto take = [&](const Straight& g0, const Straight& g1,
                         const Chain& head, const Chain& tail, double loopLength,
                         const uint32_t fingers) {
-    for (int attempt = 0; attempt < BUILD_ATTEMPTS; ++attempt) {
+    Path best;
+    double bestLength = 0.0;
+    CellBox bestBox{.minX = 1, .maxX = 0, .minY = 1, .maxY = 0};
+    bool built = false;
+    const int attempts = options.exact ? EXACT_BUILD_ATTEMPTS : BUILD_ATTEMPTS;
+    for (int attempt = 0; attempt < attempts; ++attempt) {
       const auto piece = assemble(head, tail, loopLength, fingers);
       Path candidate = piece.has_value() ? splice(g0, g1, *piece) : Path{};
       if (candidate.empty()) {
-        return false;
+        break;
       }
+      built = true;
       const double rendered =
           renderedLength(primitives, candidate, options.cellSize);
-      if (rendered >= required) {
-        original = std::move(candidate);
-        result.reached = true;
-        result.inserted = true;
-        result.lengthAfter = rendered;
+      if (meets(rendered) &&
+          (best.empty() ||
+           std::abs(rendered - required) < std::abs(bestLength - required))) {
+        best = std::move(candidate);
+        bestLength = rendered;
         const auto [lowX, highX] = std::ranges::minmax(
             *piece |
             std::views::transform([](const Spot& spot) { return spot.x; }));
         const auto [lowY, highY] = std::ranges::minmax(
             *piece |
             std::views::transform([](const Spot& spot) { return spot.y; }));
-        result.meander = {.minX = static_cast<uint32_t>(lowX),
-                          .maxX = static_cast<uint32_t>(highX),
-                          .minY = static_cast<uint32_t>(lowY),
-                          .maxY = static_cast<uint32_t>(highY)};
-        return true;
+        bestBox = {.minX = static_cast<uint32_t>(lowX),
+                   .maxX = static_cast<uint32_t>(highX),
+                   .minY = static_cast<uint32_t>(lowY),
+                   .maxY = static_cast<uint32_t>(highY)};
+      }
+      if (options.exact) {
+        if (std::abs(rendered - required) <= 1.0) {
+          break;
+        }
+        loopLength += required - rendered;
+        continue;
+      }
+      if (rendered >= required) {
+        break;
       }
       loopLength += (required - rendered) + 1.0;
     }
-    return false;
+    if (best.empty()) {
+      if (built) {
+        ++result.refusals.offLength;
+      }
+      return false;
+    }
+    original = std::move(best);
+    result.reached = true;
+    result.inserted = true;
+    result.lengthAfter = bestLength;
+    result.meander = bestBox;
+    return true;
   };
 
   // What the cells of the path cost and where its steps change direction,
@@ -855,7 +908,7 @@ MeanderResult insertMeander(const MovePrimitives& primitives, Path& original,
 
 std::vector<std::pair<const char*, uint32_t>>
 MeanderResult::Refusals::said() const {
-  const std::array<std::pair<const char*, uint32_t>, 7> all{{
+  const std::array<std::pair<const char*, uint32_t>, 8> all{{
       {"the two ends do not face each other", headingsApart},
       {"no pair far enough apart for the legs", tooClose},
       {"the stretch it replaces is already longer", noDepth},
@@ -863,6 +916,7 @@ MeanderResult::Refusals::said() const {
       {"the loop does not come back to the pair", noJoin},
       {"a cell of the loop is closed", blocked},
       {"the way would meet itself", selfCrossing},
+      {"no rendering of the loop came out at the length", offLength},
   }};
   std::vector<std::pair<const char*, uint32_t>> found;
   for (const auto& one : all) {
