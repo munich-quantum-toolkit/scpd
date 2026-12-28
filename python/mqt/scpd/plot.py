@@ -410,7 +410,6 @@ def _planning_layers(
             )
         parts.append(f'<g class="l-feedline">{"".join(chains)}</g>')
     _wire_layers(planning, parts, polyline, to_view, stage)
-
     return "".join(parts)
 
 

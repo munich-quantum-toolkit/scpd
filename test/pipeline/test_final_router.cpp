@@ -485,7 +485,6 @@ TEST(FinalRouter, RefinementKeepsEnoughLengthAfterTheCoupler) {
   params.router_grid_snap = 10.0;
   params.corridor_spacings = 7;
   params.refinement_corridor_spacings = 45;
-  params.refinement_rounds = 1;
   params.wire_proximity_penalty_norm = 0.0;
 
   RingPlan planned;
@@ -502,19 +501,28 @@ TEST(FinalRouter, RefinementKeepsEnoughLengthAfterTheCoupler) {
                                                      {1155.0, 105.0},
                                                      {1315.0, 105.0}}));
   // The refinement keeps the way of the routing phase. The feedline
-  // insertion then cuts the resonator back to its coupler.
-  const auto routing = routeMini(planned, {}, config);
-  ASSERT_EQ(routing.phases.size(), 4U);
-  const auto& refined = *routing.phases[1]->wires.front();
-  ASSERT_FALSE(refined.path.empty());
-  EXPECT_EQ(refined.path, routing.phases.front()->wires.front()->path);
+  // insertion then cuts the resonator back to its coupler, and its edges keep
+  // off the meander of that way, however many ways the refinement refused.
+  for (const auto rounds : {1U, 5U}) {
+    params.refinement_rounds = rounds;
+    Spoken spoken;
+    const auto routing = routeMini(planned, spoken.report(), config);
+    ASSERT_EQ(routing.phases.size(), 4U);
+    const auto& refined = *routing.phases[1]->wires.front();
+    ASSERT_FALSE(refined.path.empty());
+    EXPECT_EQ(refined.path, routing.phases.front()->wires.front()->path);
+    EXPECT_TRUE(std::ranges::any_of(spoken.lines, [](const auto& line) {
+      return line.find("keep clear of 1 meander") != std::string::npos;
+    })) << rounds;
+  }
 }
 
 TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
   // At 1300 the coupler of the first resonator jogs, and at 1900 its lead
   // runs longer than its plain reckoning. Either may not leave the resonator
-  // longer than the target length and the tolerance.
-  for (const auto target : {0.0, 1300.0, 1900.0}) {
+  // longer than the target length and the tolerance. At 2200 the resonator
+  // turns back to the pad of its coupler, where the feedline runs.
+  for (const auto target : {0.0, 1300.0, 1900.0, 2200.0}) {
     auto config = test::miniConfig();
     if (target > 0.0) {
       config.rules->target_resonator_length = target;
@@ -577,6 +585,34 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
           << "wire " << index << " at target " << target;
     }
     EXPECT_EQ(resonators, 2U);
+    // No feedline edge touches the resonator of a coupler, the coupler of
+    // the edge included. A resonator meets the edges of its coupler at the
+    // pad, where its way starts; as the design-rule check does, the rule
+    // does not bind within one and a half clearances of that place.
+    const auto spacing = config.rules->min_wire_spacing /
+                         std::min(router.cellWidth, router.cellHeight);
+    for (const auto& coupler : routing.couplers) {
+      const auto& wire = *routing.wires[coupler->connection.index()];
+      const auto& pad = wire.path.front();
+      for (const auto& edge : routing.feedlines) {
+        for (const auto& cell : edge->path) {
+          if (std::hypot(static_cast<double>(cell.x()) -
+                             static_cast<double>(pad.x()),
+                         static_cast<double>(cell.y()) -
+                             static_cast<double>(pad.y())) <= 1.5 * spacing) {
+            continue;
+          }
+          EXPECT_TRUE(std::ranges::none_of(
+              wire.path,
+              [&cell](const auto& other) {
+                return std::abs(int(cell.x()) - int(other.x())) <= 1 &&
+                       std::abs(int(cell.y()) - int(other.y())) <= 1;
+              }))
+              << "wire " << coupler->connection.index() << " at target "
+              << target;
+        }
+      }
+    }
     // The report line of a resonator measures it as its verdict does.
     EXPECT_EQ(std::ranges::count_if(spoken.lines,
                                     [](const std::string& line) {
@@ -586,6 +622,21 @@ TEST(FinalRouter, MakesAResonatorTheTargetLengthOrMarksItShort) {
                                     }),
               static_cast<std::ptrdiff_t>(shortOnes));
   }
+}
+
+TEST(FinalRouter, KeepsAnEdgeWhereAnotherEdgeHasNoWay) {
+  // At this length the edge between the two couplers has no way, but the
+  // terminal edge of the chain does.
+  auto config = test::miniConfig();
+  config.rules->target_resonator_length = 1600.0;
+  config.stages->final = std::make_unique<flatbuffers::config::FinalParamsT>();
+  config.stages->final->refinement_rounds = 0;
+  config.stages->final->coupler_max_shortfall = 0.6;
+  const auto routing = routeMini(planMini(config), {}, config);
+  EXPECT_EQ(routing.couplers.size(), 2U);
+  ASSERT_EQ(routing.feedlines.size(), 2U);
+  EXPECT_TRUE(holds(*routing.feedlines.front(), FinalVerdict::Unrouted));
+  EXPECT_FALSE(routing.feedlines.back()->path.empty());
 }
 
 TEST(FinalRouter, SnapshotsEachPhase) {
@@ -1034,6 +1085,9 @@ TEST(FinalRouter, PlacesTwoNeighboringCouplersAsOneUnit) {
       });
   ASSERT_NE(merge, spoken.lines.end());
   EXPECT_EQ(merge->find(" 0 of "), std::string::npos) << *merge;
+  // The repair reaches no bad wire only because the straight runs of its
+  // edges may touch the terminal edges, which the feedline-constrained
+  // routing draws again (runMeetsItsChain()).
   ASSERT_EQ(spoken.fails.size(), 1U);
   EXPECT_EQ(spoken.fails.front(), 0U);
 

@@ -30,7 +30,8 @@
  * The copy shares every page of the process until it writes one, so a task
  * sees exactly that state, whatever the other tasks do, and only the bytes it
  * hands back reach the caller. So the result of a set of tasks does not depend
- * on how many tasks run at once.
+ * on how many tasks run at once, as long as the caller does not change what
+ * the tasks read while it takes the answers.
  *
  * One budget limits how many processes run at once in the whole process tree,
  * nested tasks included. A pipe holds a token for every process beyond the
@@ -39,7 +40,7 @@
  * further task takes a token and gives it back when it ends.
  *
  * Windows has no fork: there the tasks run one after the other in the calling
- * process.
+ * process, so a task must leave the state that later tasks read as it was.
  */
 namespace mqt::scpd::pipeline::forked {
 
@@ -82,13 +83,15 @@ private:
  * At most as many tasks run at once as the open budget allows. A task that
  * dies or hands back an answer that is not whole runs once more while the
  * caller waits for it. A task ends on an interrupt (SIGINT) or a request to
- * stop (SIGTERM), whatever the caller does on them. When map() leaves by an
+ * stop (SIGTERM), whatever the caller does on them, and when the caller dies.
+ * When map() leaves by an
  * exception, it first kills and reaps the tasks that still run.
  *
  * @param count The number of tasks.
  * @param work Runs the task of an index and returns its answer.
  * @param done Receives the index and the answer of each task, in the order of
- * the indices, as soon as the answers up to that index are in.
+ * the indices, as soon as the answers up to that index are in. Tasks that have
+ * not started yet see what it changes, so it must not change what `work` reads.
  * @throws std::runtime_error With the message of the error when a task
  * throws; when a task is interrupted or fails twice; or when a pipe or a fork
  * cannot be made. An exception of `done` passes through.

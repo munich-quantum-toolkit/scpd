@@ -15,6 +15,7 @@
 #include <exception>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,7 +33,6 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
-#include <cstdio>
 #include <cstring>
 #include <format>
 #include <stdexcept>
@@ -48,6 +48,9 @@
 #include <linux/prctl.h>
 #include <sched.h>
 #include <sys/prctl.h>
+#endif
+#if !defined(_WIN32) && !defined(__linux__)
+#include <sys/time.h>
 #endif
 
 #ifdef MQT_SCPD_COVERAGE
@@ -93,6 +96,23 @@ constexpr std::uint32_t MAX_THREADS = 64;
 /// The message of the error that the last failed system call left in errno.
 [[nodiscard]] std::string lastError() {
   return std::generic_category().message(errno);
+}
+
+/// Opens a pipe that a program started by the process does not inherit. Such
+/// a program would keep the pipe open after the task that writes into it ends.
+[[nodiscard]] bool openPipe(std::array<int, 2>& ends) {
+#ifdef __linux__
+  return ::pipe2(ends.data(), O_CLOEXEC) == 0;
+#else
+  if (::pipe(ends.data()) != 0) {
+    return false;
+  }
+  for (const auto end : ends) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic.
+    ::fcntl(end, F_SETFD, FD_CLOEXEC);
+  }
+  return true;
+#endif
 }
 
 /// The performance cores on macOS, the cores that the process may run on on
@@ -207,9 +227,62 @@ void hand(std::string answer, const std::uint32_t mark) {
   ::close(process().answerOut);
 }
 
+/// Ends this task when its caller, the process `caller`, dies.
+void endWithCaller(const pid_t caller) {
+#ifdef __linux__
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): prctl is variadic.
+  ::prctl(PR_SET_PDEATHSIG, SIGKILL);
+#else
+  // Only Linux signals the death of the caller. Elsewhere a timer looks for it
+  // twice a second.
+  static volatile pid_t expected = 0;
+  expected = caller;
+  struct sigaction watch{};
+  watch.sa_handler = [](int /*signal*/) {
+    if (::getppid() != expected) {
+      ::_exit(1);
+    }
+  };
+  watch.sa_flags = SA_RESTART;
+  sigemptyset(&watch.sa_mask);
+  ::sigaction(SIGALRM, &watch, nullptr);
+  constexpr timeval period{.tv_sec = 0, .tv_usec = 500'000};
+  constexpr itimerval timer{.it_interval = period, .it_value = period};
+  ::setitimer(ITIMER_REAL, &timer, nullptr);
+#endif
+  // The caller may have died before this process began to watch it.
+  if (::getppid() != caller) {
+    endTask(1);
+  }
+}
+
+/// Runs the task `index`, writes its answer and ends the process. A task that
+/// throws writes the message of the error instead. No exception leaves this
+/// function, as the copy must not go on in the code of the caller.
+[[noreturn]] void
+runTask(const std::size_t index,
+        const std::function<std::string(std::size_t)>& work) noexcept {
+  try {
+    std::string answer;
+    bool threw = true;
+    try {
+      answer = work(index);
+      threw = false;
+    } catch (const std::exception& error) {
+      answer = error.what();
+    } catch (...) {
+      answer = "forked task: unknown error";
+    }
+    hand(std::move(answer), threw ? ERROR_MARK : MARK);
+    endTask(threw ? ERROR_STATUS : 0);
+  } catch (...) {
+    // There was no memory for the answer.
+    endTask(4);
+  }
+}
+
 /// Forks the task `index`. The copy runs `work`, writes the answer and its end
-/// into a pipe and exits without unwinding anything of the caller. A task
-/// that throws writes the message of the error instead.
+/// into a pipe and exits without unwinding anything of the caller.
 [[nodiscard]] Running
 launch(const std::size_t index,
        const std::function<std::string(std::size_t)>& work,
@@ -221,24 +294,23 @@ launch(const std::size_t index,
     lock.lock();
   }
   std::array<int, 2> ends{-1, -1};
-  if (::pipe(ends.data()) != 0) {
+  if (!openPipe(ends)) {
     throw std::runtime_error(
         std::format("forked task: no pipe ({})", lastError()));
   }
-  // NOLINTNEXTLINE(cert-err33-c): a failed flush loses only buffered output.
-  std::fflush(nullptr);
-#ifdef __linux__
+  // The copy starts with the signal handlers of the caller. Hold back a request
+  // to stop until the copy has replaced them.
+  // glibc defines sigset_t in a private header included by <signal.h>.
+  // NOLINTBEGIN(misc-include-cleaner)
+  sigset_t stops{};
+  sigset_t before{};
+  // NOLINTEND(misc-include-cleaner)
+  sigemptyset(&stops);
+  sigaddset(&stops, SIGINT);
+  sigaddset(&stops, SIGTERM);
+  ::pthread_sigmask(SIG_BLOCK, &stops, &before);
   const pid_t caller = ::getpid();
-#endif
   const pid_t pid = ::fork();
-  if (pid < 0) {
-    const auto cause = lastError();
-    ::close(ends[0]);
-    ::close(ends[1]);
-    throw std::runtime_error(std::format(
-        "forked task: fork failed ({}); fewer threads fork fewer processes",
-        cause));
-  }
   if (pid == 0) {
     // The handlers of the caller, such as those of Python, only note an
     // interrupt for the caller to act on. A task ends on it instead.
@@ -246,20 +318,8 @@ launch(const std::size_t index,
     std::signal(SIGINT, SIG_DFL);
     std::signal(SIGTERM, SIG_DFL);
     // NOLINTEND(cert-err33-c)
-    // glibc defines sigset_t in a private header included by <signal.h>.
-    sigset_t signals{}; // NOLINT(misc-include-cleaner)
-    sigemptyset(&signals);
-    sigaddset(&signals, SIGINT);
-    sigaddset(&signals, SIGTERM);
-    ::sigprocmask(SIG_UNBLOCK, &signals, nullptr);
-#ifdef __linux__
-    // A task whose caller dies ends too.
-    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): prctl is variadic.
-    ::prctl(PR_SET_PDEATHSIG, SIGKILL);
-    if (::getppid() != caller) {
-      endTask(1);
-    }
-#endif
+    ::pthread_sigmask(SIG_UNBLOCK, &stops, nullptr);
+    endWithCaller(caller);
     // The task keeps only its own answer open, so that the end of the task
     // closes it, whatever tasks it runs itself.
     ::close(ends[0]);
@@ -271,20 +331,17 @@ launch(const std::size_t index,
       ::close(other.fd);
     }
     ++process().depth;
-    std::string answer;
-    try {
-      answer = work(index);
-    } catch (const std::exception& error) {
-      hand(error.what(), ERROR_MARK);
-      endTask(ERROR_STATUS);
-    } catch (...) {
-      hand("forked task: unknown error", ERROR_MARK);
-      endTask(ERROR_STATUS);
-    }
-    hand(std::move(answer), MARK);
-    endTask(0);
+    runTask(index, work);
   }
+  const auto cause = pid < 0 ? lastError() : std::string{};
+  ::pthread_sigmask(SIG_SETMASK, &before, nullptr);
   ::close(ends[1]);
+  if (pid < 0) {
+    ::close(ends[0]);
+    throw std::runtime_error(std::format(
+        "forked task: fork failed ({}); fewer threads fork fewer processes",
+        cause));
+  }
   Running child;
   child.pid = pid;
   child.fd = ends[0];
@@ -309,18 +366,13 @@ enum class Ended : std::uint8_t {
 // NOLINTBEGIN(misc-include-cleaner)
 
 /// How the task that wrote `bytes` and ended with `status` ended. An answer
-/// or an error loses its end.
-[[nodiscard]] Ended endOf(std::string& bytes, const int status) {
-  if (WIFSIGNALED(status) &&
-      (WTERMSIG(status) == SIGINT || WTERMSIG(status) == SIGTERM)) {
+/// or an error loses its end. Without a status, the mark alone decides.
+[[nodiscard]] Ended endOf(std::string& bytes, const std::optional<int> status) {
+  if (status && WIFSIGNALED(*status) &&
+      (WTERMSIG(*status) == SIGINT || WTERMSIG(*status) == SIGTERM)) {
     return Ended::Interrupted;
   }
-  if (!WIFEXITED(status)) {
-    return Ended::Broken;
-  }
-  const auto code = WEXITSTATUS(status);
-  const auto expected = code == 0 ? MARK : ERROR_MARK;
-  if (code != 0 && code != ERROR_STATUS) {
+  if (status && !WIFEXITED(*status)) {
     return Ended::Broken;
   }
   constexpr auto tail = sizeof(std::uint64_t) + sizeof(MARK);
@@ -331,27 +383,38 @@ enum class Ended : std::uint8_t {
   std::uint32_t mark = 0;
   std::memcpy(&size, &bytes[bytes.size() - tail], sizeof(size));
   std::memcpy(&mark, &bytes[bytes.size() - sizeof(MARK)], sizeof(mark));
-  if (mark != expected || size != bytes.size() - tail) {
+  if ((mark != MARK && mark != ERROR_MARK) || size != bytes.size() - tail) {
+    return Ended::Broken;
+  }
+  if (status && WEXITSTATUS(*status) != (mark == MARK ? 0 : ERROR_STATUS)) {
     return Ended::Broken;
   }
   bytes.resize(static_cast<std::size_t>(size));
-  return code == 0 ? Ended::Answer : Ended::Error;
+  return mark == MARK ? Ended::Answer : Ended::Error;
 }
 
 /// A wait status in words.
-[[nodiscard]] std::string statusText(const int status) {
-  if (WIFSIGNALED(status)) {
-    return std::format("signal {}", WTERMSIG(status));
+[[nodiscard]] std::string statusText(const std::optional<int> status) {
+  if (!status) {
+    return "unknown exit status";
   }
-  return std::format("exit status {}", WEXITSTATUS(status));
+  if (WIFSIGNALED(*status)) {
+    return std::format("signal {}", WTERMSIG(*status));
+  }
+  return std::format("exit status {}", WEXITSTATUS(*status));
 }
 
 // NOLINTEND(misc-include-cleaner)
 
-/// Reaps a task after its pipe closes.
-[[nodiscard]] int reap(const pid_t pid) {
+/// Reaps a task after its pipe closes. The return value is its wait status, or
+/// nothing when the system or the host program already reaped the task, as
+/// happens where SIGCHLD is ignored.
+[[nodiscard]] std::optional<int> reap(const pid_t pid) {
   int status = 0;
-  while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  while (::waitpid(pid, &status, 0) < 0) {
+    if (errno != EINTR) {
+      return std::nullopt;
+    }
   }
   return status;
 }
@@ -380,8 +443,8 @@ public:
       ::close(child.fd);
     }
     for (const auto& child : running) {
-      // A task can still have the caller's signal handlers just after fork.
-      // Bound the wait in case it missed the request to stop.
+      // The work of a task can block or handle the request to stop. Bound the
+      // wait for it.
       for (int attempt = 0;; ++attempt) {
         // NOLINTNEXTLINE(misc-include-cleaner)
         const auto result = ::waitpid(child.pid, nullptr, WNOHANG);
@@ -435,14 +498,11 @@ Budget::Budget(const std::uint32_t threads) {
   const auto wanted =
       std::clamp(threads == 0 ? defaultThreads() : threads, 1U, MAX_THREADS);
   std::array<int, 2> ends{-1, -1};
-  if (::pipe(ends.data()) != 0) {
+  if (!openPipe(ends)) {
     return;
   }
-  // NOLINTBEGIN(cppcoreguidelines-pro-type-vararg): fcntl is variadic.
+  // NOLINTNEXTLINE(cppcoreguidelines-pro-type-vararg): fcntl is variadic.
   ::fcntl(ends[0], F_SETFL, ::fcntl(ends[0], F_GETFL) | O_NONBLOCK);
-  ::fcntl(ends[0], F_SETFD, FD_CLOEXEC);
-  ::fcntl(ends[1], F_SETFD, FD_CLOEXEC);
-  // NOLINTEND(cppcoreguidelines-pro-type-vararg)
   state.tokensIn = ends[0];
   state.tokensOut = ends[1];
   state.budgetThreads = wanted;
@@ -510,7 +570,10 @@ void map(const std::size_t count,
   };
   while (!Survivors::stopping()) {
     while (next < count && !Survivors::stopping()) {
-      const bool token = !running.empty();
+      // One running task needs no token, but not always the oldest: it may
+      // end before the others.
+      const bool token = std::ranges::any_of(
+          running, [](const Running& child) { return !child.token; });
       if (token && !takeToken()) {
         break;
       }
@@ -523,10 +586,16 @@ void map(const std::size_t count,
     // includes, so misc-include-cleaner finds no direct include for them.
     // NOLINTNEXTLINE(misc-include-cleaner)
     std::vector<pollfd> polls;
-    polls.reserve(running.size());
+    polls.reserve(running.size() + 1);
     for (const auto& child : running) {
       // NOLINTNEXTLINE(misc-include-cleaner)
       polls.push_back({.fd = child.fd, .events = POLLIN, .revents = 0});
+    }
+    if (next < count) {
+      // A token that another process gives back lets the next task start.
+      polls.push_back(
+          // NOLINTNEXTLINE(misc-include-cleaner)
+          {.fd = process().tokensIn, .events = POLLIN, .revents = 0});
     }
     // A stop request can arrive just before poll() starts.
     const int timeout = process().depth == 0 ? -1 : 100;
@@ -542,8 +611,7 @@ void map(const std::size_t count,
       break;
     }
     for (std::size_t at = running.size(); at-- > 0;) {
-      // NOLINTNEXTLINE(misc-include-cleaner)
-      if ((polls[at].revents & (POLLIN | POLLHUP | POLLERR)) == 0) {
+      if (polls[at].revents == 0) {
         continue;
       }
       auto& child = running[at];

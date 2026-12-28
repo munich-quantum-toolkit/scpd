@@ -10,9 +10,8 @@ class FinalVerdict(object):
     Unrouted = 1
     # Its way comes within the wire spacing of another wire.
     Open = 2
-    # It is a resonator shorter than the target length, or one whose way
-    # behind the place where it enters the coupler box is shorter than what
-    # the coupler leaves to the qubit.
+    # It is a resonator that is shorter than the target length by more than
+    # the length tolerance, measured from its coupler.
     Short = 4
     # Its way crosses or touches itself.
     Loop = 8

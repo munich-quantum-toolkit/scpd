@@ -482,11 +482,19 @@ NB_MODULE(MQT_SCPD_MODULE_NAME, m) {
         const auto router = mqt::scpd::pipeline::finalRouters().make(
             mqt::scpd::pipeline::selectedFinalRouter(configuration));
         mqt::scpd::flatbuffers::artifacts::FinalRoutingT routed;
-        {
+        try {
           const nb::gil_scoped_release release;
           routed = router->run(design, capacityOf(plan), globalOf(routing),
                                assignmentOf(assigned), detailOf(drawn),
                                configuration, report);
+        } catch (const std::runtime_error&) {
+          // Ctrl-C also ends the tasks that the stage forked, and the stage
+          // reports that as an error. Raise the interrupt instead.
+          // NOLINTNEXTLINE(misc-include-cleaner)
+          if (PyErr_CheckSignals() != 0) {
+            throw nb::python_error();
+          }
+          throw;
         }
         return asArtifact(std::move(routed), producer);
       },

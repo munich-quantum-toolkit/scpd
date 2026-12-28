@@ -106,7 +106,7 @@ def test_final_routing_keeps_the_created_ports_and_the_failures() -> None:
     for unresolved in ([], [7], [2, 5, 11]):
         routing = FinalRoutingT(
             grid=GridExtentT(width=2, height=2, origin=PointT(0.0, 0.0), cellWidth=1.0, cellHeight=1.0),
-            wires=[],
+            wires=[FinalWireT(path=[]) for _ in range(12)],
             inner=[],
             feedlines=[],
             feedlineEdges=[],

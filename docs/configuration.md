@@ -408,31 +408,38 @@ leaves either corner, and the lead may make a jog: a second quarter turn and a
 straight run of `coupler_jog`. An option of a coupler is refused when what is
 left of the resonator, its lead and jog included, is longer than the target
 length and `resonator_length_tolerance`, or shorter than the target length by
-more than `coupler_max_shortfall`. It is also refused when its pad, its lead or
-the run of the feedline along the pad meets the artwork or the approach of a
-port. Two neighbors of a chain that no plain wire runs between get options built
-as one unit. The link reserves a straight run at each pad and can turn by an
-eighth or a quarter between them. The pair can move up to `coupler_shift` from
-the midpoint between the two resonators. Such a pair starts on plain options,
-and once it stands on a unit, it moves from unit to unit only.
+more than `coupler_max_shortfall`. These two limits do not apply to a resonator
+that feeds a bridge, whose length lies mostly in the wire beyond the bridge. An
+option is also refused when its pad, its lead or the run of the feedline along
+the pad meets the artwork or the approach of a port, and when its own resonator
+touches the run of the feedline along the pad or the straight run off either end
+of it. Two neighbors of a chain that no plain wire runs between get options
+built as one unit. The link reserves a straight run at each pad and can turn by
+an eighth or a quarter between them. The pair can move up to `coupler_shift`
+from the midpoint between the two resonators. Such a pair starts on plain
+options, and once it stands on a unit, it moves from unit to unit only.
 
 The insertion then searches every chain on its own, greedily: in up to five
 passes it weighs every option of every coupler of the chain, with the other
-couplers as they stand, and takes the cheapest. An option costs 10000 for every
-eighth turn of the feedline edges to its two neighbors, the length of the edges
-in router cells, the difference of their lengths and 20000 for a jog. A feedline
-edge keeps the clearance from the other edges of its chain, the leads and pads
-of the couplers and the run off every launcher but its own. Away from their
-leads it may run close beside the resonators of the couplers, but not across
-them, and it may run across every other wire and the edges of the other chains.
-It keeps out of the boxes of the meanders. The straight run off each end of an
-edge may cross the pads and resonators, but an edge whose straight run meets the
-artwork has no way. A chain whose edges then run through the couplers or the
-terminal edges of a chain before it is searched again, for up to three rounds.
-Last, every resonator is cut back to its coupler, and every edge keeps the way
-the search found or is searched again where that way no longer fits. The
-insertion does not count a crossing of two chains as a failure; the
-feedline-constrained routing finds the two edges open.
+couplers as they stand, and takes the one that leaves the fewest edges without a
+way, or the cheapest of those that tie. An option costs 10000 for every eighth
+turn of the feedline edges to its two neighbors, the length of the edges in
+router cells, the difference of their lengths, 20000 for a jog and 1000000 for
+every edge through the box of a meander. A feedline edge keeps the clearance
+from the other edges of its chain, the leads and pads of the couplers and the
+run off every launcher but its own. Away from their leads it may run close
+beside the resonators of the couplers, but not across them, and it may run
+across every other wire and the edges of the other chains. It enters the box of
+a meander only when it has no other way. The straight run off each end of an
+edge may cross the pads and resonators of other couplers, but an edge whose
+straight run meets the artwork, or the feedline of its own chain, has no way. A
+pad avoids the pads of the other chains wherever another option fits. A chain
+whose edges then run through the couplers or the terminal edges of a chain
+before it, or whose pads lie on the pads of that chain, is searched again, for
+up to three rounds. Last, every resonator is cut back to its coupler, and every
+edge keeps the way the search found or is searched again where that way no
+longer fits. The insertion does not count a crossing of two chains as a failure;
+the feedline-constrained routing finds the two edges open.
 
 In the Final artifact, the incoming edge includes the straight segment along the
 far side of the coupler pad. If the chain starts at a termination, its first
@@ -451,14 +458,16 @@ the cores that the process may run on. On Windows, which has no fork, the
 searches run one after the other.
 
 Once the couplers are in, a resonator runs from its coupler to its qubit, and it
-is short when it misses `target_resonator_length` by more than
+is short when it is shorter than `target_resonator_length` by more than
 `resonator_length_tolerance`. The lead or the pad of a coupler can come within
 `min_wire_spacing` of another wire, the lead can join the rest of its resonator
 at a sharp corner, and the feedline edges cross the wires that run between two
 couplers. The phase reports such wires as `open`, and it counts as bad the wires
-that the pre-feedline phases leave without a usable way and the feedline edges
-without a way. A resonator that no coupler option fits keeps its way and gets no
-coupler; like a short resonator, it is no failure.
+that the pre-feedline phases leave without a usable way, the feedline edges
+without a way and the couplers whose pad overlaps the pad of another coupler. A
+resonator that no coupler option fits keeps its way and gets no coupler; like a
+short resonator, it is no failure. The phase reports how many resonators have a
+coupler as `couplers`.
 
 The fourth phase, `feedline-constrained-routing`, draws every wire again under
 the feedline chains, and its verdicts are the result of the stage. A feedline
@@ -512,15 +521,20 @@ every candidate, those farthest from the bad wires first. A trial draws the
 edges of the coupler again and routes the wires around it and the bad wires for
 up to four sweeps. The edge into the coupler is drawn first, and it keeps
 `min_wire_spacing` from the way that the insertion chose for the edge out of it.
-A trial whose edges find no way does not count. When the candidates run out of
-options, the repair adds their chain neighbors, twice, and then the options with
-a jog. A trial does better when it leaves fewer wires bad, or as many wires bad
-and fewer wires with any verdict. Of the trials that do better, the repair takes
-the best one that still does better when the whole ring is routed again, and it
-tries at most 21 of them. It stops when no wire is bad or after 100 trials. The
-trials of one round run in parallel, at most `threads` processes at once, each a
-copy of the stage forked off the same state. So the result and the report do not
-depend on `threads`. On Windows the trials run one after the other.
+In a trial, the straight run off an end of an edge may not touch the edges
+between couplers that are drawn or the feedline along the pads of its chain. It
+may touch the terminal edges, which the routing draws again, and the way of the
+edge out of a turned coupler, which the trial draws again after the edge into
+it. A trial whose edges find no way does not count. When the candidates run out
+of options, the repair adds their chain neighbors, twice, and then the options
+with a jog. A trial does better when it leaves fewer wires bad, or as many wires
+bad and fewer wires with any verdict. Of the trials that do better, the repair
+takes the best one that still does better when the whole ring is routed again,
+and it tries at most 21 of them. It stops when no wire is bad or after 100
+trials. The trials of one round run in parallel, at most `threads` processes at
+once, each a copy of the stage forked off the same state. So the result and the
+report do not depend on `threads`. On Windows the trials run one after the
+other.
 
 Final checks `min_wire_spacing` between the occupied cell centers of different
 wires on the router grid. The check uses the smaller cell dimension to convert

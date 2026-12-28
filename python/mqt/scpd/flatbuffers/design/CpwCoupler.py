@@ -11,8 +11,8 @@ from mqt.scpd.flatbuffers.geometry.Point import Point
 from typing import Optional
 np = import_numpy()
 
-# A coplanar-waveguide coupler that taps a feedline. Instantiated by the
-# Final stage at exact physical dimensions in layout units.
+# A coplanar-waveguide coupler that taps a feedline. The Final stage gives
+# its pad in layout units, rounded to whole cells of the router grid.
 class CpwCoupler(object):
     __slots__ = ['_tab']
 

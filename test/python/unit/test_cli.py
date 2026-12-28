@@ -69,7 +69,7 @@ PLAN_OUTPUT = (
     # The fixture has room for the meander of one of its two resonators.
     r"   pre-feedline-routing +drawn \3/\3 · short 1 · bad 0",
     r"   pre-feedline-refinement +drawn \3/\3 · short 1 · bad 0",
-    r"   feedline-insertion +drawn \3/\3 · edges (\d+)/\4 · turns \d+ · short \d+ · open \d+ · bad 0",
+    r"   feedline-insertion +drawn \3/\3 · couplers \d+/2 · edges (\d+)/\4 · turns \d+ · short \d+ · open \d+ · bad 0",
     r"   feedline-constrained-routing drawn (\d+)/\5 · short \d+ · long \d+ · crossing 0 · bad 0",
     r"   drawn \5/\5 · short \d+ · long \d+ · crossing 0 · bad 0",
     r"   ✓ 06-final\.fb  SIZE · fails 0",
